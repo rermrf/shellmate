@@ -39,6 +39,7 @@ impl Drawer {
         let action =
             commands::dispatch(text, self.state.model.busy || self.state.pending, COMMANDS);
         if !matches!(action, Dispatch::Hint(_)) {
+            self.reset_input_history();
             self.input.update(cx, |i, cx| i.set_value("", w, cx));
             self.popup.escape();
         }
@@ -134,6 +135,7 @@ impl Drawer {
                 return;
             }
         }
+        if !self.popup.open && self.navigate_history_action(action,w,cx){return;}
         match route_action(
             action,
             composer_focused,
@@ -145,6 +147,7 @@ impl Drawer {
                 cx.propagate();
                 return;
             }
+            ActionRoute::Send => self.send_input(w,cx),
             ActionRoute::CloseContext => {
                 self.state.context_popover.close();
                 self.input.focus_handle(cx).focus(w, cx);
@@ -170,6 +173,11 @@ impl Drawer {
         cx.stop_propagation();
         w.prevent_default();
         cx.notify();
+    }
+    fn navigate_history_action(&mut self,action:&dyn Action,w:&mut Window,cx:&mut Context<Self>)->bool{
+        let down=if action.as_any().is::<input::MoveUp>(){false}else if action.as_any().is::<input::MoveDown>(){true}else{return false;};
+        if !self.navigate_input_history(down,w,cx){return false;}
+        cx.stop_propagation();w.prevent_default();true
     }
     pub(super) fn slash_popup(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.popup.open {
@@ -459,6 +467,7 @@ impl Drawer {
 
 #[derive(Debug, PartialEq, Eq)]
 enum ActionRoute {
+    Send,
     Native,
     CloseContext,
     Composer(ComposerKey),
@@ -495,6 +504,7 @@ fn route_action(
     if !composer_focused {
         return ActionRoute::Native;
     }
+    if !popup && key=="enter" && !shift{return ActionRoute::Send;}
     match commands::composer_key(popup, key, shift, false) {
         ComposerKey::Native => ActionRoute::Native,
         key => ActionRoute::Composer(key),
@@ -525,7 +535,7 @@ mod action_tests {
             );
             assert_eq!(
                 route_action(action, true, false, false, false),
-                ActionRoute::Native
+                if expected==ComposerKey::Submit{ActionRoute::Send}else{ActionRoute::Native}
             );
             assert_eq!(
                 route_action(action, true, true, false, true),

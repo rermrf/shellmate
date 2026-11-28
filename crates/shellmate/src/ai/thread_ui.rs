@@ -198,6 +198,7 @@ impl Drawer {
         }
     }
     pub(super) fn open_child(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.remember_input_history(cx);
         let (draft, scroll, follow) = self.state.child_page.enter(
             id,
             self.input.read(cx).value().to_string(),
@@ -217,12 +218,14 @@ impl Drawer {
         self.selection_scroll
             .update(cx, |s, _| s.set_conversation(self.scroll.clone()));
         self.set_composer_text(draft, w, cx);
+        self.restore_input_history(w,cx);
         self.popup.escape();
         self.permission_menu = false;
         self.state.context_popover.close();
         cx.notify();
     }
     pub(super) fn back_to_main(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.remember_input_history(cx);
         let Some((draft, scroll, follow, target)) = self.state.child_page.leave(
             self.input.read(cx).value().to_string(),
             self.state.follow_bottom,
@@ -238,6 +241,7 @@ impl Drawer {
         self.selection_scroll
             .update(cx, |s, _| s.set_conversation(self.scroll.clone()));
         self.set_composer_text(draft, w, cx);
+        self.restore_input_history(w,cx);
         self.release_context(cx);
         cx.notify();
     }
@@ -821,6 +825,7 @@ impl Drawer {
                             if !draft.is_empty() || !draft_images.is_empty() {
                                 page.unsent.push(UserTurn::new(&draft,Default::default()).with_attachments(draft_images));
                             }
+                            s.reset_input_history();
                             s.restore_images(text.attachments);
                             s.set_composer_text(text.question, w, cx);
                             cx.notify();
@@ -917,6 +922,9 @@ impl Drawer {
         div()
             .key_context("AiChildThread")
             .capture_action(cx.listener(Self::send_now_action))
+            .capture_action(cx.listener(Self::slash_action::<input::MoveUp>))
+            .capture_action(cx.listener(Self::slash_action::<input::MoveDown>))
+            .capture_action(cx.listener(Self::slash_action::<input::Enter>))
             .capture_action(cx.listener(Self::slash_action::<input::Escape>))
             .w_full()
             .h_full()

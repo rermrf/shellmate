@@ -20,6 +20,7 @@ impl Drawer {
             self.state.model.conversation.push_text("可以继续粘贴或拖入截图，点击图片可打开预览。");
             self.state.model.busy=false;self.restore_images(vec![a]);cx.notify();return;
         }
+        if scene=="ai-input-history"{self.input_history_fixture(cx);return;}
         if scene=="ai-control-review"{self.control_review_fixture(cx);return;}
         if scene.starts_with("ai-multi-"){self.multi_fixture(scene,cx);return;}
         if scene.starts_with("ai-tools-") {
@@ -105,6 +106,7 @@ impl Drawer {
     }
     pub(super) fn queue_message(&mut self, text: String, w: &mut Window, cx: &mut Context<Self>) {
         if !self.validate_draft_images(cx){return;}
+        self.reset_input_history();
         if let Some(id) = self.state.editing_message.clone() {
             if self.state.control.edit_images(&id, Some(text),Some(self.draft_images())).is_some() {
                 self.take_images();
@@ -212,6 +214,7 @@ impl Drawer {
         if self.media_loading() || (text.trim().is_empty() && self.draft_images().is_empty()) {
             return;
         }
+        self.reset_input_history();
         let call_id = shellmate_core::HostId::generate().to_string();
         let saved_call = call_id.clone();
         let conversation = self.state.id.clone();
@@ -612,6 +615,7 @@ impl Drawer {
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if let Some(text) = s.state.control.edit(&edit, None) {
+                            s.reset_input_history();
                             let draft = s.input.read(cx).value().to_string();
                             if !draft.trim().is_empty() || !s.draft_images().is_empty() {
                                 s.queue_message(draft, w, cx);
@@ -633,6 +637,7 @@ impl Drawer {
                     )
                     .on_click(cx.listener(move |s, _, w, cx| {
                         if let Some(input)=s.state.control.withdraw(&id) {
+                            s.reset_input_history();
                             if s.state.editing_message.as_deref()==Some(&id) {s.state.editing_message=None;}
                             else {
                                 let draft=s.input.read(cx).value().to_string();

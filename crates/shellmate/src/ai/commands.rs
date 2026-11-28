@@ -109,7 +109,7 @@ pub enum ComposerKey {
     Dismiss,
 }
 /// Native IME and Shift+Enter always retain their editing semantics. Only the
-/// open command menu intercepts navigation; closed-menu Enter uses PressEnter.
+/// open command menu intercepts navigation; closed-menu Enter uses the composer send route.
 pub fn composer_key(popup: bool, key: &str, shift: bool, composing: bool) -> ComposerKey {
     if composing || !popup {
         return ComposerKey::Native;

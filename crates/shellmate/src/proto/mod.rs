@@ -65,6 +65,7 @@ pub const PAGE_SCROLL_SCENES: &[(&str, (u32, u32))] = &[
 ];
 
 pub const SCENES: &[&str] = &[
+    "ai-input-history",
     "ai-control-review",
     "ai-terminal-interaction",
     "ai-independent-terminal",
@@ -325,7 +326,7 @@ mod tests {
     #[test]
     fn fixtures_are_complete_and_deterministic() {
         assert_eq!(DATA["HOSTS"].a().len(), 11);
-        assert_eq!(SCENES.len(), 179 + PAGE_SCROLL_SCENES.len());
+        assert_eq!(SCENES.len(), 180 + PAGE_SCROLL_SCENES.len());
         for scene in ["drawer-mid", "drawer-swap-mid", "mon-ov-reflow-mid"] {
             assert!(SCENES.contains(&scene));
         }

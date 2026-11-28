@@ -42,6 +42,10 @@ mod state;
 mod slash_ui;
 #[path = "context_ui.rs"]
 mod context_ui;
+#[path = "composer_history.rs"]
+mod composer_history;
+#[path = "composer_history_ui.rs"]
+mod composer_history_ui;
 #[path = "composer_layout.rs"]
 mod composer_layout;
 use crate::{
@@ -333,6 +337,7 @@ impl Drawer {
     fn send_input(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.validate_draft_images(cx){return;}
         let text = self.input.read(cx).value().to_string();
+        if !text.trim().is_empty()||!self.draft_images().is_empty(){self.reset_input_history();}
         if let Some(id)=self.state.child_page.selected.clone(){self.state.message_target=Some(id);self.send_to_child(text,false,w,cx);return;}
         if self.state.message_target.is_some(){self.send_to_child(text,false,w,cx);return;}
         self.dispatch_input(&text, w, cx);
