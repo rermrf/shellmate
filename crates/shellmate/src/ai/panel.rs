@@ -1978,6 +1978,7 @@ impl Render for Drawer {
                     .h(field_height - inset * 2.).min_h_0().max_h(field_height - inset * 2.).text_size(px(13.)))
         );
         let composer_focused = self.input.focus_handle(cx).is_focused(window);
+        let show_stop = self.can_stop_reply() && !self.composer_has_content(cx);
         let footer = div()
             .on_drop(cx.listener(|s,paths: &ExternalPaths,_,cx|s.drop_images(paths,cx)))
             .relative()
@@ -2018,23 +2019,18 @@ impl Render for Drawer {
                             composer,
                         ),
                     )
-                    .when(self.can_stop_reply(),|d|d.child(
-                        crate::dialogs::button("ai-stop-reply","停止",crate::dialogs::Tone::Danger,true)
-                            .h(px(composer_layout::ACTION_HEIGHT)).px(px(12.)).rounded(px(10.))
-                            .on_click(cx.listener(|s,_,_,cx|s.stop_reply(cx)))
-                    ))
                     .child(
                         crate::dialogs::button(
-                            "ai-send",
-                            if self.state.model.busy || self.state.pending {"排队"}else{"发送"},
-                            crate::dialogs::Tone::Primary,
+                            if show_stop {"ai-stop-reply"}else{"ai-send"},
+                            if show_stop {"停止"}else{"发送"},
+                            if show_stop {crate::dialogs::Tone::Danger}else{crate::dialogs::Tone::Primary},
                             true,
                         )
                         .h(px(composer_layout::ACTION_HEIGHT))
                         .px(px(14.))
                         .rounded(px(10.))
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            s.send_input(w,cx)
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if show_stop{s.stop_reply(cx)}else{s.send_input(w,cx)}
                         })),
                     ),
             );

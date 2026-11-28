@@ -508,6 +508,9 @@ impl Drawer {
     pub(super) fn can_stop_reply(&self)->bool{
         self.state.pending||self.state.model.busy||self.state.continuation.is_some()||self.state.timing.live()||self.runtime.as_ref().is_some_and(|r|r.reply_active())
     }
+    pub(super) fn composer_has_content(&self,cx:&App)->bool{
+        !self.input.read(cx).value().trim().is_empty()||!self.draft_images().is_empty()||self.media_loading()
+    }
     pub(super) fn interaction_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = cx.palette().clone();
         let mut snapshot = self.state.control.snapshot();

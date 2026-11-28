@@ -857,8 +857,9 @@ impl Drawer {
                 .child(format!("发送给：{}", view.description)),
         );
         let mut actions = agent_ui::step_actions();
-        if running {
-            let stop = view.id.clone();
+        let has_content = self.composer_has_content(cx);
+        let show_stop = running && !has_content;
+        if running && (has_content || !queued.is_empty()) {
             actions = actions
                 .child(
                     agent_ui::pill_action(
@@ -871,22 +872,9 @@ impl Drawer {
                         let text = s.input.read(cx).value().to_string();
                         s.send_to_child(text, true, w, cx);
                     })),
-                )
-                .child(
-                    agent_ui::pill_action(
-                        "child-stop",
-                        "停止任务",
-                        agent_ui::ActionTone::Danger,
-                        cx,
-                    )
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(t) = &s.tasks {
-                            t.stop(&stop);
-                        }
-                        cx.notify();
-                    })),
                 );
         }
+        let stop = view.id.clone();
         let focused = self.input.focus_handle(cx).is_focused(w);
         footer = footer.children(self.media_composer(cx)).child(actions).child(
             div()
@@ -914,14 +902,16 @@ impl Drawer {
                 )
                 .child(
                     crate::dialogs::button(
-                        "child-send",
-                        if running { "排队" } else { "继续执行" },
-                        crate::dialogs::Tone::Primary,
+                        if show_stop {"child-stop"}else{"child-send"},
+                        if show_stop {"停止"}else if running { "发送" } else { "继续执行" },
+                        if show_stop {crate::dialogs::Tone::Danger}else{crate::dialogs::Tone::Primary},
                         true,
                     )
                     .px(px(14.))
                     .rounded(px(10.))
-                    .on_click(cx.listener(|s, _, w, cx| s.send_input(w, cx))),
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        if show_stop{if let Some(t)=&s.tasks{t.stop(&stop);}cx.notify();}else{s.send_input(w,cx)}
+                    })),
                 ),
         );
         div()
