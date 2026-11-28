@@ -20,6 +20,7 @@ impl Drawer {
             self.state.model.conversation.push_text("可以继续粘贴或拖入截图，点击图片可打开预览。");
             self.state.model.busy=false;self.restore_images(vec![a]);cx.notify();return;
         }
+        if scene=="ai-control-review"{self.control_review_fixture(cx);return;}
         if scene.starts_with("ai-multi-"){self.multi_fixture(scene,cx);return;}
         if scene.starts_with("ai-tools-") {
             self.unified_fixture(scene, cx);
@@ -470,9 +471,11 @@ impl Drawer {
             self.begin(None, w, cx);
         }
     }
-    fn stop_reply(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn stop_reply(&mut self, cx: &mut Context<Self>) {
+        if self.fixture{self.state.model.busy=false;self.state.pending=false;self.state.control.hold();self.state.timing.finish(timing::Status::Stopped,timing::Moment::now());cx.notify();return;}
         if let Some(runtime) = &self.runtime {
             runtime.stop_reply();
+            self.sync_runtime(cx);
             cx.notify();
             return;
         }
@@ -501,6 +504,9 @@ impl Drawer {
         }
         self.stop(cx);
         cx.notify();
+    }
+    pub(super) fn can_stop_reply(&self)->bool{
+        self.state.pending||self.state.model.busy||self.state.continuation.is_some()||self.state.timing.live()||self.runtime.as_ref().is_some_and(|r|r.reply_active())
     }
     pub(super) fn interaction_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = cx.palette().clone();
@@ -705,15 +711,7 @@ impl Drawer {
                     )),
                 );
             }
-            actions = actions.child(
-                agent_ui::pill_action(
-                    "input-stop-reply",
-                    "停止回复",
-                    agent_ui::ActionTone::Danger,
-                    cx,
-                )
-                .on_click(cx.listener(|s, _, _, cx| s.stop_reply(cx))),
-            );
+
         }
         Some(
             agent_ui::step_surface(&p)

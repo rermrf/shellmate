@@ -659,14 +659,15 @@ async fn manual_compaction_of_split_batch_keeps_pending_pair_and_signed_thinking
 async fn repeated_immediate_pressure_ends_with_exact_thrash_error() {
     for a in [false, true] {
         let http = SequencedHttpClient::new([
-            with_usage(a, &[("a", "run_command", args("pwd"))], "", 4500),
+            with_usage(a, &[("a", "run_command", args("pwd"))], "", 9500),
             response(a, &[], "summary one", false),
-            with_usage(a, &[("b", "run_command", args("ls"))], "", 4500),
+            with_usage(a, &[("b", "run_command", args("ls"))], "", 9500),
             response(a, &[], "summary two", false),
-            with_usage(a, &[("c", "run_command", args("date"))], "", 4500),
+            with_usage(a, &[("c", "run_command", args("date"))], "", 9500),
         ]);
+        // Leave room for the expanded system prompt; reported usage still triggers each compaction.
         let mut cfg = config(a);
-        cfg.context_window = ContextWindow::Tokens(6000);
+        cfg.context_window = ContextWindow::Tokens(12000);
         let client = RigClient::with_http(&cfg, http.clone()).unwrap();
         let host = Host::new([completed("a"), completed("b"), completed("c")]);
         let mut log = conversation();

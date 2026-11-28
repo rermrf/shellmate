@@ -172,6 +172,18 @@ pub fn summary(call: &LoggedCall) -> String {
             }
         })
 }
+pub fn purpose(call:&LoggedCall,display:Option<&StepDisplay>)->String{
+    display.map(|d|d.purpose.as_str()).filter(|s|!s.trim().is_empty()).or_else(||call.args_json["purpose"].as_str().filter(|s|!s.trim().is_empty())).map(str::to_owned).unwrap_or_else(||if call.name=="run_command"{"执行命令".into()}else{summary(call)})
+}
+/// A literal preview of returned data, never an inferred success claim.
+pub fn result_preview(call:&LoggedCall,result:Option<&LoggedResult>,display:Option<&StepDisplay>)->String{
+    let Some(result)=result.filter(|r|!r.cleared)else{return String::new();};
+    if call.name=="list_sessions"&&let Ok(v)=serde_json::from_str::<serde_json::Value>(&result.inline)&&let Some(rows)=v["sessions"].as_array(){let n=rows.iter().filter(|r|r["connected"]==true).count();return format!("发现 {} 个终端，{n} 个已连接",rows.len());}
+    if !matches!(call.name.as_str(),"read_output"|"run_command"){return String::new();}
+    let text=if call.name=="run_command"{display.map(|d|d.output.as_str()).unwrap_or("")}else{&result.inline};
+    let rows=text.lines().map(str::trim).filter(|s|!s.is_empty()&&!s.starts_with("输出 id ")&&!s.starts_with("执行目标：")&&!s.starts_with("用户批准的实际命令：")&&!s.starts_with("===")&&!s.starts_with("命令在 ")&&!s.starts_with("命令已异步启动")&&!s.starts_with("后续等待或停止"));
+    rows.take(2).map(|s|compact(s,90)).collect::<Vec<_>>().join(" · ")
+}
 pub fn command<'a>(call: &'a LoggedCall, display: Option<&'a StepDisplay>) -> &'a str {
     display
         .map(|d| d.command.as_str())
@@ -368,4 +380,13 @@ mod terminal_status_tests{
         call.name="terminal_input".into();result.inline=r#"{"actions_sent":1,"observation_status":"no_change"}"#.into();let(s,d)=terminal_status(&call,Some(&result)).unwrap();assert_eq!(s,Status::Sent);assert!(d.contains("尚未观察"));
         result.is_error=true;result.inline=r#"{"code":"screen_changed","message":"未发送"}"#.into();assert_eq!(terminal_status(&call,Some(&result)).unwrap().0,Status::ScreenChanged);
     }
+    #[test]
+    fn command_overview_uses_purpose_and_literal_output_without_internal_ids(){
+        let call=LoggedCall{id:"c".into(),name:"run_command".into(),args_json:serde_json::json!({"command":"du -xhd1 / 2>/dev/null | sort -h","purpose":"检查磁盘占用"})};
+        assert_eq!(purpose(&call,None),"检查磁盘占用");
+        let read=LoggedCall{name:"read_output".into(),..call};
+        let result=LoggedResult{inline:"输出 id 123-uuid · 总计 150 字节\n=== 磁盘概况 ===\n磁盘使用率 81%\n构建缓存 13.9 GB".into(),is_error:false,cleared:false,output_id:None,attachments:vec![],subagent:None};
+        assert_eq!(result_preview(&read,Some(&result),None),"磁盘使用率 81% · 构建缓存 13.9 GB");
+    }
+
 }

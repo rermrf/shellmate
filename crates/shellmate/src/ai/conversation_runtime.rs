@@ -244,9 +244,12 @@ impl Runtime {
     pub fn is_retired(&self) -> bool {
         self.retired.load(Ordering::Acquire)
     }
+    pub fn reply_active(&self)->bool{let d=self.data.lock().unwrap();d.model.busy||d.paused||d.timing.live()}
     pub fn stop_reply(&self) {
         self.tasks.release_interaction();
         self.control.request(Intent::StopReply);
+        {let mut d=self.data.lock().unwrap();if !d.model.busy{d.paused=false;d.timing.finish(timing::Status::Stopped,timing::Moment::now());}d.revision+=1;}
+        self.save(&[], &[]);
         self.wake.notify_one();
     }
     pub fn stop_all(&self) {

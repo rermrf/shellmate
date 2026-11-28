@@ -84,14 +84,14 @@ impl Drawer {
         log.append(step("tui","terminal_input",serde_json::json!({"session_id":"fixture","purpose":"选择配置检查","actions":[{"type":"key","key":"down"}]}),serde_json::json!({"target":{"label":"当前终端"},"actions_sent":1,"changed":true,"condition_matched":null,"observation_status":"changed","screen":screen})));
         log.append(step("wait","wait_terminal",serde_json::json!({"session_id":"fixture","text":"Inspect configuration"}),serde_json::json!({"target":{"label":"当前终端"},"matched":true,"timed_out":false,"screen":screen})));
         log.append(step("timeout","wait_terminal",serde_json::json!({"session_id":"fixture","text":"Ready"}),serde_json::json!({"target":{"label":"当前终端"},"matched":false,"timed_out":true,"screen":screen})));
-        log.push_text("已选中配置检查；等待就绪文字已超时，当前画面仍保留。你可以随时接管。");self.state.model.conversation=log;self.state.model.busy=false;self.state.follow_bottom=false;self.scroll.set_offset(point(px(0.),px(0.)));cx.notify();
+        log.push_text("已选中配置检查；等待就绪文字已超时，当前画面仍保留。你可以直接操作终端。");self.state.model.conversation=log;self.state.model.busy=false;self.state.follow_bottom=false;self.scroll.set_offset(point(px(0.),px(0.)));cx.notify();
     }
     #[cfg(debug_assertions)]
     pub(crate) fn independent_terminal_fixture(&mut self,cx:&mut Context<Self>){
         self.ensure_tasks();let tasks=self.tasks.as_ref().unwrap();let target=crate::ai::pty_ui::fixture(tasks.ptys(),cx);self.fixture_tasks=tasks.list();self.fixture=false;
         let mut log=shellmate_ai::Conversation::default();log.push_user(UserTurn::new("在独立终端中启动交互程序，保留我当前的终端。",Default::default()).sent_now());
         log.append(shellmate_ai::Entry::Step(shellmate_ai::Step{message_id:1,call:shellmate_ai::LoggedCall{id:"pty-fixture".into(),name:"create_terminal".into(),args_json:serde_json::json!({"session_id":"fixture","purpose":"检查独立交互终端","command":"cat"})},result:shellmate_ai::LoggedResult{attachments:vec![],subagent:None,inline:serde_json::json!({"target":target,"running":true}).to_string(),output_id:None,cleared:false,is_error:false},display:None}));
-        log.push_text("独立终端已启动，可以查看和接管；收起后程序继续运行。");self.state.model.conversation=log;self.state.model.busy=false;self.state.follow_bottom=false;self.scroll.set_offset(point(px(0.),px(0.)));self.state.tool_expanded.insert(self.tool_key("main","pty-fixture",false));cx.notify();
+        log.push_text("独立终端已启动，可以查看和操作；收起后程序继续运行。");self.state.model.conversation=log;self.state.model.busy=false;self.state.follow_bottom=false;self.scroll.set_offset(point(px(0.),px(0.)));self.state.tool_expanded.insert(self.tool_key("main","pty-fixture",false));cx.notify();
     }
     pub(super) fn message_context(
         &mut self,
@@ -480,10 +480,6 @@ impl Drawer {
         }
         self.capabilities.sessions = true;
         self.capabilities.web = runtime.tasks.web_enabled();
-        let has_default = runtime.router.scope.lock().unwrap().default.is_some();
-        if has_default && runtime.router.resolve(None).is_err() && self.state.save_error.is_none() {
-            self.state.save_error = Some("默认终端不可用，请重新选择；已获得的结果仍保留".into());
-        }
     }
     pub(super) fn conversation_controls(&self, cx: &mut Context<Self>) -> Option<Div> {
         if self.fixture && !self.multi_fixture {

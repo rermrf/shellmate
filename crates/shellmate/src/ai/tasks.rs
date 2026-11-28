@@ -394,6 +394,7 @@ impl Tasks {
         std::mem::take(&mut *self.0.released_waits.lock().unwrap())
     }
     pub async fn wait_tasks(&self, ids: Vec<String>, all: bool) -> LocalResult {
+        let ids=ids.iter().map(|id|self.canonical_task_id(id)).collect::<Vec<_>>();
         let mut changed = self.0.changed.subscribe();
         self.0
             .control
@@ -615,7 +616,15 @@ impl Tasks {
             }
         }
     }
+    fn canonical_task_id(&self,id:&str)->String{
+        let id=id.trim().strip_prefix('#').unwrap_or(id.trim());
+        let list=self.list();
+        if let Some(t)=list.iter().find(|t|t.id==id){return t.id.clone();}
+        let matches=list.iter().filter(|t|t.output_id==id).collect::<Vec<_>>();
+        if matches.len()==1{matches[0].id.clone()}else{id.to_owned()}
+    }
     pub fn stop(&self, id: &str) -> bool {
+        let canonical=self.canonical_task_id(id);let id=canonical.as_str();
         if id.starts_with("pty-"){return self.0.ptys.stop(id);}
         if let Some((child, local)) = self.service_task(id) {
             return child.stop(&local);
@@ -644,6 +653,7 @@ impl Tasks {
         task.info.status == Status::Running && task.cancel.send(Some(Stop::User)).is_ok()
     }
     pub async fn local_tool(&self, tool: LocalTool, limits: ExecLimits) -> LocalResult {
+        let tool=match tool{LocalTool::StopTask{id}=>LocalTool::StopTask{id:self.canonical_task_id(&id)},other=>other};
         let routed = match &tool {
             LocalTool::ReadOutput(a) => self.service_task(&a.id),
             LocalTool::StopTask { id } => self.service_task(id),
@@ -1045,6 +1055,7 @@ fn background(call: &ToolCall, oid: &str, number: u64, timeout: bool) -> ToolOut
     } else {
         format!("命令已异步启动 · 任务 #{number} · 输出 id {oid}")
     };
+    text.push_str(&format!("\n后续等待或停止请使用 task_id=\"{number}\"；读取日志使用 output_id=\"{oid}\"。"));
     if call.target == Target::Terminal {
         text.push_str(
             " · 命令仍在终端中运行，结束后终端状态（包括目录变化）会保留；在此之前终端处于占用状态",

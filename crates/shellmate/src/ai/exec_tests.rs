@@ -1510,3 +1510,18 @@ async fn service_startup_wait_yields_to_user_input_without_stopping_process() {
     tasks.stop_all();
     assert_gone(&ids).await;
 }
+
+#[tokio::test]
+async fn stopping_by_displayed_number_or_output_id_cancels_the_owned_process(){
+    use crate::ai::tasks::Tasks;
+    use shellmate_ai::agent::LocalTool;
+    for output_id in [false,true]{
+        let temp=Temp::new();let tasks=Tasks::new(temp.0.clone(),"stop-alias".into());
+        let mut c=call(group_command(),Target::Background,Duration::from_secs(60));c.run_in_background=true;
+        let out=completed(run_local(&tasks,c,temp.0.clone(),"/bin/sh",Some(&temp.0)).await);let ids=pids(&temp.0.join("pids")).await;
+        let reference=if output_id{out.output_id.unwrap()}else{format!("#{}",out.task_id.unwrap())};
+        let stopped=tasks.local_tool(LocalTool::StopTask{id:reference.clone()},Default::default()).await;assert!(!stopped.is_error,"{}",stopped.inline);
+        assert_gone(&ids).await;
+        let waited=tasks.wait_tasks(vec![reference],true).await;assert!(!waited.is_error,"{}",waited.inline);
+    }
+}

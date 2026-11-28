@@ -782,7 +782,7 @@ impl Terminal {
     /// Sends user input to the process, snapping the view back to the prompt.
     pub fn input(&mut self, bytes: &[u8]) {
         if self.replay{return;}
-        self.interaction.takeover();
+        self.human_interaction();
         if self.try_input(bytes).is_err() {
             log::warn!("terminal input write failed");
         }
@@ -805,15 +805,13 @@ impl Terminal {
         self.backend.as_mut().ok_or(std::io::ErrorKind::NotConnected)?.write(bytes)
     }
 
-    pub fn interaction_status(&self)->Option<(String,bool)> {self.interaction.owner().map(|o|(o.label.clone(),self.interaction.paused))}
-    pub fn take_over_interaction(&mut self,cx:&mut Context<Self>){self.interaction.takeover();cx.notify();}
-    pub fn resume_interaction(&mut self,cx:&mut Context<Self>){self.interaction.resume();cx.notify();}
-    pub fn user_write_raw(&mut self,bytes:&[u8]){self.interaction.takeover();self.write_raw(bytes);}
+    fn human_interaction(&mut self){self.interaction_watch=None;self.interaction.human_input();}
+    pub fn user_write_raw(&mut self,bytes:&[u8]){self.human_interaction();self.write_raw(bytes);}
     pub fn interaction_snapshot(&mut self,region:Option<&shellmate_core::terminal_interaction::Region>)->Result<shellmate_core::terminal_interaction::Screen,String>{
         if !self.agent_connected()&&self.ended.is_none(){return Err("终端未连接".into());}
         let frame=Arc::new(crate::interaction::Frame::capture(&*self.term.lock())?);
         let mut screen=frame.screen(region)?;
-        screen.ended = !self.agent_connected();screen.controller=self.interaction.owner().map(|o|o.label.clone());screen.paused=self.interaction.paused&&self.interaction.owner().is_some();
+        screen.ended = !self.agent_connected();screen.controller=self.interaction.owner().map(|o|o.label.clone());screen.paused=false;
         self.interaction.record(&mut screen,frame);Ok(screen)
     }
     pub fn interaction_observe(&mut self,id:Option<&str>,legacy:Option<&str>,region:Option<&shellmate_core::terminal_interaction::Region>)->Result<crate::interaction::ObservationWatch,shellmate_core::terminal_interaction::InteractionError>{self.interaction_observe_inner(id,legacy,region).map_err(|e|self.interaction_failure(e))}
@@ -833,7 +831,7 @@ impl Terminal {
     pub fn interaction_owned(&self,owner:&shellmate_core::terminal_interaction::Controller)->bool{self.interaction.owner().is_some_and(|o|o.id==owner.id)}
     pub fn claim_interaction(&mut self,owner:Arc<shellmate_core::terminal_interaction::Controller>,cx:&mut Context<Self>)->Result<(),String>{
         if !owner.active()||!self.agent_connected()||self.interaction.owner().is_some(){return Err("终端不能取得控制权".into());}
-        self.interaction.owner=Some(owner);self.interaction.paused=false;self.watch_interaction(cx);cx.notify();Ok(())
+        self.interaction.owner=Some(owner);self.watch_interaction(cx);cx.notify();Ok(())
     }
     fn watch_interaction(&mut self,cx:&mut Context<Self>){
         self.interaction_watch=Some(cx.spawn(async move|this,cx|loop {
@@ -855,12 +853,12 @@ impl Terminal {
             self.interaction.validate(id,owner,&current,guards)?;
             let region=&self.interaction.observation(id)?.region;
             let mut screen=current.screen(Some(region)).map_err(|e|InteractionError::new(ErrorCode::InvalidArguments,e))?;
-            screen.controller=self.interaction.owner().map(|o|o.label.clone());screen.paused=self.interaction.paused;Ok(screen)
+            screen.controller=self.interaction.owner().map(|o|o.label.clone());screen.paused=false;Ok(screen)
         })();result.map_err(|e|self.interaction_failure(e))
     }
     pub fn interaction_release(&mut self,owner:&shellmate_core::terminal_interaction::Controller,cx:&mut Context<Self>)->Result<(),String>{
         if self.interaction.owner().is_some_and(|o|o.id!=owner.id){return Err("不能释放其他 Agent 的控制权".into());}
-        self.interaction.owner=None;self.interaction.paused=false;self.interaction.invalidate();cx.notify();Ok(())
+        self.interaction.owner=None;self.interaction.invalidate();cx.notify();Ok(())
     }
     pub fn interaction_input(&mut self,id:&str,actions:&[shellmate_core::terminal_interaction::Action],owner:Arc<shellmate_core::terminal_interaction::Controller>,cx:&mut Context<Self>)->Result<shellmate_core::terminal_interaction::InputResult,String>{self.interaction_input_guarded(id,actions,owner,&[],cx).map_err(|e|e.to_string())}
     pub fn interaction_input_guarded(&mut self,id:&str,actions:&[shellmate_core::terminal_interaction::Action],owner:Arc<shellmate_core::terminal_interaction::Controller>,guards:&[shellmate_core::terminal_interaction::Guard],cx:&mut Context<Self>)->Result<shellmate_core::terminal_interaction::InputResult,shellmate_core::terminal_interaction::InteractionError>{
@@ -874,7 +872,7 @@ impl Terminal {
             self.interaction.validate(id,&owner,&current,guards)?;
             crate::interaction::validate_pointer(actions,&region).map_err(|e|InteractionError::new(ErrorCode::InvalidArguments,e))?;
             let mode=*term.mode();let frames=actions.iter().map(|a|crate::interaction::encode(a,&mode)).collect::<Result<Vec<_>,_>>().map_err(|e|InteractionError::new(ErrorCode::InvalidArguments,e))?;
-            self.interaction.owner=Some(owner);self.interaction.paused=false;
+            self.interaction.owner=Some(owner);
             let mut sent=0;let mut error=None;
             for(action,frame)in actions.iter().zip(frames){
                 if let Err(e)=self.backend.as_mut().unwrap().write(&frame){
@@ -900,7 +898,7 @@ impl Terminal {
 
     /// Sends a reviewed command as a paste followed by a separate carriage return.
     pub fn send_command(&mut self, command: &str) -> Result<(), &'static str> {
-        self.interaction.takeover();
+        self.human_interaction();
         self.validate_command(command)?;
         crate::send::send(command, &self.paste_mode(), |bytes| self.try_input(bytes))
     }

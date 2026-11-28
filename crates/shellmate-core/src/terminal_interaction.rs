@@ -393,6 +393,8 @@ pub struct Screen {
     pub text: String,
     pub truncated: bool,
     pub controller: Option<String>,
+    /// Legacy history compatibility; live terminals no longer require manual resumption.
+    #[serde(default,skip_serializing_if="is_false")]
     pub paused: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -401,3 +403,5 @@ pub struct InputResult {
     pub actions_sent: usize,
     pub error: Option<String>,
 }
+
+fn is_false(value:&bool)->bool{!*value}

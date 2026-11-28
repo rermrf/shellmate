@@ -1267,7 +1267,7 @@ impl Render for Drawer {
                 )
                 .child(div().flex_none().child(self.state.model.context_hint(true)))
             })
-            .when(self.session.is_none(), |d| d.child(self.state.model.context_hint(false)));
+            .when(self.session.is_none(), |d| d.child(if self.runtime.is_some()&&!self.label.is_empty(){format!("{} · 默认终端不可用",self.label)}else{self.state.model.context_hint(false).to_owned()}));
         let new_disabled =
             self.fixture && self.state.new_conversation_action(self.history) == NewConversation::Disabled;
         let new_tip = new_conversation_tooltip(
@@ -2018,6 +2018,11 @@ impl Render for Drawer {
                             composer,
                         ),
                     )
+                    .when(self.can_stop_reply(),|d|d.child(
+                        crate::dialogs::button("ai-stop-reply","停止",crate::dialogs::Tone::Danger,true)
+                            .h(px(composer_layout::ACTION_HEIGHT)).px(px(12.)).rounded(px(10.))
+                            .on_click(cx.listener(|s,_,_,cx|s.stop_reply(cx)))
+                    ))
                     .child(
                         crate::dialogs::button(
                             "ai-send",

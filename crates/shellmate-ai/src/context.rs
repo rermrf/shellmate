@@ -175,7 +175,7 @@ impl ContextBreakdown {
             crate::conversation::command_tool()
         });
         tools.push(crate::questions::tool());
-        let system=system+crate::questions::RULES;
+        let system=system+crate::questions::RULES+PROGRESS_RULES;
         let instructions_memory = estimate_tokens(&memory.text());
         let system_prompt = estimate_tokens(&(system + &memory.text())) + 8 - instructions_memory;
         let tool_definitions = tools
@@ -286,6 +286,7 @@ impl Conversation {
             }
             + &memory.text()
             + crate::questions::RULES
+            + PROGRESS_RULES
             + if caps.sessions {crate::session_tools::INTERACTION_RULES}else{""};
         let pending=crate::questions::from_entries(self.entries()).into_iter().filter(|q|q.response.is_none()).map(|q|format!("{}：{}",q.id,q.request.questions.iter().map(|q|q.question.as_str()).collect::<Vec<_>>().join("；"))).collect::<Vec<_>>();
         let system=if pending.is_empty(){system}else{format!("{system}\n已发出、尚待用户反馈的问题（不能视为同意，不重复提问）：\n{}",pending.join("\n"))};
@@ -1024,3 +1025,5 @@ mod tests {
 #[cfg(test)]
 #[path = "context_breakdown_tests.rs"]
 mod breakdown_tests;
+
+const PROGRESS_RULES:&str="\n对用户的可见回复应说明发现与结果，不只连续调用工具。长任务开始时用一句话说明目的，在得到阶段性证据、遇到阻碍或改变方案时提供简短进展，最后给出结论、证据与尚未完成事项。不要每个工具都机械播报，也不要编造未验证结论。命令目的使用简洁自然语言；长命令和完整输出保留在工具详情。\n";

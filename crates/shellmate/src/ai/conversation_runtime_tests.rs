@@ -457,3 +457,18 @@ async fn answering_restored_question_preserves_history_provider_before_authoriza
     assert!(r.control.pending());
     r.retire();
 }
+
+#[tokio::test]
+async fn stopping_without_followup_or_default_terminal_cancels_pending_approval(){
+    let root=tempfile::tempdir().unwrap();let db=SharedStore::new(shellmate_store::HostStore::open_in_memory().unwrap());
+    let(runtime,http)=fixture(root.path(),"stop-no-target",1,vec![response(true,"checking")],db.clone());
+    runtime.submit("check".into(),Default::default());runtime.launch(config(),Default::default(),Default::default());
+    until(||!runtime.snapshot().approvals.is_empty()).await;
+    runtime.router.catalog.update(vec![]);
+    assert!(runtime.control.snapshot().inputs.is_empty());assert!(runtime.reply_active());
+    runtime.stop_reply();
+    until(||!runtime.snapshot().model.busy&&runtime.snapshot().approvals.is_empty()).await;
+    assert!(!runtime.reply_active());assert!(runtime.control.snapshot().held);assert_eq!(http.requests().len(),1);
+    assert_eq!(runtime.snapshot().timing.snapshot(timing::Moment::now()).last().unwrap().status,timing::Status::Stopped);
+    runtime.retire();
+}

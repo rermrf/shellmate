@@ -1,4 +1,4 @@
-//! Inert terminal menu for native control/takeover review; no shell or network.
+//! Inert terminal menu for native interaction review; no shell or network.
 use gpui::{App, Entity};
 use shellmate_core::terminal_interaction::{Action, Controller, Screen};
 use shellmate_term::{OutputSink, Terminal, TerminalBackend};

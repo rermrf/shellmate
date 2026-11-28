@@ -222,7 +222,7 @@ async fn run(
                 .await
                 .map_err(|_| "终端桥接已关闭")?;
             let target = rx.await.map_err(|_| "创建已取消")??;
-            Ok(LocalResult::text(serde_json::json!({"target":target,"created":true,"note":"已创建独立交互终端；程序可能仍在启动，请读屏并等待。可从运行任务查看或接管；停止回复不会停止程序。"}).to_string()))
+            Ok(LocalResult::text(serde_json::json!({"target":target,"created":true,"note":"已创建独立交互终端；程序可能仍在启动，请读屏并等待。可从运行任务查看和操作；停止回复不会停止程序。"}).to_string()))
         }
         Request::Manage(spec) => {
             let (reply, rx) = oneshot::channel();

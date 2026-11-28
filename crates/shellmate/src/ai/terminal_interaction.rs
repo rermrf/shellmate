@@ -223,7 +223,7 @@ async fn input_action(
             Err(e) => failure(e),
         };
     }
-    let (screen, owned) = match request(
+    let (_screen, owned) = match request(
         router,
         e,
         owner.clone(),
@@ -256,7 +256,7 @@ async fn input_action(
         Class::Other
     };
     let approved = class != Class::RedLine
-        && (policy == PermissionMode::Full || (owned && navigation && !screen.paused));
+        && (policy == PermissionMode::Full || (owned && navigation));
     let summary = input
         .actions
         .iter()
@@ -389,14 +389,6 @@ async fn next_screen(
     .await?
     {
         Reply::Screen { screen, .. } => {
-            if screen.paused {
-                let mut error = InteractionError::new(
-                    ErrorCode::UserTakeover,
-                    "用户已接管，停止自动观察与输入",
-                );
-                error.screen = Some(Box::new(screen));
-                return Err(error);
-            }
             Ok(screen)
         }
         _ => Err(InteractionError::new(
@@ -503,11 +495,6 @@ async fn wait(router: &Router, e: &Endpoint, owner: Arc<Controller>, args: Wait)
     let mut previous = screen.fingerprint.clone();
     let deadline = tokio::time::Instant::now() + Duration::from_millis(args.timeout_ms);
     loop {
-        if screen.paused {
-            let mut e = InteractionError::new(ErrorCode::UserTakeover, "用户已接管，停止等待");
-            e.screen = Some(Box::new(screen));
-            return failure(e);
-        }
         if base.as_ref().is_some_and(|b| {
             b.rows != screen.rows
                 || b.columns != screen.columns

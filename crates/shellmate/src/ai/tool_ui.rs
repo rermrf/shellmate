@@ -342,7 +342,7 @@ impl Drawer {
             .filter(|r| !r.is_error)
             .and_then(|r| serde_json::from_str::<shellmate_ai::web::ResultData>(&r.inline).ok());
         let summary = if call.name == "view_image" { result.and_then(|r|r.attachments.first()).map(|a|a.name.clone()).unwrap_or_else(||"读取会话中的图片".into()) } else if call.name == "run_command" {
-            model::command(call, display).to_owned()
+            model::purpose(call, display)
         } else {
             model::summary(call)
         };
@@ -422,18 +422,21 @@ impl Drawer {
                 card.status = model::Status::Failed; status = model::Status::Failed;
             }
         }
-        if let Some(label) = call.args_json["resolved_target"]["label"].as_str() {
-            let target = &call.args_json["resolved_target"];
-            card.detail = format!(
-                "{} · {} · {} · {}",
-                label,
-                target["protocol"].as_str().unwrap_or_default(),
-                target["cwd"].as_str().unwrap_or("目录未知"),
-                card.detail
-            );
-        }
         let open = self.tool_open(&id, status);
+        let execution_detail=card.detail.clone();
+        if !open{
+            if call.name=="run_command"{card.detail=call.args_json["resolved_target"]["label"].as_str().map(str::to_owned).unwrap_or_default();}
+            let preview=model::result_preview(call,result,display);
+            if !preview.is_empty(){card.detail=if card.detail.is_empty(){preview}else{format!("{} · {preview}",card.detail)};}
+            card.detail=model::compact(&card.detail,150);
+        }
         let mut surface = self.tool_shell(&card, cx);
+        if !open{surface=surface.py(px(8.)).gap(px(4.));}
+        if open&&call.name=="run_command"{
+            let target=&call.args_json["resolved_target"];
+            let detail=format!("{} · {} · {} · {}",target["label"].as_str().unwrap_or("终端"),target["protocol"].as_str().unwrap_or_default(),target["cwd"].as_str().unwrap_or("目录未知"),execution_detail);
+            surface=surface.child(div().text_size(px(11.)).text_color(p.tx3).whitespace_normal().child(detail));
+        }
         if call.name == "wait_tasks" {
             surface = surface.bg(gpui::transparent_black()).py(px(3.)).px(px(2.));
         }

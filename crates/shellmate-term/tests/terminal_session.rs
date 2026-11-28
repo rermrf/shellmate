@@ -344,9 +344,9 @@ async fn agent_interaction(cx:&mut AsyncApp,harness:Harness) {
     let screen=terminal.update(cx,|t,_|t.interaction_snapshot(None).unwrap());assert!(screen.alternate_screen);assert!(terminal.read_with(cx,|t,_|t.agent_busy()));
     let result=terminal.update(cx,|t,cx|t.interaction_input(&screen.screen_id,&[Action::Key{key:"down".into(),repeat:1}],owner.clone(),cx).unwrap());assert_eq!(result.actions_sent,1);assert!(calls.lock().unwrap().writes.ends_with(b"\x1bOB"));
     let other=Arc::new(Controller::new("Other".into()));assert!(terminal.update(cx,|t,cx|t.interaction_input(&result.screen.screen_id,&[Action::Text{text:"x".into()}],other,cx)).is_err());
-    terminal.update(cx,|t,_|t.input(b"user"));let before=calls.lock().unwrap().writes.clone();let snapshot=terminal.update(cx,|t,_|t.interaction_snapshot(None).unwrap());assert!(snapshot.paused);
-    assert!(terminal.update(cx,|t,cx|t.interaction_input(&snapshot.screen_id,&[Action::Key{key:"enter".into(),repeat:1}],owner.clone(),cx)).is_err());assert_eq!(calls.lock().unwrap().writes,before);
-    terminal.update(cx,|t,cx|t.resume_interaction(cx));let screen=terminal.update(cx,|t,_|t.interaction_snapshot(Some(&Region{row:0,column:0,rows:1,columns:20})).unwrap());
+    terminal.update(cx,|t,_|t.input(b"user"));let before=calls.lock().unwrap().writes.clone();let snapshot=terminal.update(cx,|t,_|t.interaction_snapshot(None).unwrap());assert!(!snapshot.paused);
+    assert!(terminal.update(cx,|t,cx|t.interaction_input(&result.screen.screen_id,&[Action::Key{key:"enter".into(),repeat:1}],owner.clone(),cx)).is_err());assert_eq!(calls.lock().unwrap().writes,before);
+    terminal.update(cx,|t,cx|t.interaction_input(&snapshot.screen_id,&[Action::Key{key:"up".into(),repeat:1}],owner.clone(),cx).unwrap());let screen=terminal.update(cx,|t,_|t.interaction_snapshot(Some(&Region{row:0,column:0,rows:1,columns:20})).unwrap());
     sink.output(b"\x1b[4;1Hclock changes\x1b[6;1H");harness.settle(cx).await;
     let before=calls.lock().unwrap().writes.clone();
     let failure=terminal.update(cx,|t,cx|t.interaction_input_guarded(&screen.screen_id,&[Action::Paste{text:"hello\nworld".into()}],owner.clone(),&[],cx).unwrap_err());
@@ -368,8 +368,8 @@ async fn managed_exit(cx:&mut AsyncApp,harness:Harness){
     terminal.update(cx,|t,_|t.set_managed_program());
     let controller=Arc::new(shellmate_core::terminal_interaction::Controller::new("Creator".into()));
     terminal.update(cx,|t,cx|t.claim_interaction(controller,cx).unwrap());
-    assert!(terminal.read_with(cx,|t,_|t.interaction_status().is_some()));
-    terminal.update(cx,|t,_|t.input(b"human"));assert!(terminal.update(cx,|t,_|t.interaction_snapshot(None).unwrap()).paused);
+    assert!(terminal.read_with(cx,|t,_|t.agent_busy()));
+    terminal.update(cx,|t,_|t.input(b"human"));assert!(!terminal.update(cx,|t,_|t.interaction_snapshot(None).unwrap()).paused);
     sink.output(b"last frame");harness.wait_for_text(cx,"last frame").await;
     terminal.update(cx,|t,cx|t.stop_interactive_program(cx));sink.exited(Some(9));harness.settle(cx).await;
     let screen=terminal.update(cx,|t,_|t.interaction_snapshot(None).unwrap());assert!(screen.ended);assert!(screen.text.contains("last frame"));assert!(!screen.text.contains("重新连接"));

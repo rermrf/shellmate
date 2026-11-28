@@ -319,9 +319,9 @@ impl ToolHost for ChildHost<'_> {
                     self.outputs.lock().unwrap().contains(&args.id)
                         || self.tasks.lock().unwrap().contains(&args.id)
                 }
-                LocalTool::StopTask { id } => self.tasks.lock().unwrap().contains(id),
+                LocalTool::StopTask { id } => {let id=id.trim().strip_prefix('#').unwrap_or(id.trim());self.tasks.lock().unwrap().contains(id)||self.outputs.lock().unwrap().contains(id)},
                 LocalTool::WaitTasks { ids, .. } => {
-                    ids.iter().all(|id| self.tasks.lock().unwrap().contains(id))
+                    ids.iter().all(|id|{let id=id.trim().strip_prefix('#').unwrap_or(id.trim());self.tasks.lock().unwrap().contains(id)||self.outputs.lock().unwrap().contains(id)})
                 }
             };
             if !allowed {

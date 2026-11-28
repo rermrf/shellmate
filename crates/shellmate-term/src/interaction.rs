@@ -86,7 +86,6 @@ pub struct ObservationWatch {
 #[derive(Default)]
 pub(crate) struct State {
     pub owner: Option<Arc<Controller>>,
-    pub paused: bool,
     pub epoch: u64,
     pub observations: VecDeque<Observation>,
     watchers: Vec<async_channel::Sender<()>>,
@@ -112,16 +111,8 @@ impl State {
         self.observations.clear();
         self.signal();
     }
-    pub fn takeover(&mut self) {
-        if self.owner().is_some() {
-            self.paused = true;
-        }
-        self.invalidate();
-    }
-    pub fn resume(&mut self) {
-        self.paused = false;
-        self.invalidate();
-    }
+    /// Human input invalidates pending observations but never installs a persistent lock.
+    pub fn human_input(&mut self){self.owner=None;self.invalidate();}
     pub fn record(&mut self, screen: &mut Screen, frame: Arc<Frame>) {
         screen.screen_id = shellmate_core::HostId::generate().to_string();
         self.observations.push_back(Observation {
@@ -179,12 +170,6 @@ impl State {
             return Err(InteractionError::new(
                 ErrorCode::Stopped,
                 "任务已停止，输入未发送",
-            ));
-        }
-        if self.owner().is_some_and(|o| o.id == owner.id) && self.paused {
-            return Err(InteractionError::new(
-                ErrorCode::UserTakeover,
-                "用户已接管，请等待用户允许继续",
             ));
         }
         if self.owner().is_some_and(|o| o.id != owner.id) {
@@ -671,24 +656,13 @@ mod tests {
             ErrorCode::ScreenChanged
         );
         state.owner = Some(owner.clone());
-        state.takeover();
-        let frame = Arc::new(Frame::capture(&term).unwrap());
-        let mut fresh = frame.screen(None).unwrap();
-        state.record(&mut fresh, frame.clone());
-        assert_eq!(
-            state
-                .validate(&fresh.screen_id, &owner, &frame, &[])
-                .unwrap_err()
-                .code,
-            ErrorCode::UserTakeover
-        );
-        state.resume();
-        state.record(&mut fresh, frame.clone());
-        assert!(
-            state
-                .validate(&fresh.screen_id, &owner, &frame, &[])
-                .is_ok()
-        );
+        state.human_input();
+        let frame=Arc::new(Frame::capture(&term).unwrap());
+        assert_eq!(state.validate(&full.screen_id,&owner,&frame,&[]).unwrap_err().code,ErrorCode::InvalidReference);
+        let mut fresh=frame.screen(None).unwrap();state.record(&mut fresh,frame.clone());
+        assert!(state.validate(&fresh.screen_id,&owner,&frame,&[]).is_ok());
+        assert!(state.owner().is_none());
+        state.owner=Some(owner.clone());
         let other = Controller::new("Other".into());
         assert_eq!(
             state
