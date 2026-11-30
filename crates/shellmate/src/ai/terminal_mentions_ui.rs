@@ -1,6 +1,40 @@
 use super::terminal_mentions::{self, Candidate};
 use super::*;
 impl Drawer {
+    pub(super) fn terminal_picker_button(&self, index: usize, button: impl IntoElement) -> Div {
+        let anchors = self.state.mentions.anchors.clone();
+        div()
+            .flex_none()
+            .on_children_prepainted(move |bounds, _, _| {
+                let mut values = anchors.get();
+                values[index] = bounds.first().copied();
+                anchors.set(values);
+            })
+            .child(button)
+    }
+    pub(super) fn terminal_search_composing(&self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.terminal_search
+            .update(cx, |s, cx| s.marked_text_range(w, cx).is_some())
+    }
+    pub(super) fn toggle_terminal_popover(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.state.mentions.open() {
+            self.dismiss_mentions();
+            self.input.focus_handle(cx).focus(w, cx);
+        } else {
+            let scope = format!("{}:{}", self.state.id, self.media_key());
+            let input = self.input.read(cx);
+            let typed =
+                terminal_mentions::trigger(&input.value(), input.cursor(), input.selected_range());
+            self.state.mentions.show_button(scope, typed);
+            self.terminal_search
+                .update(cx, |s, cx| s.set_value("", w, cx));
+            self.refresh_mentions(cx);
+            self.terminal_search.focus_handle(cx).focus(w, cx);
+        }
+        w.prevent_default();
+        cx.stop_propagation();
+        cx.notify();
+    }
     pub(super) fn mention_catalog(&self, cx: &App) -> crate::ai::session_catalog::Catalog {
         self.runtime
             .as_ref()
@@ -10,7 +44,11 @@ impl Drawer {
     pub(super) fn refresh_mentions(&mut self, cx: &mut Context<Self>) {
         let input = self.input.read(cx);
         let text = input.value().to_string();
-        let next = terminal_mentions::trigger(&text, input.cursor(), input.selected_range());
+        let next = if self.state.mentions.button_open {
+            None
+        } else {
+            terminal_mentions::trigger(&text, input.cursor(), input.selected_range())
+        };
         let scope = format!("{}:{}", self.state.id, self.media_key());
         let catalog = self.mention_catalog(cx);
         let rows = catalog
@@ -35,7 +73,6 @@ impl Drawer {
             self.permission_menu = false;
             self.state.context_popover.close();
             self.popup.escape();
-            self.target_picker = false;
             self.chooser = false;
         }
         if changed {
@@ -46,16 +83,17 @@ impl Drawer {
         self.state.mentions.dismiss();
     }
     pub(super) fn choose_mention(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(trigger) = self.state.mentions.trigger.clone() else {
+        if !self.state.mentions.open() {
             return;
-        };
+        }
+        let trigger = self.state.mentions.trigger.clone();
         if !self.state.mentions.candidates.iter().any(|r| r.id == id) {
             return;
         }
         let input = self.input.read(cx);
         let text = input.value().to_string();
-        if terminal_mentions::trigger(&text, input.cursor(), input.selected_range()).as_ref()
-            != Some(&trigger)
+        if !self.state.mentions.button_open
+            && terminal_mentions::trigger(&text, input.cursor(), input.selected_range()) != trigger
         {
             self.dismiss_mentions();
             cx.notify();
@@ -67,15 +105,18 @@ impl Drawer {
             cx.notify();
             return;
         }
-        let mut next = text;
-        next.replace_range(trigger.range.clone(), "");
         self.composer_targets.insert(id.into());
-        self.state.mentions.reset();
-        self.input.update(cx, |i, cx| {
-            i.set_value(next, w, cx);
-            let position = i.text().offset_to_position(trigger.range.start);
-            i.set_cursor_position(position, w, cx);
-        });
+        self.dismiss_mentions();
+        self.state.mentions.error = None;
+        if let Some(trigger) = trigger {
+            let mut next = text;
+            next.replace_range(trigger.range.clone(), "");
+            self.input.update(cx, |i, cx| {
+                i.set_value(next, w, cx);
+                let position = i.text().offset_to_position(trigger.range.start);
+                i.set_cursor_position(position, w, cx);
+            });
+        }
         self.popup.escape();
         self.input.focus_handle(cx).focus(w, cx);
         cx.notify();
@@ -86,9 +127,18 @@ impl Drawer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        let searching = self.state.mentions.button_open
+            && self
+                .terminal_search
+                .focus_handle(cx)
+                .contains_focused(w, cx);
         if !self.state.mentions.open()
-            || !self.input.focus_handle(cx).contains_focused(w, cx)
-            || self.input_composing(w, cx)
+            || (!searching && !self.input.focus_handle(cx).contains_focused(w, cx))
+            || if searching {
+                self.terminal_search_composing(w, cx)
+            } else {
+                self.input_composing(w, cx)
+            }
         {
             return false;
         }
@@ -99,6 +149,7 @@ impl Drawer {
             self.state.mentions.navigate(true);
         } else if a.is::<input::Escape>() {
             self.dismiss_mentions();
+            self.input.focus_handle(cx).focus(w, cx);
         } else if a.is::<input::IndentInline>()
             || a.downcast_ref::<input::Enter>()
                 .is_some_and(|e| !e.shift && !e.secondary)
@@ -246,7 +297,17 @@ impl Drawer {
                         w.prevent_default();
                         cx.stop_propagation();
                     })
-                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                    .on_mouse_down_out(cx.listener(|s, event: &MouseDownEvent, _, cx| {
+                        if s.state
+                            .mentions
+                            .anchors
+                            .get()
+                            .iter()
+                            .flatten()
+                            .any(|b| b.contains(&event.position))
+                        {
+                            return;
+                        }
                         s.dismiss_mentions();
                         cx.notify();
                     }))
@@ -258,6 +319,13 @@ impl Drawer {
                             .text_color(p.tx3)
                             .child("引用终端"),
                     )
+                    .when(popup.button_open, |d| {
+                        d.child(
+                            div()
+                                .mb(px(4.))
+                                .child(gpui::component::input::Input::new(&self.terminal_search)),
+                        )
+                    })
                     .child(list),
             )
             .with_priority(2)

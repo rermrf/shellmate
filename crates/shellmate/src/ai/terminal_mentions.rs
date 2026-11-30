@@ -1,4 +1,4 @@
-//! Composer-local terminal references, separate from terminal management.
+//! One composer-local picker for typed mentions and terminal buttons.
 use std::ops::Range;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Trigger {
@@ -76,6 +76,9 @@ impl Candidate {
 }
 #[derive(Default)]
 pub(super) struct Popup {
+    pub anchors: std::rc::Rc<std::cell::Cell<[Option<gpui::Bounds<gpui::Pixels>>; 2]>>,
+    pub button_open: bool,
+    pub button_query: String,
     pub trigger: Option<Trigger>,
     pub candidates: Vec<Candidate>,
     pub selected: Option<String>,
@@ -86,9 +89,11 @@ pub(super) struct Popup {
 }
 impl Popup {
     pub fn open(&self) -> bool {
-        self.trigger.is_some()
+        self.button_open || self.trigger.is_some()
     }
     pub fn dismiss(&mut self) {
+        self.button_open = false;
+        self.button_query.clear();
         if let Some(trigger) = self.trigger.take() {
             self.dismissed = Some(trigger);
         }
@@ -96,6 +101,8 @@ impl Popup {
         self.selected = None;
     }
     pub fn reset(&mut self) {
+        self.button_open = false;
+        self.button_query.clear();
         self.trigger = None;
         self.dismissed = None;
         self.candidates.clear();
@@ -112,18 +119,22 @@ impl Popup {
             self.reset();
             self.scope = scope;
         }
-        if next.is_none() {
+        if next.is_none() && !self.button_open {
             let changed = self.open();
             let error = self.error.take();
             self.reset();
             self.error = error;
             return changed;
         }
-        if next == self.dismissed {
+        if !self.button_open && next == self.dismissed {
             return false;
         }
         let changed = self.trigger != next;
-        let query = &next.as_ref().unwrap().query;
+        let query = if self.button_open {
+            self.button_query.as_str()
+        } else {
+            next.as_ref().map_or("", |t| t.query.as_str())
+        };
         candidates.retain(|c| c.matches(query));
         candidates.sort_by_key(|c| !c.default);
         let same = self.candidates == candidates;
@@ -140,6 +151,12 @@ impl Popup {
         self.trigger = next;
         self.candidates = candidates;
         changed || !same
+    }
+    pub fn show_button(&mut self, scope: String, typed: Option<Trigger>) {
+        self.reset();
+        self.scope = scope;
+        self.dismissed = typed;
+        self.button_open = true;
     }
     pub fn navigate(&mut self, down: bool) {
         let n = self.candidates.len();
@@ -226,5 +243,45 @@ mod tests {
         p.update("main".into(), t, vec![row("c")]);
         assert!(p.open());
         assert!(p.candidates[0].matches("PROJECT"));
+    }
+    #[test]
+    fn button_picker_searches_without_a_draft_trigger_and_closes_with_its_scope() {
+        let rows = vec![
+            Candidate {
+                id: "one".into(),
+                label: "local".into(),
+                protocol: "本机终端".into(),
+                cwd: "/project".into(),
+                window: "窗口 1".into(),
+                busy: false,
+                default: false,
+            },
+            Candidate {
+                id: "two".into(),
+                label: "remote".into(),
+                protocol: "SSH".into(),
+                cwd: "/srv/app".into(),
+                window: "窗口 2".into(),
+                busy: true,
+                default: false,
+            },
+        ];
+        let mut popup = Popup::default();
+        let typed = trigger("@", 1, 1..1);
+        popup.show_button("main".into(), typed.clone());
+        popup.update("main".into(), None, rows.clone());
+        assert!(popup.open());
+        assert_eq!(popup.candidates.len(), 2);
+        assert!(popup.trigger.is_none());
+        popup.button_query = "SSH".into();
+        popup.update("main".into(), None, rows.clone());
+        assert_eq!(popup.selected.as_deref(), Some("two"));
+        assert_eq!(popup.candidates.len(), 1);
+        popup.dismiss();
+        popup.update("main".into(), typed, rows.clone());
+        assert!(!popup.open());
+        popup.show_button("main".into(), None);
+        popup.update("child".into(), None, rows);
+        assert!(!popup.open());
     }
 }

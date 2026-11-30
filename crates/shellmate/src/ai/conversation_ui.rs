@@ -1,6 +1,5 @@
 use super::*;
 use shellmate_ai::Config;
-use std::collections::BTreeSet;
 impl Drawer {
     pub(super) fn session_result_content(
         &self,
@@ -238,7 +237,10 @@ impl Drawer {
         self.multi_fixture = true;
         self.attach_runtime(current.unwrap(), cx);
         self.chooser = scene == "ai-multi-conversations";
-        self.target_picker = scene == "ai-multi-targets";
+        if scene == "ai-multi-targets" {
+            self.state.mentions.show_button(format!("{}:{}",self.state.id,self.media_key()),None);
+            self.refresh_mentions(cx);
+        }
         self.next_context = Some(SessionContext {
             session: Some(1),
             host: None,
@@ -532,7 +534,6 @@ impl Drawer {
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.dismiss_mentions();
                     s.chooser = !s.chooser;
-                    s.target_picker = false;
                     s.history = false;
                     s.state.follow_bottom = false;
                     s.scroll.set_offset(gpui::point(px(0.), px(0.)));
@@ -540,25 +541,19 @@ impl Drawer {
                 })),
             )
             .child(
-                agent_ui::pill_action(
+                self.terminal_picker_button(1,agent_ui::pill_action(
                     "ai-targets",
                     SharedString::from(format!("终端 · {count} 可用")),
-                    if self.target_picker {
+                    if self.state.mentions.open() {
                         agent_ui::ActionTone::Accent
                     } else {
                         agent_ui::ActionTone::Surface
                     },
                     cx,
                 )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.dismiss_mentions();
-                    s.target_picker = !s.target_picker;
-                    s.chooser = false;
-                    s.history = false;
-                    s.state.follow_bottom = false;
-                    s.scroll.set_offset(gpui::point(px(0.), px(0.)));
-                    cx.notify();
-                })),
+                .on_mouse_down(MouseButton::Left,cx.listener(|s, _, w, cx| {
+                    s.toggle_terminal_popover(w,cx);
+                }))),
             );
         if let Some(session) = self.session {
             row = row.child(
@@ -844,286 +839,6 @@ impl Drawer {
                         })),
                 );
             }
-        }
-        list
-    }
-    pub(super) fn targets_panel(&self, cx: &mut Context<Self>) -> Div {
-        let p = cx.palette().clone();
-        let mut list = div()
-            .p(px(12.))
-            .rounded(px(14.))
-            .bg(p.card2)
-            .border_1()
-            .border_color(p.line)
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.tx)
-                            .child("可用终端"),
-                    )
-                    .child(
-                        div()
-                            .id("targets-close")
-                            .size(px(24.))
-                            .rounded(px(8.))
-                            .bg(p.card)
-                            .border_1()
-                            .border_color(p.line)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(14.))
-                            .text_color(p.tx2)
-                            .hover(|d| d.bg(p.card3).text_color(p.tx))
-                            .child("×")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.target_picker = false;
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .line_height(px(16.))
-                    .text_color(p.tx2)
-                    .whitespace_normal()
-                    .child("AI 会按任务选择终端。引用可明确指向某个终端，默认终端用于未指定目标的操作。"),
-            );
-        let entries = self
-            .runtime
-            .as_ref()
-            .map(|r| r.router.catalog.list())
-            .unwrap_or_else(|| crate::workspace::hub::Hub::ai_services(cx).0.list());
-        if let Some(runtime) = &self.runtime {
-            let scope = runtime.router.scope.lock().unwrap().clone();
-            for (id, target) in &scope.targets {
-                if runtime.router.catalog.resolve(id).is_ok() {
-                    continue;
-                }
-                let old = id.clone();
-                let remove = id.clone();
-                list = list.child(
-                    div()
-                        .p(px(10.))
-                        .rounded(px(12.))
-                        .bg(p.card)
-                        .border_1()
-                        .border_color(p.line)
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .child(div().flex().items_center().gap(px(6.)).child(crate::ui::dot(p.tx3, 6.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .text_size(px(12.))
-                                .text_ellipsis()
-                                .text_color(p.tx2)
-                                .child(target.label.clone()),
-                        ))
-                        .child(div().text_size(px(11.)).text_color(p.tx3).child(format!("{}{}",runtime.router.target_status(id),if scope.previous_default.as_ref()==Some(id){" · 上次使用"}else{""})))
-                        .children(target.cwd.as_ref().map(|cwd|div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(11.)).text_color(p.tx3).child(cwd.clone())))
-                        .child(div().flex().flex_wrap().justify_end().gap(px(6.)).child(
-                            agent_ui::pill_action(
-                                SharedString::from(format!("rebind-{id}")),
-                                "选择替代",
-                                agent_ui::ActionTone::Accent,
-                                cx,
-                            )
-                            .h(px(24.))
-                            .px(px(8.))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                s.rebind_target = Some(old.clone());
-                                cx.notify();
-                            })),
-                        )
-                        .child(
-                            agent_ui::pill_action(
-                                SharedString::from(format!("forget-{id}")),
-                                "移除记录",
-                                agent_ui::ActionTone::Surface,
-                                cx,
-                            )
-                            .h(px(24.))
-                            .px(px(8.))
-                            .on_click(cx.listener(move |s, _, _, cx| {
-                                if let Some(r) = &s.runtime {
-                                    r.router.remove(&remove);
-                                    r.data.lock().unwrap().revision += 1;
-                                    r.save(&[], &[]);
-                                }
-                                cx.notify();
-                            })),
-                        )),
-                );
-            }
-        }
-        if self.rebind_target.is_some() {
-            list = list.child(
-                div()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(10.))
-                    .bg(p.accs)
-                    .text_size(px(12.))
-                    .text_color(p.acc)
-                    .child("请选择下方终端作为原目标的新关联"),
-            );
-        }
-        let multiple_windows = entries.iter().map(|e| &e.window).collect::<BTreeSet<_>>().len() > 1;
-        for endpoint in entries {
-            let id = endpoint.target.session_id.clone();
-            let default_id = id.clone();
-            let default_endpoint = endpoint.clone();
-            let is_default = self.runtime.as_ref().map(|r| {
-                r.router.scope.lock().unwrap().default.as_ref() == Some(&id)
-            }).unwrap_or(self.session == Some(endpoint.binding.session));
-            let permission = self.db.borrow().ai_permission(if endpoint.binding.local {
-                "local"
-            } else {
-                endpoint.target.host_id.as_deref().unwrap_or("temporary")
-            }).unwrap_or_default();
-            let (state, dot_color) = if !endpoint.connected {
-                ("已断开", p.tx3)
-            } else if endpoint.binding.capabilities.terminal_busy {
-                ("终端占用中", p.warn)
-            } else {
-                ("已连接", p.ok)
-            };
-            let metadata = format!("{} · {} · {}{}", endpoint.target.protocol, state, permission.label(),
-                if multiple_windows {format!(" · {}", endpoint.window)} else {String::new()});
-            let session = endpoint.binding.session;
-            let mut actions = agent_ui::step_actions().flex_wrap()
-                .child(
-                    agent_ui::pill_action(
-                        SharedString::from(format!("locate-{id}")),
-                        "定位",
-                        agent_ui::ActionTone::Surface,
-                        cx,
-                    )
-                    .h(px(24.))
-                    .px(px(8.))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        let ws = s.workspace.clone();
-                        w.defer(cx, move |w, cx| { ws.update(cx, |s, cx| s.locate_ai_terminal(session, w, cx)).ok(); });
-                    })),
-                );
-            if endpoint.connected {
-                actions = actions.child(
-                    agent_ui::pill_action(
-                        SharedString::from(format!("default-{id}")),
-                        if is_default { "默认 ✓" } else { "设为默认" },
-                        if is_default {
-                            agent_ui::ActionTone::Accent
-                        } else {
-                            agent_ui::ActionTone::Surface
-                        },
-                        cx,
-                    )
-                    .h(px(24.))
-                    .px(px(8.))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(r) = &s.runtime {
-                            if r.active() {
-                                s.state.save_error = Some("当前任务的默认终端已固定；可引用其他终端指定后续操作".into());
-                                cx.notify();
-                                return;
-                            }
-                            if let Err(e) = r.router.add(&default_id, true) {s.state.save_error = Some(e);}
-                            r.data.lock().unwrap().revision += 1;
-                            r.save(&[], &[]);
-                        } else {
-                            s.session = Some(default_endpoint.binding.session);
-                            s.binding = Some(default_endpoint.binding.clone());
-                            s.capabilities = default_endpoint.binding.capabilities.clone();
-                            *s.mode.lock().unwrap() = permission;
-                            s.label = default_endpoint.target.label.clone();
-                            s.protocol = default_endpoint.target.protocol.clone();
-                            s.host = default_endpoint.target.host_id.clone();
-                            s.context_bound = true;
-                        }
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    agent_ui::pill_action(
-                        SharedString::from(format!("mention-{id}")),
-                        if self.rebind_target.is_some() { "关联到此" } else { "引用" },
-                        if self.rebind_target.is_some() {
-                            agent_ui::ActionTone::Accent
-                        } else {
-                            agent_ui::ActionTone::Surface
-                        },
-                        cx,
-                    )
-                    .h(px(24.))
-                    .px(px(8.))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if let Some(old) = s.rebind_target.take() {
-                            if let Some(r) = &s.runtime {
-                                if let Err(e) = r.router.rebind(&old, &id) {s.state.save_error = Some(e);}
-                                r.data.lock().unwrap().revision += 1;
-                                r.save(&[], &[]);
-                            }
-                        } else {
-                            if s.mention_catalog(cx).resolve(&id).is_err(){s.state.mentions.error=Some("这个终端已不可用，请重新选择".into());cx.notify();return;}
-                            s.composer_targets.insert(id.clone());s.state.mentions.error=None;
-                            s.input.focus_handle(cx).focus(w, cx);
-                            s.target_picker = false;
-                        }
-                        cx.notify();
-                    })),
-                );
-            }
-            list = list.child(
-                div()
-                    .p(px(10.))
-                    .rounded(px(12.))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(if is_default { p.acc.opacity(0.28) } else { p.line })
-                    .flex()
-                    .flex_col()
-                    .gap(px(5.))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(crate::ui::dot(dot_color, 6.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.tx)
-                                    .whitespace_normal()
-                                    .child(endpoint.target.label),
-                            )
-                            .when(is_default, |d| {
-                                d.child(agent_ui::status_badge("默认", p.acc, p.accs, false))
-                            }),
-                    )
-                    .child(div().text_size(px(11.)).text_color(p.tx3).whitespace_normal().child(metadata))
-                    .child(div().text_size(px(11.)).font_family(crate::theme::MONO_FONT).text_color(p.tx2).whitespace_normal()
-                        .child(endpoint.target.cwd.unwrap_or_else(|| "目录未知".into())))
-                    .child(actions),
-            );
         }
         list
     }

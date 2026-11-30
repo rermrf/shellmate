@@ -99,8 +99,6 @@ pub struct Drawer {
     runtime:Option<Arc<conversation_runtime::Runtime>>,
     runtime_revision:u64,
     chooser:bool,
-    target_picker:bool,
-    rebind_target:Option<String>,
     multi_fixture:bool,
     context_bound:bool,
     composer_targets:std::collections::BTreeSet<String>,
@@ -122,6 +120,8 @@ pub struct Drawer {
     db: SharedStore,
     credentials: Arc<CredentialStore>,
     input: Entity<TextareaState>,
+    terminal_search: Entity<InputState>,
+    _terminal_search_subscription: Subscription,
     _subscription: Subscription,
     _input_layout_subscription: Subscription,
     pub label: String,
@@ -176,6 +176,13 @@ impl Drawer {
             },
         );
         let input_layout_subscription = cx.observe_in(&input,window, |s, _, w,cx| {if !s.input_composing(w,cx){s.refresh_mentions(cx);}cx.notify();});
+        let terminal_search=cx.new(|cx|InputState::new(window,cx).placeholder("搜索终端"));
+        let terminal_search_subscription=cx.subscribe_in(&terminal_search,window,|s:&mut Self,_,event:&InputEvent,w,cx|{
+            if matches!(event,InputEvent::Change) && s.state.mentions.button_open && !s.terminal_search_composing(w,cx) {
+                s.state.mentions.button_query=s.terminal_search.read(cx).value().to_string();
+                s.refresh_mentions(cx);cx.notify();
+            }
+        });
         let scroll = ScrollHandle::new();
         let selection_scroll = cx.new(|_| super::selection_scroll::SelectionScroll::new(scroll.clone()));
         let selection_subscription = cx.subscribe(&selection_scroll, |s: &mut Self, _, _: &super::selection_scroll::DragStarted, cx| {
@@ -225,7 +232,7 @@ impl Drawer {
         })
         .detach();
         Self {
-            runtime:None,runtime_revision:0,chooser:false,target_picker:false,rebind_target:None,multi_fixture:false,context_bound:false,composer_targets:Default::default(),
+            runtime:None,runtime_revision:0,chooser:false,multi_fixture:false,context_bound:false,composer_targets:Default::default(),
             popup: Default::default(),
             context_focus: cx.focus_handle(),
             compact_queue: Default::default(),
@@ -244,6 +251,8 @@ impl Drawer {
             db,
             credentials,
             input,
+            terminal_search,
+            _terminal_search_subscription: terminal_search_subscription,
             _subscription: subscription,
             _input_layout_subscription: input_layout_subscription,
             label: "无会话".into(),
@@ -1245,6 +1254,7 @@ fn ago(time: i64) -> String {
 }
 impl Render for Drawer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.state.mentions.anchors.set([None,None]);
         if self.runtime.is_some(){self.sync_runtime(cx);}
         if let Some(runtime)=&self.runtime{runtime.seen.store(self.runtime_revision,std::sync::atomic::Ordering::Release);}
         let agent_items = self.prepare_subagent_cards();
@@ -1401,7 +1411,7 @@ impl Render for Drawer {
             )
             .child(context).children(self.conversation_controls(cx));
         // GPUI applies this request during layout, using the new content height.
-        if self.state.follow_bottom && !self.history && !self.chooser && !self.target_picker {
+        if self.state.follow_bottom && !self.history && !self.chooser {
             self.scroll.scroll_to_bottom();
         }
         let mut body = div()
@@ -1432,7 +1442,6 @@ impl Render for Drawer {
             .flex_col()
             .gap(px(12.));
         if self.chooser { body = body.child(self.conversation_picker(cx)); }
-        if self.target_picker { body = body.child(self.targets_panel(cx)); }
         if self.history {
             body = body.child(
                 div()

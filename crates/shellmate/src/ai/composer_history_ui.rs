@@ -76,7 +76,6 @@ impl Drawer {
             || self.popup.open
             || self.permission_menu
             || self.chooser
-            || self.target_picker
             || self.state.context_popover.open
             || !self.input.focus_handle(cx).contains_focused(w, cx)
             || self.input_composing(w, cx)

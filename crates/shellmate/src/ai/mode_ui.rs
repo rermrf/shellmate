@@ -12,8 +12,8 @@ impl Drawer {
         let multiple = self.runtime.as_ref().map(|r| r.router.catalog.list().len() > 1)
             .unwrap_or_else(|| crate::workspace::hub::Hub::ai_services(cx).0.list().len() > 1);
         if self.capabilities.sessions && !self.capabilities.terminal && !self.capabilities.background {
-            return div().id("ai-target-permission").text_size(px(11.5)).text_color(p.tx2).cursor_pointer().child("按目标权限")
-                .on_click(cx.listener(|s,_,_,cx|{s.dismiss_mentions();s.target_picker = !s.target_picker;s.chooser=false;s.state.follow_bottom=false;s.scroll.set_offset(gpui::point(px(0.),px(0.)));cx.notify();})).into_any_element();
+            return self.terminal_picker_button(0,div().id("ai-target-permission").text_size(px(11.5)).text_color(p.tx2).cursor_pointer().child("按目标权限")
+                .on_mouse_down(MouseButton::Left,cx.listener(|s,_,w,cx|s.toggle_terminal_popover(w,cx)))).into_any_element();
         }
         if !self.capabilities.terminal && !self.capabilities.background {
             return div()

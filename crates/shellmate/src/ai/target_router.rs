@@ -126,32 +126,6 @@ impl Router {
         }
         Ok(())
     }
-    /// Explicit UI association only. Ordinary tool resolution never follows old references.
-    pub fn rebind(&self, old: &str, new: &str) -> Result<(), String> {
-        let endpoint = self.catalog.resolve(new)?;
-        let mut scope = self.scope.lock().unwrap();
-        if !scope.targets.contains_key(old) {
-            return Err("此对话没有记录该终端".into());
-        }
-        if self.catalog.resolve(old).is_ok() {
-            return Err("原终端仍可用，请直接选择目标".into());
-        }
-        scope.targets.remove(old);
-        scope.targets.insert(new.into(), endpoint.target);
-        if let Some(resource)=endpoint.binding.resource {scope.resources.insert(new.into(),resource);}
-        scope.resources.remove(old);
-        if scope.default.as_deref() == Some(old) {
-            scope.default = Some(new.into());
-        }
-        if scope.previous_default.as_deref()==Some(old){scope.previous_default=None;if scope.default.is_none(){scope.default=Some(new.into());}}
-        for target in scope.rebindings.values_mut() {
-            if target == old {
-                *target = new.into();
-            }
-        }
-        scope.rebindings.insert(old.into(), new.into());
-        Ok(())
-    }
     pub fn resumed_reference(&self, old: &str) -> Result<String, String> {
         self.reconcile();
         if self.resolve(Some(old)).is_ok() {
@@ -164,18 +138,9 @@ impl Router {
             .rebindings
             .get(old)
             .cloned()
-            .ok_or("原终端已失效，请在目标列表重新关联")?;
+            .ok_or("原终端未连接或已关闭，请用 list_sessions 查看当前资源，需要原环境时使用 open_terminal")?;
         self.resolve(Some(&new))?;
         Ok(new)
-    }
-    pub fn remove(&self, id: &str) {
-        let mut s = self.scope.lock().unwrap();
-        s.targets.remove(id);
-        s.resources.remove(id);
-        if s.previous_default.as_deref()==Some(id){s.previous_default=None;}
-        if s.default.as_deref() == Some(id) {
-            s.default = None;
-        }
     }
     pub fn refresh_run(&self) {
         self.reconcile();
@@ -633,34 +598,6 @@ mod tests {
         assert!(r.subset(&[], Some(&one)).is_err(), "explicit stale selection must fail");
     }
 
-    #[test]
-    fn explicit_reassociation_allows_resume_but_old_calls_remain_invalid() {
-        let (_root, r, _) = fixture();
-        let old = r.catalog.session(1).unwrap().target.session_id;
-        r.add(&old, true).unwrap();
-        let mut entries = r
-            .catalog
-            .list()
-            .into_iter()
-            .map(|e| {
-                (
-                    e.binding,
-                    e.target.label,
-                    e.target.protocol,
-                    e.target.host_id,
-                    e.window,
-                )
-            })
-            .collect::<Vec<_>>();
-        entries[0].0.alive = Arc::new(AtomicBool::new(true));
-        r.catalog.update(entries);
-        let new = r.catalog.session(1).unwrap().target.session_id;
-        assert!(r.resumed_reference(&old).is_err());
-        r.rebind(&old, &new).unwrap();
-        assert_eq!(r.resumed_reference(&old).unwrap(), new);
-        assert!(r.resolve(Some(&old)).is_err());
-        assert_eq!(r.resolve(None).unwrap().target.session_id, new);
-    }
     fn durable_entries(r:&Router)->Vec<(Binding,String,String,Option<String>,String)>{
         r.catalog.list().into_iter().map(|e|{let mut b=e.binding;b.resource=Some(crate::ai::terminal_resource::Resource::local(format!("logical-{}",b.session)));(b,e.target.label,e.target.protocol,e.target.host_id,e.window)}).collect()
     }
