@@ -201,6 +201,7 @@ impl Drawer {
         }
     }
     pub(super) fn open_child(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.chooser=false;
         self.dismiss_mentions();
         self.remember_input_history(cx);
         let references=self.composer_references(cx);

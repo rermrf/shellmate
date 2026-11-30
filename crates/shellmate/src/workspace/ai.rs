@@ -157,6 +157,7 @@ impl Workspace {
             .as_ref()
             .is_some_and(|d| d.read(cx).conversation_id() == id)
         {
+            self.ai_drawer.as_ref().unwrap().update(cx,|d,cx|d.focus_composer(w,cx));
             return;
         }
         if let Some(old) = self.ai_drawer.take() {
@@ -164,6 +165,7 @@ impl Workspace {
             self.ai_views.insert(id, old);
         }
         if let Some(view) = self.ai_views.remove(id) && !view.read(cx).runtime_retired() {
+            view.update(cx,|d,cx|d.focus_composer(w,cx));
             self.ai_drawer = Some(view);
             self.ai_open = true;
             cx.notify();
@@ -178,6 +180,7 @@ impl Workspace {
                 } else {
                     d.load_saved(id, cx);
                 }
+                d.focus_composer(w,cx);
             });
         }
     }

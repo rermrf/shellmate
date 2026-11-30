@@ -456,7 +456,7 @@ impl Drawer {
         self.capabilities.sessions = true;
         self.capabilities.web = runtime.tasks.web_enabled();
     }
-    pub(super) fn conversation_controls(&self, cx: &mut Context<Self>) -> Option<Div> {
+    pub(super) fn conversation_controls(&self, window:&Window, cx: &mut Context<Self>) -> Option<Div> {
         if self.fixture && !self.multi_fixture {
             return None;
         }
@@ -484,23 +484,17 @@ impl Drawer {
             },
             cx,
         );
+        let anchor=self.conversation_picker.anchor.clone();
         let mut row = div()
+            .relative()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(6.))
             .mt(px(8.))
-            .child(
-                conversations_btn
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.dismiss_mentions();
-                    s.chooser = !s.chooser;
-                    s.history = false;
-                    s.state.follow_bottom = false;
-                    s.scroll.set_offset(gpui::point(px(0.), px(0.)));
-                    cx.notify();
-                })),
-            )
+            .child(div().flex_none().on_children_prepainted(move|bounds,_,_|anchor.set(bounds.first().copied())).child(
+                conversations_btn.on_mouse_down(MouseButton::Left,cx.listener(|s,_,w,cx|s.toggle_conversation_picker(w,cx)))
+            ))
             .child(
                 self.terminal_picker_button(agent_ui::pill_action(
                     "ai-targets",
@@ -565,242 +559,6 @@ impl Drawer {
                     ),
             );
         }
-        Some(row)
-    }
-    pub(super) fn conversation_picker(&self, cx: &mut Context<Self>) -> Div {
-        let p = cx.palette().clone();
-        let mut list = div()
-            .p(px(12.))
-            .rounded(px(14.))
-            .bg(p.card2)
-            .border_1()
-            .border_color(p.line)
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.tx)
-                            .child("切换对话"),
-                    )
-                    .child(
-                        agent_ui::pill_action("all-history", "历史对话", agent_ui::ActionTone::Card, cx)
-                            .h(px(24.))
-                            .px(px(8.))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.chooser = false;
-                                s.history(cx);
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("chooser-close")
-                            .size(px(24.))
-                            .rounded(px(8.))
-                            .bg(p.card)
-                            .border_1()
-                            .border_color(p.line)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .text_size(px(14.))
-                            .text_color(p.tx2)
-                            .hover(|d| d.bg(p.card3).text_color(p.tx))
-                            .child("×")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.chooser = false;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        let mut all = crate::workspace::hub::Hub::ai_services(cx).1.list();
-        all.sort_by_key(|r| {
-            let s = r.snapshot();
-            (
-                s.approvals.is_empty(),
-                !s.model.busy,
-                std::cmp::Reverse(r.created),
-            )
-        });
-        for runtime in all {
-            let snap = runtime.snapshot();
-            let title = snap
-                .model
-                .conversation
-                .turns()
-                .first()
-                .map(|t| t.user.question.chars().take(28).collect::<String>())
-                .unwrap_or_else(|| "新对话".into());
-            let scope = runtime.router.scope.lock().unwrap();
-            let target = scope
-                .default
-                .as_ref().or(scope.previous_default.as_ref())
-                .and_then(|id| scope.targets.get(id))
-                .map(|t| t.label.as_str())
-                .unwrap_or("对话记录");
-            let (status, badge_fg, badge_bg, has_dot) = if snap.approvals.values().any(|a| a.reply.is_some()) {
-                ("等待批准", p.warn, p.warns, true)
-            } else if runtime.needs_answer() {
-                ("待回答",p.warn,p.warns,true)
-            } else if snap.model.busy || runtime.tasks.has_running() {
-                ("运行中", p.acc, p.accs, true)
-            } else if snap.paused {
-                ("已暂停", p.warn, p.warns, true)
-            } else {
-                ("已结束", p.tx3, p.card2, false)
-            };
-            let unread = snap.revision > runtime.seen.load(std::sync::atomic::Ordering::Acquire);
-            let current = self.runtime.as_ref().is_some_and(|r| r.id == runtime.id);
-            let id = runtime.id.clone();
-            let close_id = id.clone();
-            let stop = runtime.clone();
-            let active = runtime.active();
-            let secs = snap
-                .timing
-                .snapshot(timing::Moment::now())
-                .last()
-                .map_or(0, |t| t.duration_ms / 1000);
-            list = list.child(
-                div()
-                    .p(px(10.))
-                    .rounded(px(12.))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(if current { p.acc.opacity(0.32) } else { p.line })
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("choose-{id}")))
-                            .cursor_pointer()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .when(unread, |d| d.child(crate::ui::dot(p.acc, 6.)))
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(p.tx)
-                                            .child(title),
-                                    )
-                                    .child(agent_ui::status_badge(status, badge_fg, badge_bg, has_dot)),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .text_color(p.tx2)
-                                    .truncate()
-                                    .child(format!("{target} · {secs}s")),
-                            )
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                s.chooser = false;
-                                let ws = s.workspace.clone();
-                                let id = id.clone();
-                                w.defer(cx, move |w, cx| {
-                                    ws.update(cx, |s, cx| s.select_ai_conversation(&id, w, cx))
-                                        .ok();
-                                });
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .gap(px(6.))
-                            .when(active, |d| {
-                                d.child(
-                                    agent_ui::pill_action(
-                                        SharedString::from(format!("stop-{close_id}")),
-                                        "停止回复",
-                                        agent_ui::ActionTone::Surface,
-                                        cx,
-                                    )
-                                    .h(px(24.))
-                                    .px(px(8.))
-                                    .on_click(move |_, _, _| stop.stop_reply()),
-                                )
-                            })
-                            .child(
-                                agent_ui::pill_action(
-                                    SharedString::from(format!("close-{close_id}")),
-                                    if active { "停止并关闭" } else { "关闭此对话" },
-                                    if active {
-                                        agent_ui::ActionTone::Danger
-                                    } else {
-                                        agent_ui::ActionTone::Surface
-                                    },
-                                    cx,
-                                )
-                                .h(px(24.))
-                                .px(px(8.))
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    let ws = s.workspace.clone();
-                                    let id = close_id.clone();
-                                    w.defer(cx, move |w, cx| {
-                                        ws.update(cx, |s, cx| s.close_ai_conversation(&id, w, cx))
-                                            .ok();
-                                    });
-                                })),
-                            ),
-                    ),
-            );
-        }
-        if let Some(ws) = self.workspace.upgrade() {
-            for (id, title) in ws.read(cx).ai_drafts(cx) {
-                list = list.child(
-                    div()
-                        .id(SharedString::from(format!("draft-{id}")))
-                        .p(px(10.))
-                        .rounded(px(12.))
-                        .bg(p.card)
-                        .border_1()
-                        .border_color(p.line)
-                        .cursor_pointer()
-                        .hover(|d| d.bg(p.card3.opacity(0.4)))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(agent_ui::status_badge("草稿", p.tx2, p.card2, false))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(12.5))
-                                .text_color(p.tx)
-                                .child(title),
-                        )
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            let ws = s.workspace.clone();
-                            let id = id.clone();
-                            w.defer(cx, move |w, cx| {
-                                ws.update(cx, |s, cx| s.select_ai_conversation(&id, w, cx))
-                                    .ok();
-                            });
-                        })),
-                );
-            }
-        }
-        list
+        Some(row.children(self.conversation_popover(window,cx)))
     }
 }

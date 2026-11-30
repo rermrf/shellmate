@@ -22,7 +22,7 @@ impl Drawer {
             );
             return;
         }
-        self.dismiss_mentions();
+        self.dismiss_mentions();self.chooser=false;
         crate::ai::mode_popover::show(
             crate::ai::mode_popover::Kind::Context,
             &mut self.permission_menu,
@@ -152,7 +152,7 @@ impl Drawer {
                     ))
                     .child(context_view::percent(b.total, b.budget.window))
                     .on_click(cx.listener(|s, _, w, cx| {
-                        s.dismiss_mentions();
+                        s.dismiss_mentions();s.chooser=false;
                         s.state.context_popover.toggle();
                         if s.state.context_popover.open {
                             crate::ai::mode_popover::show(

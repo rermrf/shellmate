@@ -42,6 +42,8 @@ mod state;
 mod slash_ui;
 #[path = "context_ui.rs"]
 mod context_ui;
+#[path="conversation_picker_ui.rs"]
+mod conversation_picker_ui;
 #[path="inline_references.rs"]
 mod inline_references;
 #[path="inline_references_ui.rs"]
@@ -88,6 +90,7 @@ const CONTEXT_POPOVER_KEYS: &str = "AiContextPopover";
 pub fn init(cx: &mut App) {
     interaction_ui::init(cx);
     output_ui::init(cx);
+    conversation_picker_ui::init(cx);
     // The popover owns focus outside the textarea's Input key context.
     cx.bind_keys([KeyBinding::new("escape", input::Escape, Some(CONTEXT_POPOVER_KEYS))]);
     cx.bind_keys([KeyBinding::new("escape",input::Escape,Some("AiChildThread")),KeyBinding::new("cmd-enter",interaction_ui::SendNow,Some("AiChildThread"))]);
@@ -103,6 +106,7 @@ pub struct Drawer {
     runtime:Option<Arc<conversation_runtime::Runtime>>,
     runtime_revision:u64,
     chooser:bool,
+    conversation_picker:conversation_picker_ui::Picker,
     multi_fixture:bool,
     context_bound:bool,
     state: state::ConversationState,
@@ -236,6 +240,7 @@ impl Drawer {
         .detach();
         Self {
             runtime:None,runtime_revision:0,chooser:false,multi_fixture:false,context_bound:false,
+            conversation_picker:conversation_picker_ui::Picker::new(cx),
             popup: Default::default(),
             context_focus: cx.focus_handle(),
             compact_queue: Default::default(),
@@ -823,6 +828,7 @@ impl Drawer {
         self.clear(cx);
     }
     pub fn clear(&mut self, cx: &mut Context<Self>) {
+        self.chooser=false;
         self.selection_scroll.update(cx, |s, _| s.stop());
         self.stop(cx);
         if let Some(abort)=self.abort.take(){abort.abort();}self.epoch+=1;
@@ -836,6 +842,7 @@ impl Drawer {
         cx.notify();
     }
     pub(crate) fn new_conversation(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.chooser=false;
         if !self.fixture||self.multi_fixture{let ws=self.workspace.clone();w.defer(cx,move|w,cx|{ws.update(cx,|s,cx|s.new_ai_conversation(w,cx)).ok();});return;}
         match self.state.new_conversation_action(self.history) {
             NewConversation::Disabled => {}
@@ -865,6 +872,7 @@ impl Drawer {
         }
     }
     fn history(&mut self, cx: &mut Context<Self>) {
+        self.chooser=false;
         self.history = !self.history;
         if !self.fixture {
             self.history_rows = self.db.borrow().ai_conversations().unwrap_or_default();
@@ -1414,9 +1422,9 @@ impl Render for Drawer {
                         ),
                     ),
             )
-            .child(context).children(self.conversation_controls(cx));
+            .child(context).children(self.conversation_controls(window,cx));
         // GPUI applies this request during layout, using the new content height.
-        if self.state.follow_bottom && !self.history && !self.chooser {
+        if self.state.follow_bottom && !self.history {
             self.scroll.scroll_to_bottom();
         }
         let mut body = div()
@@ -1446,7 +1454,6 @@ impl Render for Drawer {
             .flex()
             .flex_col()
             .gap(px(12.));
-        if self.chooser { body = body.child(self.conversation_picker(cx)); }
         if self.history {
             body = body.child(
                 div()
