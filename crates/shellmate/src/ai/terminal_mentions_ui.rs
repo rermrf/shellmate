@@ -1,0 +1,267 @@
+use super::terminal_mentions::{self, Candidate};
+use super::*;
+impl Drawer {
+    pub(super) fn mention_catalog(&self, cx: &App) -> crate::ai::session_catalog::Catalog {
+        self.runtime
+            .as_ref()
+            .map(|r| r.router.catalog.clone())
+            .unwrap_or_else(|| crate::workspace::hub::Hub::ai_services(cx).0)
+    }
+    pub(super) fn refresh_mentions(&mut self, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let text = input.value().to_string();
+        let next = terminal_mentions::trigger(&text, input.cursor(), input.selected_range());
+        let scope = format!("{}:{}", self.state.id, self.media_key());
+        let catalog = self.mention_catalog(cx);
+        let rows = catalog
+            .list()
+            .into_iter()
+            .filter(|e| {
+                e.connected
+                    && (e.binding.capabilities.terminal || e.binding.capabilities.background)
+            })
+            .map(|e| Candidate {
+                default: self.session == Some(e.binding.session),
+                id: e.target.session_id,
+                label: e.target.label,
+                protocol: e.target.protocol,
+                cwd: e.target.cwd.unwrap_or_default(),
+                window: e.window,
+                busy: e.binding.capabilities.terminal_busy,
+            })
+            .collect();
+        let changed = self.state.mentions.update(scope, next, rows);
+        if self.state.mentions.open() {
+            self.permission_menu = false;
+            self.state.context_popover.close();
+            self.popup.escape();
+            self.target_picker = false;
+            self.chooser = false;
+        }
+        if changed {
+            cx.notify();
+        }
+    }
+    pub(super) fn dismiss_mentions(&mut self) {
+        self.state.mentions.dismiss();
+    }
+    pub(super) fn choose_mention(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(trigger) = self.state.mentions.trigger.clone() else {
+            return;
+        };
+        if !self.state.mentions.candidates.iter().any(|r| r.id == id) {
+            return;
+        }
+        let input = self.input.read(cx);
+        let text = input.value().to_string();
+        if terminal_mentions::trigger(&text, input.cursor(), input.selected_range()).as_ref()
+            != Some(&trigger)
+        {
+            self.dismiss_mentions();
+            cx.notify();
+            return;
+        }
+        if self.mention_catalog(cx).resolve(id).is_err() {
+            self.state.mentions.error = Some("这个终端已不可用，请重新选择".into());
+            self.refresh_mentions(cx);
+            cx.notify();
+            return;
+        }
+        let mut next = text;
+        next.replace_range(trigger.range.clone(), "");
+        self.composer_targets.insert(id.into());
+        self.state.mentions.reset();
+        self.input.update(cx, |i, cx| {
+            i.set_value(next, w, cx);
+            let position = i.text().offset_to_position(trigger.range.start);
+            i.set_cursor_position(position, w, cx);
+        });
+        self.popup.escape();
+        self.input.focus_handle(cx).focus(w, cx);
+        cx.notify();
+    }
+    pub(super) fn mention_action(
+        &mut self,
+        action: &dyn Action,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.state.mentions.open()
+            || !self.input.focus_handle(cx).contains_focused(w, cx)
+            || self.input_composing(w, cx)
+        {
+            return false;
+        }
+        let a = action.as_any();
+        if a.is::<input::MoveUp>() {
+            self.state.mentions.navigate(false);
+        } else if a.is::<input::MoveDown>() {
+            self.state.mentions.navigate(true);
+        } else if a.is::<input::Escape>() {
+            self.dismiss_mentions();
+        } else if a.is::<input::IndentInline>()
+            || a.downcast_ref::<input::Enter>()
+                .is_some_and(|e| !e.shift && !e.secondary)
+        {
+            if let Some(id) = self.state.mentions.selected.clone() {
+                self.choose_mention(&id, w, cx);
+            }
+        } else {
+            return false;
+        }
+        cx.stop_propagation();
+        w.prevent_default();
+        cx.notify();
+        true
+    }
+    pub(super) fn validate_composer_targets(&mut self, cx: &mut Context<Self>) -> bool {
+        let catalog = self.mention_catalog(cx);
+        if self
+            .composer_targets
+            .iter()
+            .any(|id| catalog.resolve(id).is_err())
+        {
+            self.state.mentions.error = Some("引用的终端已不可用，请移除标签或重新选择".into());
+            cx.notify();
+            false
+        } else {
+            self.state.mentions.error = None;
+            true
+        }
+    }
+    pub(super) fn mention_popover(&self, w: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.state.mentions.open() {
+            return None;
+        }
+        let p = cx.palette().clone();
+        let popup = &self.state.mentions;
+        let max_height = (f32::from(w.viewport_size().height) * 0.42).clamp(100., 300.);
+        let mut list = div()
+            .id("terminal-mention-list")
+            .track_scroll(&popup.scroll)
+            .max_h(px(max_height))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.));
+        for row in &popup.candidates {
+            let id = row.id.clone();
+            let selected = popup.selected.as_ref() == Some(&id);
+            let referenced = self.composer_targets.contains(&id);
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("terminal-option-{id}")))
+                    .px(px(10.))
+                    .py(px(8.))
+                    .rounded(px(10.))
+                    .cursor_pointer()
+                    .bg(if selected {
+                        p.accs
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .hover(|d| d.bg(p.card2))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(crate::ui::dot(if row.busy { p.warn } else { p.ok }, 5.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.tx)
+                                    .child(row.label.clone()),
+                            )
+                            .when(referenced, |d| d.child(div().text_color(p.acc).child("✓"))),
+                    )
+                    .child(
+                        div()
+                            .mt(px(2.))
+                            .text_size(px(10.5))
+                            .text_color(p.tx3)
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(format!(
+                                "{} · {}{}",
+                                row.protocol,
+                                row.window,
+                                if row.busy {
+                                    " · 使用中"
+                                } else if row.default {
+                                    " · 默认"
+                                } else {
+                                    ""
+                                }
+                            )),
+                    )
+                    .when(!row.cwd.is_empty(), |d| {
+                        d.child(
+                            div()
+                                .mt(px(2.))
+                                .text_size(px(10.5))
+                                .text_color(p.tx2)
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .child(row.cwd.clone()),
+                        )
+                    })
+                    .on_click(cx.listener(move |s, _, w, cx| s.choose_mention(&id, w, cx))),
+            );
+        }
+        if popup.candidates.is_empty() {
+            list = list.child(
+                div()
+                    .px(px(10.))
+                    .py(px(12.))
+                    .text_size(px(12.))
+                    .text_color(p.tx3)
+                    .child("没有匹配的可用终端"),
+            );
+        }
+        Some(
+            deferred(
+                div()
+                    .id("terminal-mention-popover")
+                    .absolute()
+                    .bottom(relative(1.))
+                    .left_0()
+                    .right_0()
+                    .mb(px(6.))
+                    .p(px(6.))
+                    .rounded(px(16.))
+                    .bg(p.card)
+                    .border_1()
+                    .border_color(p.line)
+                    .shadow(crate::ui::card_shadow(&p))
+                    .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                        w.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down_out(cx.listener(|s, _, _, cx| {
+                        s.dismiss_mentions();
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .px(px(10.))
+                            .py(px(4.))
+                            .text_size(px(11.))
+                            .text_color(p.tx3)
+                            .child("引用终端"),
+                    )
+                    .child(list),
+            )
+            .with_priority(2)
+            .into_any_element(),
+        )
+    }
+}

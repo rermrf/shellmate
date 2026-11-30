@@ -207,7 +207,8 @@ impl Control {
         input
     }
     pub fn edit(&self, id: &str, text: Option<String>) -> Option<String> {self.edit_images(id,text,None)}
-    pub fn edit_images(&self, id: &str, text: Option<String>, attachments: Option<Vec<crate::Attachment>>) -> Option<String> {
+    pub fn edit_images(&self, id: &str, text: Option<String>, attachments: Option<Vec<crate::Attachment>>) -> Option<String> {self.edit_images_context(id,text,attachments,None)}
+    pub fn edit_images_context(&self,id:&str,text:Option<String>,attachments:Option<Vec<crate::Attachment>>,context:Option<ContextSnapshot>)->Option<String>{
         let mut s = self.state.lock().unwrap();
         let i = s
             .saved
@@ -219,6 +220,7 @@ impl Control {
                 return None;
             }
             if let Some(attachments)=attachments {i.attachments=attachments;}
+            if let Some(context)=context{i.context=context;}
             i.text = text;
             i.editing = false;
         } else {
@@ -542,5 +544,19 @@ mod tests {
         });
         c.request(Intent::SendNow);
         waiting.await.unwrap();
+    }
+}
+
+#[cfg(test)]
+mod terminal_context_edit_tests{
+    use super::*;
+    #[test]
+    fn queued_edit_replaces_terminal_context_with_text_atomically(){
+        let control=Control::default();control.enqueue("one".into(),"old".into(),ContextSnapshot{label:"old terminal".into(),..Default::default()});
+        control.edit("one",None).unwrap();assert!(control.claim().is_empty());
+        let context=ContextSnapshot{label:"new terminal".into(),text:"new stable reference".into(),..Default::default()};
+        assert!(control.edit_images_context("one",Some("new".into()),None,Some(context.clone())).is_some());
+        let claimed=control.claim();assert_eq!(claimed[0].text,"new");assert_eq!(claimed[0].context,context);
+        assert!(control.edit_images_context("one",Some("late".into()),None,Some(Default::default())).is_none());
     }
 }

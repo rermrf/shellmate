@@ -55,6 +55,7 @@ impl Drawer {
             i.set_cursor_position(position, w, cx);
             i.set_selected_range_with_direction(draft.selection, draft.reversed, cx);
         });
+        self.refresh_mentions(cx);self.dismiss_mentions();
         self.popup.escape();
         cx.notify();
     }
@@ -71,6 +72,7 @@ impl Drawer {
             || modifiers.platform
             || self.media_loading()
             || self.state.editing_message.is_some()
+            || self.state.mentions.open()
             || self.popup.open
             || self.permission_menu
             || self.chooser

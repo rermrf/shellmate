@@ -68,6 +68,7 @@ impl Drawer {
                                 .child("▾"),
                         )
                         .on_click(cx.listener(|s, _, w, cx| {
+                            s.dismiss_mentions();
                             mode_popover::toggle(
                                 &mut s.permission_menu,
                                 &mut s.state.context_popover,

@@ -7,6 +7,7 @@ use std::collections::HashSet;
 
 // Resume is opaque. Keeping its ownership generic lets tests use a drop-tracked marker.
 pub(super) struct ConversationState<R = Box<agent::Resume>> {
+    pub(super) mentions:super::terminal_mentions::Popup,
     pub(super) composer_history:std::collections::BTreeMap<String,super::composer_history::History>,
     pub(super) question_drafts: std::cell::RefCell<std::collections::BTreeMap<String,(gpui::Entity<super::questions_ui::Draft>,gpui::Subscription)>>,
     pub(super) media: super::media_ui::Drafts,
@@ -56,6 +57,7 @@ pub(super) struct ConversationState<R = Box<agent::Resume>> {
 impl<R> Default for ConversationState<R> {
     fn default() -> Self {
         Self {
+            mentions:Default::default(),
             composer_history:Default::default(),
             question_drafts: Default::default(),
             media: Default::default(),

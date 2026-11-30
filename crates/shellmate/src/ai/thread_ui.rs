@@ -6,6 +6,7 @@ pub(super) struct Page {
     pub error: Option<String>,
     pub unsent: Vec<UserTurn>,
     pub draft: String,
+    pub targets:std::collections::BTreeSet<String>,
     pub scroll: ScrollHandle,
     pub follow: bool,
     pub seen: u64,
@@ -18,6 +19,7 @@ impl Default for Page {
             error: None,
             unsent: vec![],
             draft: String::new(),
+            targets:Default::default(),
             scroll: Default::default(),
             follow: true,
             seen: 0,
@@ -31,6 +33,7 @@ pub(super) struct Navigation {
     pub selected: Option<String>,
     pub pages: BTreeMap<String, Page>,
     pub main_draft: String,
+    pub main_targets:std::collections::BTreeSet<String>,
     pub main_target: Option<String>,
     pub main_follow: bool,
     pub main_scroll: Option<ScrollHandle>,
@@ -198,7 +201,9 @@ impl Drawer {
         }
     }
     pub(super) fn open_child(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_mentions();
         self.remember_input_history(cx);
+        if let Some(current)=self.state.child_page.selected.clone(){self.state.child_page.pages.entry(current).or_default().targets=std::mem::take(&mut self.composer_targets);}else{self.state.child_page.main_targets=std::mem::take(&mut self.composer_targets);}
         let (draft, scroll, follow) = self.state.child_page.enter(
             id,
             self.input.read(cx).value().to_string(),
@@ -206,6 +211,7 @@ impl Drawer {
             self.state.follow_bottom,
             self.state.message_target.take(),
         );
+        self.composer_targets=self.state.child_page.pages.entry(id.into()).or_default().targets.clone();
         self.scroll = scroll;
         self.state.follow_bottom = follow;
         self.input.update(cx, |i, cx| {
@@ -225,7 +231,11 @@ impl Drawer {
         cx.notify();
     }
     pub(super) fn back_to_main(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.state.child_page.selected.is_none(){return;}
+        self.dismiss_mentions();
         self.remember_input_history(cx);
+        if let Some(id)=self.state.child_page.selected.clone(){self.state.child_page.pages.entry(id).or_default().targets=std::mem::take(&mut self.composer_targets);}
+        self.composer_targets=std::mem::take(&mut self.state.child_page.main_targets);
         let Some((draft, scroll, follow, target)) = self.state.child_page.leave(
             self.input.read(cx).value().to_string(),
             self.state.follow_bottom,
@@ -817,15 +827,17 @@ impl Drawer {
                         .on_click(cx.listener(move |s, _, w, cx| {
                             let draft = s.input.read(cx).value().to_string();
                             let draft_images=s.take_images();
+                            let draft_context=s.message_context(Default::default());
                             let page = s.state.child_page.pages.entry(target.clone()).or_default();
                             if index >= page.unsent.len() {
                                 return;
                             }
                             let text = page.unsent.remove(index);
                             if !draft.is_empty() || !draft_images.is_empty() {
-                                page.unsent.push(UserTurn::new(&draft,Default::default()).with_attachments(draft_images));
+                                page.unsent.push(UserTurn::new(&draft,draft_context).with_attachments(draft_images));
                             }
                             s.reset_input_history();
+                            s.composer_targets=super::terminal_mentions::context_targets(&text.context);
                             s.restore_images(text.attachments);
                             s.set_composer_text(text.question, w, cx);
                             cx.notify();
@@ -881,8 +893,10 @@ impl Drawer {
         }
         let stop = view.id.clone();
         let focused = self.input.focus_handle(cx).is_focused(w);
-        footer = footer.children(self.media_composer(cx)).child(actions).child(
+        footer = footer.children(self.composer_target_chips(cx)).children(self.media_composer(cx)).child(actions).child(
             div()
+                .relative()
+                .children(self.mention_popover(w,cx))
                 .flex()
                 .items_end()
                 .gap(px(8.))
@@ -924,6 +938,7 @@ impl Drawer {
             .capture_action(cx.listener(Self::send_now_action))
             .capture_action(cx.listener(Self::slash_action::<input::MoveUp>))
             .capture_action(cx.listener(Self::slash_action::<input::MoveDown>))
+            .capture_action(cx.listener(Self::slash_action::<input::IndentInline>))
             .capture_action(cx.listener(Self::slash_action::<input::Enter>))
             .capture_action(cx.listener(Self::slash_action::<input::Escape>))
             .w_full()

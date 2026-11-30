@@ -1606,3 +1606,17 @@ async fn child_questions_wait_answer_and_restore_from_checkpoint_without_reaskin
         );
     }
 }
+
+#[tokio::test]
+async fn user_terminal_references_reach_child_context_without_polluting_visible_text(){
+    let(root,service,ui,http)=fixture(vec![response(true,"checking"),response(false,"done")]);
+    service.start(request(true),"initial").await;let(_,approve)=approval(&ui).await;
+    let context=shellmate_ai::ContextSnapshot{label:"chosen terminal".into(),protocol:"SSH".into(),text:"本条消息明确选择的终端引用：[\"stable-terminal-reference\"]。".into()};
+    let out=service.message_images_context("agent-1","检查这个终端",false,false,"with-terminal",vec![],shellmate_ai::MessageOrigin::User,Some(context.clone())).await;assert!(!out.is_error);
+    let checkpoint=crate::ai::subagent_files::read_checkpoint(root.path(),"conversation","agent-1").unwrap();
+    let input=checkpoint.inbox.inputs.iter().find(|i|i.text=="检查这个终端").unwrap();assert_eq!(input.context,context);
+    approve.send(Approval::Deny{reason:None}).ok().unwrap();settled(&service.tasks).await;
+    let entries=service.tasks.agent_views().remove(0).transcript.unwrap();
+    assert!(entries.iter().any(|e|matches!(e,Entry::User{text,context,..}if text=="检查这个终端"&&context.text.contains("stable-terminal-reference"))));
+    assert!(http.requests().iter().any(|r|String::from_utf8_lossy(&r.body).contains("stable-terminal-reference")));
+}

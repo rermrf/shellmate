@@ -106,7 +106,7 @@ impl Drawer {
         context
     }
     pub(super) fn composer_target_chips(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.composer_targets.is_empty() {
+        if self.composer_targets.is_empty()&&self.state.mentions.error.is_none() {
             return None;
         }
         let catalog = self
@@ -115,6 +115,7 @@ impl Drawer {
             .map(|r| r.router.catalog.clone())
             .unwrap_or_else(|| crate::workspace::hub::Hub::ai_services(cx).0);
         let mut row = div().flex().flex_wrap().gap(px(6.));
+        if let Some(e)=&self.state.mentions.error{row=row.child(div().w_full().text_size(px(11.)).text_color(cx.palette().warn).child(e.clone()));}
         for id in &self.composer_targets {
             let label = catalog
                 .resolve(id)
@@ -129,9 +130,9 @@ impl Drawer {
                     cx,
                 )
                 .h(px(24.))
-                .px(px(8.))
+                .px(px(8.)).max_w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
                 .on_click(cx.listener(move |s, _, _, cx| {
-                    s.composer_targets.remove(&id);
+                    s.composer_targets.remove(&id);s.state.mentions.error=None;
                     cx.notify();
                 })),
             );
@@ -518,6 +519,7 @@ impl Drawer {
             .child(
                 conversations_btn
                 .on_click(cx.listener(|s, _, _, cx| {
+                    s.dismiss_mentions();
                     s.chooser = !s.chooser;
                     s.target_picker = false;
                     s.history = false;
@@ -538,6 +540,7 @@ impl Drawer {
                     cx,
                 )
                 .on_click(cx.listener(|s, _, _, cx| {
+                    s.dismiss_mentions();
                     s.target_picker = !s.target_picker;
                     s.chooser = false;
                     s.history = false;
@@ -975,7 +978,6 @@ impl Drawer {
             let is_default = self.runtime.as_ref().map(|r| {
                 r.router.scope.lock().unwrap().default.as_ref() == Some(&id)
             }).unwrap_or(self.session == Some(endpoint.binding.session));
-            let label = endpoint.target.label.clone();
             let permission = self.db.borrow().ai_permission(if endpoint.binding.local {
                 "local"
             } else {
@@ -1064,11 +1066,8 @@ impl Drawer {
                                 r.save(&[], &[]);
                             }
                         } else {
-                            s.composer_targets.insert(id.clone());
-                            let draft = s.input.read(cx).value().to_string();
-                            let text = if draft.ends_with('@') {format!("{}@{label} ", draft.trim_end_matches('@'))}
-                                else {format!("{}{separator}@{label} ", draft, separator=if draft.is_empty()||draft.ends_with(char::is_whitespace){""}else{" "})};
-                            s.set_composer_text(text, w, cx);
+                            if s.mention_catalog(cx).resolve(&id).is_err(){s.state.mentions.error=Some("这个终端已不可用，请重新选择".into());cx.notify();return;}
+                            s.composer_targets.insert(id.clone());s.state.mentions.error=None;
                             s.input.focus_handle(cx).focus(w, cx);
                             s.target_picker = false;
                         }

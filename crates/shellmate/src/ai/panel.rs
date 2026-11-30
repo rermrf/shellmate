@@ -42,6 +42,10 @@ mod state;
 mod slash_ui;
 #[path = "context_ui.rs"]
 mod context_ui;
+#[path="terminal_mentions.rs"]
+mod terminal_mentions;
+#[path="terminal_mentions_ui.rs"]
+mod terminal_mentions_ui;
 #[path = "composer_history.rs"]
 mod composer_history;
 #[path = "composer_history_ui.rs"]
@@ -166,12 +170,12 @@ impl Drawer {
                     InputEvent::PressEnter { shift, .. } => {
                         if super::commands::submits_enter(*shift, s.input_composing(w, cx)) { s.send_input(w, cx); }
                     }
-                    InputEvent::Change => s.input_changed(cx),
+                    InputEvent::Change if !s.input_composing(w,cx) => s.input_changed(cx),
                     _ => {}
                 }
             },
         );
-        let input_layout_subscription = cx.observe(&input, |_, _, cx| cx.notify());
+        let input_layout_subscription = cx.observe_in(&input,window, |s, _, w,cx| {if !s.input_composing(w,cx){s.refresh_mentions(cx);}cx.notify();});
         let scroll = ScrollHandle::new();
         let selection_scroll = cx.new(|_| super::selection_scroll::SelectionScroll::new(scroll.clone()));
         let selection_subscription = cx.subscribe(&selection_scroll, |s: &mut Self, _, _: &super::selection_scroll::DragStarted, cx| {
@@ -187,6 +191,7 @@ impl Drawer {
                     .await;
                 if this
                     .update_in(cx, |s, w, cx| {
+                        if s.state.mentions.open()&&!s.input_composing(w,cx){s.refresh_mentions(cx);}
                         if s.runtime.is_some(){s.sync_runtime(cx);cx.notify();return;}
                         s.checkpoint_timing();
                         for pane in s.state.output_panes.values(){pane.update(cx,|s,cx|s.tick(cx));}
@@ -314,7 +319,8 @@ impl Drawer {
         self.selection_scroll.read(cx).debug_viewport_at(position,cx)
     }
     fn input_changed(&mut self, cx: &mut Context<Self>) {
-        if self.input.read(cx).value().ends_with('@'){self.target_picker=true;self.chooser=false;self.state.follow_bottom=false;self.scroll.set_offset(gpui::point(px(0.),px(0.)));}
+        self.refresh_mentions(cx);
+        if self.state.mentions.open(){cx.notify();return;}
         if self.state.child_page.selected.is_some(){self.popup.escape();cx.notify();return;}
         self.popup.changed(&self.input.read(cx).value());
         if self.popup.open { super::mode_popover::show(super::mode_popover::Kind::Slash,&mut self.permission_menu,&mut self.state.context_popover,&mut self.popup); }
@@ -335,7 +341,7 @@ impl Drawer {
         self.input.update(cx, |input, cx| input.marked_text_range(w, cx).is_some())
     }
     fn send_input(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.validate_draft_images(cx){return;}
+        if !self.validate_draft_images(cx)||!self.validate_composer_targets(cx){return;}
         let text = self.input.read(cx).value().to_string();
         if !text.trim().is_empty()||!self.draft_images().is_empty(){self.reset_input_history();}
         if let Some(id)=self.state.child_page.selected.clone(){self.state.message_target=Some(id);self.send_to_child(text,false,w,cx);return;}
@@ -345,7 +351,7 @@ impl Drawer {
 
     pub fn ask(&mut self, question: String, w: &mut Window, cx: &mut Context<Self>) {
         if self.state.child_page.selected.is_some(){self.back_to_main(w,cx);}
-        if !self.validate_draft_images(cx){return;}
+        if !self.validate_draft_images(cx)||!self.validate_composer_targets(cx){return;}
         if question.trim().is_empty() && self.draft_images().is_empty(){return;}
         if self.state.editing_message.is_some(){self.queue_message(question,w,cx);return;}
         if self.runtime.is_none() && !self.fixture && let Some(runtime)=crate::workspace::hub::Hub::ai_services(cx).1.get(&self.state.id){self.attach_runtime(runtime,cx);}
@@ -2007,6 +2013,8 @@ impl Render for Drawer {
             .children(self.media_composer(cx))
             .child(
                 div()
+                    .relative()
+                    .children(self.mention_popover(window,cx))
                     .flex()
                     .flex_none()
                     .h(px(layout.height))

@@ -72,6 +72,10 @@ impl Service {
     }
     #[allow(clippy::too_many_arguments)]
     pub fn message_images(&self, id: &str, text: &str, immediate: bool, resume: bool, call_id: &str, image_ids: Vec<String>, origin: shellmate_ai::MessageOrigin) -> BoxFuture<'_, LocalResult> {
+        self.message_images_context(id,text,immediate,resume,call_id,image_ids,origin,None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn message_images_context(&self,id:&str,text:&str,immediate:bool,resume:bool,call_id:&str,image_ids:Vec<String>,origin:shellmate_ai::MessageOrigin,context:Option<shellmate_ai::ContextSnapshot>)->BoxFuture<'_,LocalResult>{
         let id = id.to_owned();
         let text = text.to_owned();
         let call_id = call_id.to_owned();
@@ -91,7 +95,7 @@ impl Service {
                 let accepted = self.tasks.while_retained(|| {
                     control.enqueue_turn_from(
                         call_id.clone(),
-                        shellmate_ai::UserTurn::new(&text,self.context.clone()).with_attachments(attachments).sent_now(),
+                        shellmate_ai::UserTurn::new(&text,context.clone().unwrap_or_else(||self.context.clone())).with_attachments(attachments).sent_now(),
                         Some(origin),
                         |input| {
                             super::subagent_files::append_input(
@@ -166,6 +170,7 @@ impl Service {
                 if input.question_id.as_ref().is_some_and(|id|transcript.entries().iter().any(|e|matches!(e,shellmate_ai::Entry::QuestionAnswer{request_id,..}if request_id==id))){continue;}
                 transcript.append(restored_control.input_entry(&input));
             }
+            if let Some(context)=context{record.context.snapshot=context;}
             let mut request = record.request;
             request.prompt = text;
             request.image_ids = image_ids;
