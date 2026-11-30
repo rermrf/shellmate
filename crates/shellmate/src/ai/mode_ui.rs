@@ -7,21 +7,20 @@ use crate::{
 use gpui::{prelude::*, *};
 use shellmate_ai::PermissionMode;
 impl Drawer {
-    pub(super) fn permission_chip(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn permission_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.capabilities.sessions && !self.capabilities.terminal && !self.capabilities.background {
+            return None;
+        }
         let p = cx.palette().clone();
         let multiple = self.runtime.as_ref().map(|r| r.router.catalog.list().len() > 1)
             .unwrap_or_else(|| crate::workspace::hub::Hub::ai_services(cx).0.list().len() > 1);
-        if self.capabilities.sessions && !self.capabilities.terminal && !self.capabilities.background {
-            return self.terminal_picker_button(0,div().id("ai-target-permission").text_size(px(11.5)).text_color(p.tx2).cursor_pointer().child("按目标权限")
-                .on_mouse_down(MouseButton::Left,cx.listener(|s,_,w,cx|s.toggle_terminal_popover(w,cx)))).into_any_element();
-        }
         if !self.capabilities.terminal && !self.capabilities.background {
-            return div()
+            return Some(div()
                 .text_size(px(11.))
                 .line_height(px(17.))
                 .text_color(p.tx2)
                 .child("此会话不支持 AI 执行命令，仅提供建议")
-                .into_any_element();
+                .into_any_element());
         }
         let current = *self.mode.lock().unwrap();
         let full = current == PermissionMode::Full;
@@ -177,6 +176,6 @@ impl Drawer {
             }
             chip = chip.child(popover);
         }
-        chip.into_any_element()
+        Some(chip.into_any_element())
     }
 }

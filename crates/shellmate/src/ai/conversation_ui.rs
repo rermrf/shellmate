@@ -541,7 +541,7 @@ impl Drawer {
                 })),
             )
             .child(
-                self.terminal_picker_button(1,agent_ui::pill_action(
+                self.terminal_picker_button(agent_ui::pill_action(
                     "ai-targets",
                     SharedString::from(format!("终端 · {count} 可用")),
                     if self.state.mentions.open() {

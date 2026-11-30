@@ -1,14 +1,12 @@
 use super::terminal_mentions::{self, Candidate};
 use super::*;
 impl Drawer {
-    pub(super) fn terminal_picker_button(&self, index: usize, button: impl IntoElement) -> Div {
-        let anchors = self.state.mentions.anchors.clone();
+    pub(super) fn terminal_picker_button(&self, button: impl IntoElement) -> Div {
+        let anchor = self.state.mentions.anchor.clone();
         div()
             .flex_none()
             .on_children_prepainted(move |bounds, _, _| {
-                let mut values = anchors.get();
-                values[index] = bounds.first().copied();
-                anchors.set(values);
+                anchor.set(bounds.first().copied());
             })
             .child(button)
     }
@@ -300,11 +298,9 @@ impl Drawer {
                     .on_mouse_down_out(cx.listener(|s, event: &MouseDownEvent, _, cx| {
                         if s.state
                             .mentions
-                            .anchors
+                            .anchor
                             .get()
-                            .iter()
-                            .flatten()
-                            .any(|b| b.contains(&event.position))
+                            .is_some_and(|b| b.contains(&event.position))
                         {
                             return;
                         }

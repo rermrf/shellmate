@@ -76,7 +76,7 @@ impl Candidate {
 }
 #[derive(Default)]
 pub(super) struct Popup {
-    pub anchors: std::rc::Rc<std::cell::Cell<[Option<gpui::Bounds<gpui::Pixels>>; 2]>>,
+    pub anchor: std::rc::Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     pub button_open: bool,
     pub button_query: String,
     pub trigger: Option<Trigger>,

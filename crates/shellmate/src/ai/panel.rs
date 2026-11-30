@@ -1254,7 +1254,7 @@ fn ago(time: i64) -> String {
 }
 impl Render for Drawer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.state.mentions.anchors.set([None,None]);
+        self.state.mentions.anchor.set(None);
         if self.runtime.is_some(){self.sync_runtime(cx);}
         if let Some(runtime)=&self.runtime{runtime.seen.store(self.runtime_revision,std::sync::atomic::Ordering::Release);}
         let agent_items = self.prepare_subagent_cards();
@@ -2000,6 +2000,13 @@ impl Render for Drawer {
         );
         let composer_focused = self.input.focus_handle(cx).is_focused(window);
         let show_stop = self.can_stop_reply() && !self.composer_has_content(cx);
+        let permission = self.permission_chip(cx);
+        let context = self.context_indicator(cx);
+        let composer_info = (permission.is_some() || context.is_some()).then(|| {
+            div().flex().items_start().justify_between().gap(px(8.))
+                .children(permission.map(|chip|div().flex_1().min_w_0().when(!self.capabilities.available(), |d|d.whitespace_nowrap().overflow_hidden()).child(chip)))
+                .children(context.map(|indicator|div().ml_auto().child(indicator)))
+        });
         let footer = div()
             .on_drop(cx.listener(|s,paths: &ExternalPaths,_,cx|s.drop_images(paths,cx)))
             .relative()
@@ -2013,9 +2020,7 @@ impl Render for Drawer {
             .flex_col()
             .gap(px(8.))
             .children(self.task_strip(cx))
-            .child(div().flex().items_start().justify_between().gap(px(8.))
-                .child(div().flex_1().min_w_0().when(!self.capabilities.available(), |d| d.whitespace_nowrap().overflow_hidden()).child(self.permission_chip(cx)))
-                .children(self.context_indicator(cx)))
+            .children(composer_info)
             .children(self.slash_popup(cx))
             .children(self.interaction_bar(window,cx))
             .children(self.btw_card(window,cx))
