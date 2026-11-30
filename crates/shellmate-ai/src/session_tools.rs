@@ -13,6 +13,23 @@ pub struct Destination {
     pub host_id: Option<String>,
     pub cwd: Option<String>,
 }
+/// A reference at its original UTF-8 byte range in a user message. Display
+/// snapshots stay immutable even when the terminal title or connection changes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(crate = "rig_core::serde")]
+pub struct TerminalReference {
+    pub range: std::ops::Range<usize>,
+    pub text: String,
+    pub target: Destination,
+    pub resource_id: Option<String>,
+    #[serde(default)]
+    pub resource_key: Option<String>,
+}
+impl TerminalReference {
+    pub fn matches_text(&self,text:&str)->bool {
+        self.range.start<self.range.end && text.get(self.range.clone())==Some(self.text.as_str()) && !self.target.session_id.is_empty()
+    }
+}
 #[derive(Clone, Debug, Deserialize)]
 #[serde(crate = "rig_core::serde", deny_unknown_fields)]
 pub struct List {

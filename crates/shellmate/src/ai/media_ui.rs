@@ -210,7 +210,7 @@ impl Drawer {
     }
     pub(super) fn media_textarea(&self, cx: &Context<Self>) -> Textarea {
         let this = cx.entity().downgrade();
-        Textarea::new(&self.input).on_paste(move |item, _, cx| {
+        self.reference_textarea(cx).on_paste(move |item, _, cx| {
             this.update(cx, |s, cx| s.paste_images(item, cx))
                 .unwrap_or(false)
         })

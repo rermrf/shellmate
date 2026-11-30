@@ -1,5 +1,5 @@
 pub const SCENES: &[&str] = &[
-    "ai-input-history",
+    "ai-inline-references","ai-input-history",
     "ai-control-review",
     "ai-question","ai-question-async","ai-question-child","ai-question-restored",
     "ai-images","ai-thinking","ai-thinking-live","ai-thinking-child",
@@ -33,7 +33,7 @@ pub fn base(scene: &str) -> Option<&'static str> {
         return None;
     }
     Some(match scene {
-        "ai-control-review"|"ai-input-history"=>"ai-chat",
+        "ai-inline-references"|"ai-control-review"|"ai-input-history"=>"ai-chat",
         "ai-question"|"ai-question-async"|"ai-question-child"|"ai-question-restored"=>"ai-chat",
         "ai-images"|"ai-thinking"|"ai-thinking-live"|"ai-thinking-child"=>"ai-chat",
         "ai-multi-recovery"|"ai-multi-conversations"|"ai-multi-targets"|"ai-multi-compare"=>"ai-chat",

@@ -17,6 +17,7 @@ fn log() -> Conversation {
     log.push_user(UserTurn::new(
         "检查服务",
         ContextSnapshot {
+            terminal_references: Vec::new(),
             label: "fixture-host".into(),
             protocol: "SSH".into(),
             text: "ONLY-ONCE-IN-TERMINAL".into(),
@@ -117,6 +118,7 @@ fn summary_contains_retained_users_and_state_but_snapshot_is_terminal() {
         retained_user: vec!["保留用户要求".into()],
         state: RetainedState::default(),
         context: ContextSnapshot {
+            terminal_references: Vec::new(),
             label: "fixture-host".into(),
             protocol: "SSH".into(),
             text: "FRESH-SNAPSHOT".into(),

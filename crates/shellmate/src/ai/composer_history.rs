@@ -1,13 +1,14 @@
 //! Local browsing snapshots; recalling input never changes the transcript or pending queue.
 use shellmate_ai::{Attachment, Entry, MessageOrigin};
-use std::{collections::BTreeSet, ops::Range};
+use std::ops::Range;
+use shellmate_ai::session_tools::TerminalReference;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct Draft {
     pub text: String,
     pub images: Vec<Attachment>,
     pub selection: Range<usize>,
     pub reversed: bool,
-    pub targets: BTreeSet<String>,
+    pub references: Vec<TerminalReference>,
 }
 #[derive(Default)]
 pub(super) struct History {
@@ -63,12 +64,13 @@ impl History {
         }
     }
 }
-pub(super) fn entries(log: &[Entry], child: bool, targets: &BTreeSet<String>) -> Vec<Draft> {
+pub(super) fn entries(log: &[Entry], child: bool) -> Vec<Draft> {
     log.iter()
         .filter_map(|e| match e {
             Entry::User {
                 text,
                 attachments,
+                context,
                 origin,
                 ..
             } if (!child && matches!(origin, None | Some(MessageOrigin::User))
@@ -80,7 +82,7 @@ pub(super) fn entries(log: &[Entry], child: bool, targets: &BTreeSet<String>) ->
                     images: attachments.clone(),
                     selection: text.len()..text.len(),
                     reversed: false,
-                    targets: targets.clone(),
+                    references: context.terminal_references.clone(),
                 })
             }
             _ => None,
@@ -119,7 +121,7 @@ mod tests {
     fn browsing_preserves_original_and_edited_snapshots_while_new_messages_arrive() {
         let mut h = History::default();
         let original = Draft {
-            targets: BTreeSet::from(["chosen-terminal".into()]),
+            references: vec![],
             ..draft("")
         };
         assert_eq!(
@@ -180,14 +182,14 @@ mod tests {
             entry("main", None),
         ];
         assert_eq!(
-            entries(&log, true, &Default::default())
+            entries(&log, true)
                 .iter()
                 .map(|d| d.text.as_str())
                 .collect::<Vec<_>>(),
             ["human"]
         );
         assert_eq!(
-            entries(&log, false, &Default::default())
+            entries(&log, false)
                 .iter()
                 .map(|d| d.text.as_str())
                 .collect::<Vec<_>>(),
@@ -207,13 +209,18 @@ mod tests {
         };
         let original = Draft {
             images: vec![image.clone()],
-            targets: BTreeSet::from(["target".into()]),
+            references: vec![],
             ..draft("")
         };
+        let text="截图 @终端1\n第二行";
+        let reference=TerminalReference{range:"截图 ".len().."截图 @终端1".len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"connection".into(),label:"终端1".into(),protocol:"本机终端".into(),cwd:None,host_id:None},resource_id:Some("logical-tab".into()),resource_key:None};
         let historical = Draft {
             images: vec![image],
-            ..draft("截图\n第二行")
+            references:vec![reference.clone()],
+            ..draft(text)
         };
+        let log=vec![Entry::User{text:text.into(),context:shellmate_ai::ContextSnapshot{terminal_references:vec![reference],..Default::default()},origin:None,sent_at_ms:None,attachments:vec![]}];
+        assert_eq!(entries(&log,false)[0].references,historical.references);
         let mut main = History::default();
         let mut child = History::default();
         assert_eq!(

@@ -79,6 +79,7 @@ impl Drawer {
                 budget,
                 &self.capabilities,
                 &ContextSnapshot {
+                    terminal_references: Vec::new(),
                     label: self.label.clone(),
                     protocol: self.protocol.clone(),
                     text: String::new(),

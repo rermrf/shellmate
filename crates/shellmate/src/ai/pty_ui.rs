@@ -122,6 +122,7 @@ pub fn read(
         return Err("终端身份已变化".into());
     }
     Ok(shellmate_ai::ContextSnapshot {
+        terminal_references: Vec::new(),
         label: e.record.endpoint.target.label.clone(),
         protocol: e.record.endpoint.target.protocol.clone(),
         text: shellmate_ai::recent_context(

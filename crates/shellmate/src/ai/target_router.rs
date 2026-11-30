@@ -172,6 +172,7 @@ impl Router {
         let scope = self.scope.lock().unwrap();
         let target = scope.default.as_ref().or(scope.previous_default.as_ref()).and_then(|id| scope.targets.get(id));
         shellmate_ai::ContextSnapshot {
+            terminal_references: Vec::new(),
             label: target
                 .map(|t| t.label.clone())
                 .unwrap_or_else(|| "多终端任务".into()),

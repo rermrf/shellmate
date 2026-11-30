@@ -106,7 +106,7 @@ pub(crate) fn migrate_v10(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         if role == "user" {
             let value: serde_json::Value = serde_json::from_str(&context).map_err(|_| StoreError::Corrupt("AI 上下文损坏".into()))?;
             let field = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
-            log.push_user(UserTurn::new(&content, ContextSnapshot { label: field("label"), protocol: field("protocol"), text: field("text") }));
+            log.push_user(UserTurn::new(&content, ContextSnapshot { terminal_references: Vec::new(), label: field("label"), protocol: field("protocol"), text: field("text") }));
         } else {
             let items: Vec<AnswerItem> = serde_json::from_str(&items).map_err(|_| StoreError::Corrupt("AI 回答损坏".into()))?;
             for (n, item) in items.into_iter().enumerate() {
@@ -579,6 +579,7 @@ mod tests {
                     user: UserTurn::new(
                         "TOKEN=hidden",
                         ContextSnapshot {
+                            terminal_references: Vec::new(),
                             text: "PASSWORD=hidden".into(),
                             ..Default::default()
                         },
@@ -596,6 +597,7 @@ mod tests {
         let mut c = saved();
         c.conversation = Conversation::default();
         c.conversation.push_user(UserTurn::new(TEXT, ContextSnapshot {
+            terminal_references: Vec::new(),
             text: TEXT.into(), label: TEXT.into(), protocol: "SSH".into(),
         }));
         c.conversation.push_answer(Answer { items: vec![

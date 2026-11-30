@@ -47,6 +47,12 @@ impl Drawer {
         } else {
             terminal_mentions::trigger(&text, input.cursor(), input.selected_range())
         };
+        let next = next.filter(|t| {
+            !input
+                .tokens()
+                .iter()
+                .any(|span| span.range().contains(&t.range.start))
+        });
         let scope = format!("{}:{}", self.state.id, self.media_key());
         let catalog = self.mention_catalog(cx);
         let rows = catalog
@@ -97,23 +103,42 @@ impl Drawer {
             cx.notify();
             return;
         }
-        if self.mention_catalog(cx).resolve(id).is_err() {
+        let Ok(endpoint) = self.mention_catalog(cx).resolve(id) else {
             self.state.mentions.error = Some("这个终端已不可用，请重新选择".into());
             self.refresh_mentions(cx);
             cx.notify();
             return;
-        }
-        self.composer_targets.insert(id.into());
+        };
+        let range = trigger
+            .map(|t| t.range)
+            .unwrap_or_else(|| input.selected_range());
+        let label = endpoint
+            .target
+            .label
+            .chars()
+            .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
+            .collect::<String>();
+        let reference = shellmate_ai::session_tools::TerminalReference {
+            range: range.clone(),
+            text: format!("@{label}"),
+            target: endpoint.target,
+            resource_key: endpoint
+                .binding
+                .resource
+                .as_ref()
+                .and_then(|r| serde_json::to_string(r).ok()),
+            resource_id: endpoint.binding.resource.map(|r| r.id),
+        };
         self.dismiss_mentions();
         self.state.mentions.error = None;
-        if let Some(trigger) = trigger {
-            let mut next = text;
-            next.replace_range(trigger.range.clone(), "");
-            self.input.update(cx, |i, cx| {
-                i.set_value(next, w, cx);
-                let position = i.text().offset_to_position(trigger.range.start);
-                i.set_cursor_position(position, w, cx);
-            });
+        if self
+            .input
+            .update(cx, |i, cx| {
+                i.replace_range_with_token(range, inline_references::token(&reference), w, cx)
+            })
+            .is_err()
+        {
+            self.state.mentions.error = Some("无法插入终端引用，请重试".into());
         }
         self.popup.escape();
         self.input.focus_handle(cx).focus(w, cx);
@@ -166,11 +191,11 @@ impl Drawer {
     pub(super) fn validate_composer_targets(&mut self, cx: &mut Context<Self>) -> bool {
         let catalog = self.mention_catalog(cx);
         if self
-            .composer_targets
+            .composer_references(cx)
             .iter()
-            .any(|id| catalog.resolve(id).is_err())
+            .any(|r| catalog.resolve(&r.target.session_id).is_err())
         {
-            self.state.mentions.error = Some("引用的终端已不可用，请移除标签或重新选择".into());
+            self.state.mentions.error = Some("引用的终端已不可用，请删除或重新选择该引用".into());
             cx.notify();
             false
         } else {
@@ -196,7 +221,10 @@ impl Drawer {
         for row in &popup.candidates {
             let id = row.id.clone();
             let selected = popup.selected.as_ref() == Some(&id);
-            let referenced = self.composer_targets.contains(&id);
+            let referenced = self
+                .composer_references(cx)
+                .iter()
+                .any(|r| r.target.session_id == id);
             list = list.child(
                 div()
                     .id(SharedString::from(format!("terminal-option-{id}")))

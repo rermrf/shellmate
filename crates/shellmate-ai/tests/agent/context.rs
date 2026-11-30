@@ -136,6 +136,7 @@ impl ToolHost for ContextHost {
     fn context_snapshot(&self) -> BoxFuture<'_, Option<ContextSnapshot>> {
         Box::pin(async {
             Some(ContextSnapshot {
+                terminal_references: Vec::new(),
                 label: "fresh-host".into(),
                 protocol: "SSH".into(),
                 text: (0..80).map(|n| format!("fresh-{n}\n")).collect(),

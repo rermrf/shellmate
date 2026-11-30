@@ -6,7 +6,7 @@ pub(super) struct Page {
     pub error: Option<String>,
     pub unsent: Vec<UserTurn>,
     pub draft: String,
-    pub targets:std::collections::BTreeSet<String>,
+    pub references:Vec<shellmate_ai::session_tools::TerminalReference>,
     pub scroll: ScrollHandle,
     pub follow: bool,
     pub seen: u64,
@@ -19,7 +19,7 @@ impl Default for Page {
             error: None,
             unsent: vec![],
             draft: String::new(),
-            targets:Default::default(),
+            references:Default::default(),
             scroll: Default::default(),
             follow: true,
             seen: 0,
@@ -33,7 +33,7 @@ pub(super) struct Navigation {
     pub selected: Option<String>,
     pub pages: BTreeMap<String, Page>,
     pub main_draft: String,
-    pub main_targets:std::collections::BTreeSet<String>,
+    pub main_references:Vec<shellmate_ai::session_tools::TerminalReference>,
     pub main_target: Option<String>,
     pub main_follow: bool,
     pub main_scroll: Option<ScrollHandle>,
@@ -203,7 +203,8 @@ impl Drawer {
     pub(super) fn open_child(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_mentions();
         self.remember_input_history(cx);
-        if let Some(current)=self.state.child_page.selected.clone(){self.state.child_page.pages.entry(current).or_default().targets=std::mem::take(&mut self.composer_targets);}else{self.state.child_page.main_targets=std::mem::take(&mut self.composer_targets);}
+        let references=self.composer_references(cx);
+        if let Some(current)=self.state.child_page.selected.clone(){self.state.child_page.pages.entry(current).or_default().references=references;}else{self.state.child_page.main_references=references;}
         let (draft, scroll, follow) = self.state.child_page.enter(
             id,
             self.input.read(cx).value().to_string(),
@@ -211,7 +212,7 @@ impl Drawer {
             self.state.follow_bottom,
             self.state.message_target.take(),
         );
-        self.composer_targets=self.state.child_page.pages.entry(id.into()).or_default().targets.clone();
+        let references=self.state.child_page.pages.entry(id.into()).or_default().references.clone();
         self.scroll = scroll;
         self.state.follow_bottom = follow;
         self.input.update(cx, |i, cx| {
@@ -223,7 +224,7 @@ impl Drawer {
         }
         self.selection_scroll
             .update(cx, |s, _| s.set_conversation(self.scroll.clone()));
-        self.set_composer_text(draft, w, cx);
+        self.set_composer_text(inline_references::content(&draft,&references), w, cx);
         self.restore_input_history(w,cx);
         self.popup.escape();
         self.permission_menu = false;
@@ -234,8 +235,9 @@ impl Drawer {
         if self.state.child_page.selected.is_none(){return;}
         self.dismiss_mentions();
         self.remember_input_history(cx);
-        if let Some(id)=self.state.child_page.selected.clone(){self.state.child_page.pages.entry(id).or_default().targets=std::mem::take(&mut self.composer_targets);}
-        self.composer_targets=std::mem::take(&mut self.state.child_page.main_targets);
+        let references=self.composer_references(cx);
+        if let Some(id)=self.state.child_page.selected.clone(){self.state.child_page.pages.entry(id).or_default().references=references;}
+        let references=std::mem::take(&mut self.state.child_page.main_references);
         let Some((draft, scroll, follow, target)) = self.state.child_page.leave(
             self.input.read(cx).value().to_string(),
             self.state.follow_bottom,
@@ -250,7 +252,7 @@ impl Drawer {
         self.state.message_target = target;
         self.selection_scroll
             .update(cx, |s, _| s.set_conversation(self.scroll.clone()));
-        self.set_composer_text(draft, w, cx);
+        self.set_composer_text(inline_references::content(&draft,&references), w, cx);
         self.restore_input_history(w,cx);
         self.release_context(cx);
         cx.notify();
@@ -264,6 +266,7 @@ impl Drawer {
         origin: Option<MessageOrigin>,
         sent_at_ms: Option<i64>,
         attachments: &[shellmate_ai::Attachment],
+        context: &shellmate_ai::ContextSnapshot,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -282,7 +285,11 @@ impl Drawer {
             .get(id)
             .is_some_and(|p| p.expanded.contains(&index));
         let long = text.chars().count() > 240 || text.lines().count() > 6;
-        let preview = if long && !expanded {
+        let preview = if long && !expanded && !context.terminal_references.is_empty() {
+            let mut end=text.char_indices().nth(100).map_or(text.len(),|(i,_)|i);
+            for r in context.terminal_references.iter().filter(|r|r.matches_text(text)){if r.range.start<end && end<r.range.end{end=r.range.end;}}
+            format!("{}…",&text[..end])
+        } else if long && !expanded {
             format!(
                 "{}…",
                 text.split_whitespace()
@@ -316,7 +323,7 @@ impl Drawer {
                 false,
             )))
             .child(
-                super::subagent_ui::selectable(format!("{scope}:text"), &preview, w, cx)
+                self.reference_message(format!("{scope}:text"), &preview, context, w, cx)
                     .text_size(px(13.))
                     .line_height(px(20.8))
                     .whitespace_normal()
@@ -604,8 +611,8 @@ impl Drawer {
                     Item::User {
                         index,
                         text,
-                        origin, sent_at_ms, attachments,
-                    } => body = body.child(self.child_message(&id, *index, text, *origin, *sent_at_ms, attachments, w, cx)),
+                        origin, sent_at_ms, attachments, context,
+                    } => body = body.child(self.child_message(&id, *index, text, *origin, *sent_at_ms, attachments, context, w, cx)),
                     Item::Text { index, text } => {
                         body = body.child(markdown::drawer_view(
                             SharedString::from(format!("{}:{scope}:text:{index}", self.state.id))
@@ -640,7 +647,7 @@ impl Drawer {
             }
         } else {
             if !view.prompt.is_empty() {
-                body = body.child(self.child_message(&id, 0, &view.prompt, None, None, &[], w, cx));
+                body = body.child(self.child_message(&id, 0, &view.prompt, None, None, &[], &Default::default(), w, cx));
             }
             for step in &view.step_list {
                 body = body.child(
@@ -726,7 +733,7 @@ impl Drawer {
                         .text_color(p.tx3)
                         .child("待处理消息"),
                 )
-                .child(self.child_message(&id, usize::MAX - n, &input.text, input.origin, input.sent_at_ms, &input.attachments, w, cx));
+                .child(self.child_message(&id, usize::MAX - n, &input.text, input.origin, input.sent_at_ms, &input.attachments, &input.context, w, cx));
         }
         let mut footer = div()
             .on_drop(cx.listener(|s,paths: &ExternalPaths,_,cx|s.drop_images(paths,cx)))
@@ -827,7 +834,7 @@ impl Drawer {
                         .on_click(cx.listener(move |s, _, w, cx| {
                             let draft = s.input.read(cx).value().to_string();
                             let draft_images=s.take_images();
-                            let draft_context=s.message_context(Default::default());
+                            let draft_context=s.message_context(Default::default(),cx);
                             let page = s.state.child_page.pages.entry(target.clone()).or_default();
                             if index >= page.unsent.len() {
                                 return;
@@ -837,9 +844,8 @@ impl Drawer {
                                 page.unsent.push(UserTurn::new(&draft,draft_context).with_attachments(draft_images));
                             }
                             s.reset_input_history();
-                            s.composer_targets=super::terminal_mentions::context_targets(&text.context);
                             s.restore_images(text.attachments);
-                            s.set_composer_text(text.question, w, cx);
+                            s.restore_reference_text(&text.question,&text.context,w,cx);
                             cx.notify();
                         })),
                     ),
@@ -893,7 +899,7 @@ impl Drawer {
         }
         let stop = view.id.clone();
         let focused = self.input.focus_handle(cx).is_focused(w);
-        footer = footer.children(self.composer_target_chips(cx)).children(self.media_composer(cx)).child(actions).child(
+        footer = footer.children(self.reference_error(cx)).children(self.media_composer(cx)).child(actions).child(
             div()
                 .relative()
                 .children(self.mention_popover(w,cx))
@@ -969,6 +975,7 @@ impl Drawer {
 pub(super) enum Item {
     Thinking(shellmate_ai::ThinkingBlock),
     User {
+        context:shellmate_ai::ContextSnapshot,
         attachments: Vec<shellmate_ai::Attachment>,
         index: usize,
         text: String,
@@ -991,8 +998,9 @@ pub(super) fn grouped(entries: &[Entry]) -> Vec<Item> {
             Entry::Thinking {block,..} => {
                 if let Some(Item::Thinking(previous))=out.iter_mut().find(|i|matches!(i,Item::Thinking(b)if b.id==block.id)) {previous.merge(block);}else if !block.text.is_empty(){out.push(Item::Thinking(block.clone()));last_message=None;}
             }
-            Entry::User { text, origin, sent_at_ms, attachments, .. } => {
+            Entry::User { text, origin, sent_at_ms, attachments, context } => {
                 out.push(Item::User {
+                    context:context.clone(),
                     attachments:attachments.clone(),
                     index,
                     text: text.clone(),

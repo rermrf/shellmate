@@ -77,6 +77,7 @@ async fn real_two_turn_stream_commands_and_invalid_key() {
         user: UserTurn::new(
             "给我一个列出进程的命令。先用一句中文解释用途，再通过 propose_command 提出命令，不要执行。",
             ContextSnapshot {
+                terminal_references: Vec::new(),
                 label: "temporary-ai-e2e".into(),
                 protocol: "SSH".into(),
                 text: "$ uname -s\nLinux".into(),
@@ -168,6 +169,7 @@ async fn real_agent_uses_canned_docker_output_without_execution() {
         user: UserTurn::new(
             "这台机器上运行了哪些 docker 容器？",
             ContextSnapshot {
+                terminal_references: Vec::new(),
                 label: "fake-host-only".into(),
                 protocol: "SSH".into(),
                 text: String::new(),

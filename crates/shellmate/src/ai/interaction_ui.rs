@@ -20,6 +20,7 @@ impl Drawer {
             self.state.model.conversation.push_text("可以继续粘贴或拖入截图，点击图片可打开预览。");
             self.state.model.busy=false;self.restore_images(vec![a]);cx.notify();return;
         }
+        if scene=="ai-inline-references"{self.inline_reference_fixture(w,cx);return;}
         if scene=="ai-input-history"{self.input_history_fixture(cx);return;}
         if scene=="ai-control-review"{self.control_review_fixture(cx);return;}
         if scene.starts_with("ai-multi-"){self.multi_fixture(scene,cx);return;}
@@ -108,9 +109,8 @@ impl Drawer {
         if !self.validate_draft_images(cx)||!self.validate_composer_targets(cx){return false;}
         self.reset_input_history();
         if let Some(id) = self.state.editing_message.clone() {
-            let mut context=self.state.control.snapshot().inputs.iter().find(|i|i.id==id).map(|i|i.context.clone()).unwrap_or_default();
-            if let Some((head,_))=context.text.rsplit_once("\n本条消息明确选择的终端引用："){context.text=head.into();}
-            let targets=self.composer_targets.clone();let context=self.message_context(context);
+            let context=self.state.control.snapshot().inputs.iter().find(|i|i.id==id).map(|i|i.context.clone()).unwrap_or_default();
+            let context=self.message_context(context,cx);
             if self.state.control.edit_images_context(&id, Some(text),Some(self.draft_images()),Some(context)).is_some() {
                 self.take_images();
                 self.state.editing_message = None;
@@ -118,15 +118,14 @@ impl Drawer {
                 self.persist();
                 cx.notify();
                 return true;
-            }else{self.composer_targets=targets;}
+            }
             return false;
         }
         let context = self
             .workspace
             .update(cx, |s, cx| s.ai_context(self.session, cx))
             .unwrap_or_default();
-        let targets=self.composer_targets.clone();
-        let context=self.message_context(context);
+        let context=self.message_context(context,cx);
         let id = shellmate_core::HostId::generate().to_string();
         let accepted: Result<bool,std::convert::Infallible> = self.state.control.enqueue_turn_from(id,UserTurn::new(&text,context).with_attachments(self.draft_images()).sent_now(),None,|_|Ok(()));
         if accepted==Ok(true) {
@@ -136,7 +135,6 @@ impl Drawer {
             cx.notify();
             true
         }else{
-            self.composer_targets=targets;
             false
         }
     }
@@ -231,8 +229,7 @@ impl Drawer {
         let images=self.take_images();
         let restore_images=images.clone();
         let image_ids=images.iter().map(|a|a.id.clone()).collect();
-        let restore_targets=self.composer_targets.clone();
-        let selected_context=self.message_context(service.context.clone());
+        let selected_context=self.message_context(service.context.clone(),cx);
         let failed_context=selected_context.clone();
         let target = id.clone();
         let child_page = self.state.child_page.selected.clone();
@@ -269,11 +266,11 @@ impl Drawer {
                 if result.is_error{
                     if let Some(id)=&child_page{
                         let same=s.state.child_page.selected.as_ref()==Some(id);
-                        if same&&s.input.read(cx).value().trim().is_empty()&&s.draft_images().is_empty(){s.composer_targets=restore_targets.clone();s.restore_images(restore_images.clone());s.set_composer_text(label.clone(),w,cx);}
+                        if same&&s.input.read(cx).value().trim().is_empty()&&s.draft_images().is_empty(){s.restore_images(restore_images.clone());s.restore_reference_text(&label,&failed_context,w,cx);}
                         else{s.state.child_page.pages.entry(id.clone()).or_default().unsent.push(UserTurn::new(&label,failed_context.clone()).with_attachments(restore_images.clone()));}
                         s.state.child_page.pages.entry(id.clone()).or_default().error=Some(result.inline);cx.notify();return;
                     }
-                    if s.input.read(cx).value().trim().is_empty()&&s.draft_images().is_empty(){s.state.message_target=Some(target.clone());s.composer_targets=restore_targets;s.restore_images(restore_images);s.set_composer_text(label.clone(),w,cx);}else{s.state.child_page.pages.entry(target.clone()).or_default().unsent.push(UserTurn::new(&label,failed_context.clone()).with_attachments(restore_images));}
+                    if s.input.read(cx).value().trim().is_empty()&&s.draft_images().is_empty(){s.state.message_target=Some(target.clone());s.restore_images(restore_images);s.restore_reference_text(&label,&failed_context,w,cx);}else{s.state.child_page.pages.entry(target.clone()).or_default().unsent.push(UserTurn::new(&label,failed_context.clone()).with_attachments(restore_images));}
                     s.local(slash_ui::LocalBody::Hint(result.inline),cx);return;
                 }
                 s.state.timing.start(s.state.model.conversation.turns().len().saturating_sub(1),s.state.model.conversation.entries().len(),timing_started);
@@ -602,8 +599,8 @@ impl Drawer {
                     false,
                 )))
                 .child(
-                    super::subagent_ui::selectable(
-                        format!("{}:queued:{id}", self.state.id), &input.text, window, cx,
+                    self.reference_message(
+                        format!("{}:queued:{id}", self.state.id), &input.text, &input.context, window, cx,
                     )
                         .flex_1()
                         .min_w_0()
@@ -634,10 +631,10 @@ impl Drawer {
                             s.reset_input_history();
                             let queued=s.state.control.snapshot().inputs.into_iter().find(|i|i.id==edit);
                             let images=queued.as_ref().map(|i|i.attachments.clone()).unwrap_or_default();
-                            s.composer_targets=queued.as_ref().map(|i|super::terminal_mentions::context_targets(&i.context)).unwrap_or_default();
+                            let context=queued.map(|i|i.context).unwrap_or_default();
                             s.restore_images(images);
                             s.state.editing_message = Some(edit.clone());
-                            s.set_composer_text(text, w, cx);
+                            s.restore_reference_text(&text,&context,w,cx);
                             s.persist();
                             cx.notify();
                         }
@@ -658,8 +655,7 @@ impl Drawer {
                             s.reset_input_history();
                             if s.state.editing_message.as_deref()==Some(&id) {s.state.editing_message=None;}
                             else {
-                                s.composer_targets=super::terminal_mentions::context_targets(&input.context);
-                                s.restore_images(input.attachments);s.set_composer_text(input.text,w,cx);
+                                s.restore_images(input.attachments);s.restore_reference_text(&input.text,&input.context,w,cx);
                             }
                         }
                         s.persist();

@@ -589,6 +589,9 @@ impl Workspace {
     }
 
     fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.activate_tab(ix,true,window,cx);
+    }
+    fn activate_tab(&mut self, ix: usize, connect_pending:bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.sessions.get(ix) else { return };
         let new_id=session.id;
         let selected = session.host().map_or_else(|| "local".to_string(), |host| host.id.to_string());
@@ -599,7 +602,7 @@ impl Workspace {
         self.picker_subscription = None;
         self.active = Some(ix);
         // The first time a restored remote tab is shown, it connects.
-        let restored_panel = self.resume_pending(new_id, crate::restore::Event::Shown, window, cx);
+        let restored_panel = if connect_pending {self.resume_pending(new_id, crate::restore::Event::Shown, window, cx)}else{None};
         self.sessions[ix].refresh_local_title(cx);
         self.update_window_title(window, cx);
         self.sync_local_files_activity(cx);

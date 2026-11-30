@@ -26,6 +26,7 @@ fn context() -> SubagentContext {
         origin: None,
         id: "agent-test".into(),
         snapshot: ContextSnapshot {
+            terminal_references: Vec::new(),
             label: "prod-web-01".into(),
             protocol: "SSH".into(),
             text: "CHILD-TERMINAL".into(),

@@ -67,6 +67,7 @@ pub fn compaction_scene(scene: &str) -> Option<CompactionScene> {
     };
     if !COMPACTION_SCENES.contains(&scene) { return None; }
     let context = ContextSnapshot {
+        terminal_references: Vec::new(),
         label: "prod-web-01".into(),
         protocol: "SSH".into(),
         text: "root@prod-web-01:/srv/app#".into(),
@@ -265,6 +266,7 @@ pub fn execution_scene(scene: &str) -> Option<ExecutionScene> {
             "检查构建日志，找出失败原因。"
         },
         ContextSnapshot {
+            terminal_references: Vec::new(),
             label: "prod-web-01".into(),
             protocol: "SSH".into(),
             text: String::new(),

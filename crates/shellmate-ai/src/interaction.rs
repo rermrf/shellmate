@@ -552,9 +552,9 @@ mod terminal_context_edit_tests{
     use super::*;
     #[test]
     fn queued_edit_replaces_terminal_context_with_text_atomically(){
-        let control=Control::default();control.enqueue("one".into(),"old".into(),ContextSnapshot{label:"old terminal".into(),..Default::default()});
+        let control=Control::default();control.enqueue("one".into(),"old".into(),ContextSnapshot{terminal_references: Vec::new(), label:"old terminal".into(),..Default::default()});
         control.edit("one",None).unwrap();assert!(control.claim().is_empty());
-        let context=ContextSnapshot{label:"new terminal".into(),text:"new stable reference".into(),..Default::default()};
+        let context=ContextSnapshot{terminal_references: Vec::new(), label:"new terminal".into(),text:"new stable reference".into(),..Default::default()};
         assert!(control.edit_images_context("one",Some("new".into()),None,Some(context.clone())).is_some());
         let claimed=control.claim();assert_eq!(claimed[0].text,"new");assert_eq!(claimed[0].context,context);
         assert!(control.edit_images_context("one",Some("late".into()),None,Some(Default::default())).is_none());

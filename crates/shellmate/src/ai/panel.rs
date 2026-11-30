@@ -42,6 +42,10 @@ mod state;
 mod slash_ui;
 #[path = "context_ui.rs"]
 mod context_ui;
+#[path="inline_references.rs"]
+mod inline_references;
+#[path="inline_references_ui.rs"]
+mod inline_references_ui;
 #[path="terminal_mentions.rs"]
 mod terminal_mentions;
 #[path="terminal_mentions_ui.rs"]
@@ -101,7 +105,6 @@ pub struct Drawer {
     chooser:bool,
     multi_fixture:bool,
     context_bound:bool,
-    composer_targets:std::collections::BTreeSet<String>,
     state: state::ConversationState,
     popup: super::commands::Popup,
     context_focus: FocusHandle,
@@ -232,7 +235,7 @@ impl Drawer {
         })
         .detach();
         Self {
-            runtime:None,runtime_revision:0,chooser:false,multi_fixture:false,context_bound:false,composer_targets:Default::default(),
+            runtime:None,runtime_revision:0,chooser:false,multi_fixture:false,context_bound:false,
             popup: Default::default(),
             context_focus: cx.focus_handle(),
             compact_queue: Default::default(),
@@ -335,7 +338,7 @@ impl Drawer {
         if self.popup.open { super::mode_popover::show(super::mode_popover::Kind::Slash,&mut self.permission_menu,&mut self.state.context_popover,&mut self.popup); }
         cx.notify();
     }
-    fn set_composer_text(&mut self, text: impl Into<SharedString>, w: &mut Window, cx: &mut Context<Self>) {
+    fn set_composer_text(&mut self, text: impl Into<input::InputContent>, w: &mut Window, cx: &mut Context<Self>) {
         let text = text.into();
         self.input.update(cx, |input, cx| {
             input.set_value(text, w, cx);
@@ -365,7 +368,7 @@ impl Drawer {
         if self.state.editing_message.is_some(){self.queue_message(question,w,cx);return;}
         if self.runtime.is_none() && !self.fixture && let Some(runtime)=crate::workspace::hub::Hub::ai_services(cx).1.get(&self.state.id){self.attach_runtime(runtime,cx);}
         if let Some(runtime)=self.runtime.clone(){
-            let context=self.message_context(runtime.router.context());runtime.submit_turn(UserTurn::new(&question,context).with_attachments(self.take_images()).sent_now());self.input.update(cx,|i,cx|i.set_value("",w,cx));
+            let context=self.message_context(runtime.router.context(),cx);runtime.submit_turn(UserTurn::new(&question,context).with_attachments(self.take_images()).sent_now());self.input.update(cx,|i,cx|i.set_value("",w,cx));
             let snap=runtime.snapshot();if let Some(config)=snap.config{runtime.launch(config,snap.limits,snap.settings);self.sync_runtime(cx);}else{self.begin(None,w,cx);}return;
         }
         if self.state.pending || self.state.model.busy {
@@ -384,7 +387,7 @@ impl Drawer {
             .workspace
             .update(cx, |s, cx| s.ai_context(self.session, cx))
             .unwrap_or_default();
-        let context=self.message_context(context);
+        let context=self.message_context(context,cx);
         let user = UserTurn::new(&question, context).with_attachments(self.take_images()).sent_now();
         if user.is_empty() {
             return;
@@ -1111,6 +1114,7 @@ impl Drawer {
             self.state.model.start(
                 "找出占用 3000 端口的进程\nTOKEN=fixture-sensitive",
                 ContextSnapshot {
+                    terminal_references: Vec::new(),
                     label: "prod-web-01".into(),
                     protocol: "SSH".into(),
                     text: "[error] bind: address already in use".into(),
@@ -1172,6 +1176,7 @@ impl Drawer {
                             user: UserTurn::new(
                                 &row.title,
                                 ContextSnapshot {
+                                    terminal_references: Vec::new(),
                                     label: row.label.clone(),
                                     protocol: "SSH".into(),
                                     text: String::new(),
@@ -1670,14 +1675,14 @@ impl Render for Drawer {
             for (index, turn) in self.state.model.conversation.turns().iter().enumerate() {
                 body = body.children(self.local_cards_at(index, cx));
                 let message_id = format!("{}:main:user:{index}", self.state.id);
-                let bubble = subagent_ui::selectable(
-                    message_id.clone(), &turn.user.question, window, cx,
+                let bubble = self.reference_message(
+                    message_id.clone(), &turn.user.question, &turn.user.context, window, cx,
                 ).max_w_full().px(px(14.)).py(px(10.)).rounded(px(14.))
                     .bg(p.accs).border_1().border_color(p.acc.opacity(0.14))
                     .text_size(px(13.)).line_height(px(20.8)).whitespace_normal();
                 body = body.child(message_ui::message(
                     message_id.clone(), &turn.user.question, turn.user.sent_at_ms,
-                    div().flex().flex_col().gap(px(6.)).children(self.message_images(&message_id,&turn.user.attachments,cx)).when(!turn.user.question.is_empty(),|d|d.child(bubble)), self.selection_scroll.clone(), window, cx,
+                    div().flex().flex_col().gap(px(6.)).when(!turn.user.context.terminal_references.is_empty(),|d|d.w_full()).children(self.message_images(&message_id,&turn.user.attachments,cx)).when(!turn.user.question.is_empty(),|d|d.child(bubble)), self.selection_scroll.clone(), window, cx,
                 ));
                 let reply_group = SharedString::from(format!("{}:reply:{index}", self.state.id));
                 let mut reply_surface = div().id(reply_group.clone()).group(reply_group.clone())
@@ -2024,7 +2029,7 @@ impl Render for Drawer {
             .children(self.slash_popup(cx))
             .children(self.interaction_bar(window,cx))
             .children(self.btw_card(window,cx))
-            .children(self.composer_target_chips(cx))
+            .children(self.reference_error(cx))
             .children(self.media_composer(cx))
             .child(
                 div()

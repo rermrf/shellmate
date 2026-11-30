@@ -770,6 +770,7 @@ impl Drawer {
                 "帮我看一下这台机器的 docker 运行了哪些服务"
             },
             ContextSnapshot {
+                terminal_references: Vec::new(),
                 label: self.label.clone(),
                 protocol: self.protocol.clone(),
                 text: String::new(),

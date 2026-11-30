@@ -474,3 +474,21 @@ fn retired_comparison_results_and_output_references_survive_history_reopen() {
             .contains("config.toml")
     );
 }
+
+#[test]
+fn inline_terminal_references_survive_database_reopen_and_queue_edit(){
+    let dir=tempfile::tempdir().unwrap();let path=dir.path().join("references.db");let mut db=HostStore::open(&path).unwrap();
+    let text="检查 @终端1 中运行的程序";let start="检查 ".len();
+    let reference=shellmate_ai::session_tools::TerminalReference{range:start..start+"@终端1".len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"connection-1".into(),label:"终端1".into(),protocol:"本机终端".into(),cwd:Some("/project".into()),host_id:None},resource_id:Some("tab-1".into()),resource_key:None};
+    let context=ContextSnapshot{terminal_references:vec![reference.clone()],..Default::default()};
+    let mut log=Conversation::default();log.push_user(UserTurn::new(text,context.clone()).sent_now());
+    let saved=SavedConversation{id:"inline".into(),host_id:None,label:"local".into(),title:"引用".into(),provider:"openai".into(),model:"fixture".into(),created_at:1,updated_at:2,conversation:log};
+    let control=shellmate_ai::interaction::Control::default();control.enqueue("queued".into(),text.into(),context.clone());control.edit("queued",None).unwrap();
+    control.edit_images_context("queued",Some(format!("{text}？")),None,Some(context)).unwrap();
+    db.save_ai_conversation_with_runtime(&saved,Some(&serde_json::json!({"queue":control.snapshot()}))).unwrap();drop(db);
+    let db=HostStore::open(&path).unwrap();let restored=db.ai_conversation("inline").unwrap().unwrap();
+    assert_eq!(restored.conversation.turns()[0].user.context.terminal_references,vec![reference.clone()]);
+    let runtime=db.ai_runtime("inline").unwrap().unwrap();let restored_control=shellmate_ai::interaction::Control::default();restored_control.restore(serde_json::from_value(runtime["queue"].clone()).unwrap());
+    assert_eq!(restored_control.withdraw("queued").unwrap().context.terminal_references,vec![reference]);
+    let legacy:ContextSnapshot=serde_json::from_value(serde_json::json!({"label":"old","protocol":"SSH","text":"old context"})).unwrap();assert!(legacy.terminal_references.is_empty());
+}

@@ -341,3 +341,24 @@ async fn interactive_terminal_tools_round_trip_on_all_three_protocols_and_child_
         let requests=bodies(&http);assert!(requests[0]["tools"].to_string().contains("terminal_input"));assert!(requests[0]["tools"].to_string().contains("wait_terminal"));assert!(requests[1].to_string().contains("observed selected"));
     }}
 }
+
+#[tokio::test]
+async fn inline_reference_identity_reaches_main_and_child_on_all_protocols(){
+    let prompt="检查 @终端1";
+    let reference=shellmate_ai::session_tools::TerminalReference{range:"检查 ".len()..prompt.len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"EXACT-TERMINAL-REFERENCE".into(),label:"终端1".into(),protocol:"SSH".into(),cwd:Some("/project".into()),host_id:None},resource_id:Some("PRIVATE-UI-RESOURCE".into()),resource_key:None};
+    let context=ContextSnapshot{terminal_references:vec![reference],..Default::default()};
+    for protocol in 0..3 {for child in [false,true]{
+        let cfg=if protocol==2{super::responses_tests::responses_config()}else{config(protocol==1)};
+        let reply=if protocol==2{super::responses_tests::wire::reply(vec![super::responses_tests::wire::message("done","完成","final_answer")])}else{response(protocol==1,&[],"完成",false)};
+        let http=SequencedHttpClient::new([reply]);let client=RigClient::with_http(&cfg,http.clone()).unwrap();let host=Host::new([]);
+        if child {
+            let request=SubagentRequest{image_ids:vec![],session_ids:vec![],default_session_id:None,description:"检查".into(),prompt:prompt.into(),kind:SubagentKind::General,background:true,model:None,reasoning:None};
+            let ctx=shellmate_ai::subagent::SubagentContext{attachments:vec![],sent_at_ms:None,origin:None,id:"child".into(),snapshot:context.clone(),cwd:None};
+            let out=shellmate_ai::subagent::run(&client,request,ctx,Default::default(),&host,fast_limits(),|_|{}).await;assert_eq!(out.status,SubagentStatus::Completed);
+        }else{
+            let mut log=Conversation::default();log.push_user(UserTurn::new(prompt,context.clone()));
+            let events=agent::run(&client,&mut log,capabilities(),&host,fast_limits()).unwrap().collect::<Vec<_>>().await;assert!(matches!(events.last(),Some(AgentEvent::Done(_))));
+        }
+        let body=bodies(&http)[0].to_string();assert!(body.contains("EXACT-TERMINAL-REFERENCE"));assert!(body.contains("@终端1"));assert!(!body.contains("PRIVATE-UI-RESOURCE"));
+    }}
+}

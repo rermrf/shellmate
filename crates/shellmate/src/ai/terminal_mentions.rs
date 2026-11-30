@@ -176,6 +176,7 @@ impl Popup {
 pub(super) fn context_targets(
     context: &shellmate_ai::ContextSnapshot,
 ) -> std::collections::BTreeSet<String> {
+    if !context.terminal_references.is_empty(){return context.terminal_references.iter().map(|r|r.target.session_id.clone()).collect();}
     context
         .text
         .rsplit_once("本条消息明确选择的终端引用：")

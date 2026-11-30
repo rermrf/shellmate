@@ -92,52 +92,14 @@ impl Drawer {
         log.append(shellmate_ai::Entry::Step(shellmate_ai::Step{message_id:1,call:shellmate_ai::LoggedCall{id:"pty-fixture".into(),name:"create_terminal".into(),args_json:serde_json::json!({"session_id":"fixture","purpose":"检查独立交互终端","command":"cat"})},result:shellmate_ai::LoggedResult{attachments:vec![],subagent:None,inline:serde_json::json!({"target":target,"running":true}).to_string(),output_id:None,cleared:false,is_error:false},display:None}));
         log.push_text("独立终端已启动，可以查看和操作；收起后程序继续运行。");self.state.model.conversation=log;self.state.model.busy=false;self.state.follow_bottom=false;self.scroll.set_offset(point(px(0.),px(0.)));self.state.tool_expanded.insert(self.tool_key("main","pty-fixture",false));cx.notify();
     }
-    pub(super) fn message_context(
-        &mut self,
-        mut context: shellmate_ai::ContextSnapshot,
-    ) -> shellmate_ai::ContextSnapshot {
-        if !self.composer_targets.is_empty() {
-            if let Some(runtime)=&self.runtime {for id in &self.composer_targets {let _=runtime.router.add(id,false);}}
-            context.text.push_str(&format!(
-                "\n本条消息明确选择的终端引用：{}。同名终端以这些引用为准。",
-                serde_json::to_string(&std::mem::take(&mut self.composer_targets)).unwrap()
-            ));
-        }
+    pub(super) fn message_context(&self,mut context:shellmate_ai::ContextSnapshot,cx:&App)->shellmate_ai::ContextSnapshot {
+        if let Some((head,_))=context.text.rsplit_once("\n本条消息明确选择的终端引用："){context.text=head.into();}
+        context.terminal_references=self.composer_references(cx);
+        if let Some(runtime)=&self.runtime {for reference in &context.terminal_references {let _=runtime.router.add(&reference.target.session_id,false);}}
         context
     }
-    pub(super) fn composer_target_chips(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if self.composer_targets.is_empty()&&self.state.mentions.error.is_none() {
-            return None;
-        }
-        let catalog = self
-            .runtime
-            .as_ref()
-            .map(|r| r.router.catalog.clone())
-            .unwrap_or_else(|| crate::workspace::hub::Hub::ai_services(cx).0);
-        let mut row = div().flex().flex_wrap().gap(px(6.));
-        if let Some(e)=&self.state.mentions.error{row=row.child(div().w_full().text_size(px(11.)).text_color(cx.palette().warn).child(e.clone()));}
-        for id in &self.composer_targets {
-            let label = catalog
-                .resolve(id)
-                .map(|e| e.target.label)
-                .unwrap_or_else(|_| "终端已失效".into());
-            let id = id.clone();
-            row = row.child(
-                agent_ui::pill_action(
-                    SharedString::from(format!("mention-{id}")),
-                    SharedString::from(format!("@{label} ×")),
-                    agent_ui::ActionTone::Accent,
-                    cx,
-                )
-                .h(px(24.))
-                .px(px(8.)).max_w_full().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap()
-                .on_click(cx.listener(move |s, _, _, cx| {
-                    s.composer_targets.remove(&id);s.state.mentions.error=None;
-                    cx.notify();
-                })),
-            );
-        }
-        Some(row)
+    pub(super) fn reference_error(&self,cx:&App)->Option<Div>{
+        self.state.mentions.error.as_ref().map(|error|div().text_size(px(11.)).text_color(cx.palette().warn).child(error.clone()))
     }
     #[cfg(debug_assertions)]
     pub(super) fn multi_fixture(&mut self, scene: &str, cx: &mut Context<Self>) {
@@ -273,7 +235,6 @@ impl Drawer {
     }
     pub(crate) fn reuse_draft(&mut self) {
         self.context_bound = false;
-        self.composer_targets.clear();
         self.next_context = None;
     }
     pub(crate) fn empty_draft(&self, cx: &App) -> bool {

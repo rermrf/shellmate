@@ -15,7 +15,7 @@ impl Drawer {
             images: self.draft_images(),
             selection: input.selected_range(),
             reversed: input.is_selection_reversed(),
-            targets: self.composer_targets.clone(),
+            references: self.composer_references(cx),
         }
     }
     pub(super) fn reset_input_history(&mut self) {
@@ -43,9 +43,8 @@ impl Drawer {
     }
     fn apply_history_draft(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Self>) {
         self.restore_images(draft.images);
-        self.composer_targets = draft.targets;
         self.input.update(cx, |i, cx| {
-            i.set_value(draft.text, w, cx);
+            i.set_value(super::inline_references::content(&draft.text,&draft.references), w, cx);
             let cursor = if draft.reversed {
                 draft.selection.start
             } else {
@@ -123,13 +122,12 @@ impl Drawer {
                     .subagents
                     .get(&id)
                     .and_then(|v| v.transcript.as_ref())
-                    .map(|log| composer_history::entries(log, true, &self.composer_targets))
+                    .map(|log| composer_history::entries(log, true))
                     .unwrap_or_default()
             } else {
                 composer_history::entries(
                     self.state.model.conversation.entries(),
                     false,
-                    &self.composer_targets,
                 )
             }
         };

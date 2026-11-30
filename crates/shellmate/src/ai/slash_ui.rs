@@ -38,14 +38,14 @@ impl Drawer {
         }
         let action =
             commands::dispatch(text, self.state.model.busy || self.state.pending, COMMANDS);
-        if !matches!(action, Dispatch::Hint(_)) {
+        if !matches!(action, Dispatch::Hint(_) | Dispatch::Question(_)) {
             self.reset_input_history();
             self.input.update(cx, |i, cx| i.set_value("", w, cx));
             self.popup.escape();
         }
         match action {
             Dispatch::OpenContext => self.open_context(w, cx),
-            Dispatch::Question(question) => self.ask(question, w, cx),
+            Dispatch::Question(question) => self.ask(if text.trim_start().starts_with('/'){question}else{text.into()}, w, cx),
             Dispatch::Hint(text) => self.local(LocalBody::Hint(text), cx),
             Dispatch::QueueCompact(focus) => self.compact_context(focus, w, cx),
             Dispatch::Run { name, args } => match name {

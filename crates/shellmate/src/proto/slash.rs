@@ -62,6 +62,7 @@ pub fn scene(scene: &str) -> Option<Fixture> {
         model.conversation.push_user(UserTurn::new(
             "检查服务状态，保留正在运行的构建。",
             ContextSnapshot {
+                terminal_references: Vec::new(),
                 label: "prod-web-01".into(),
                 protocol: "SSH".into(),
                 text: "deploy@prod-web-01:/srv/app$".into(),

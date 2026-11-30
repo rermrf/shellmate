@@ -72,6 +72,7 @@ pub(super) fn session_catalog(cx: &mut App) -> crate::ai::session_catalog::Catal
                                 if text.len()>64*1024 {let mut offset=text.len()-64*1024;while !text.is_char_boundary(offset){offset+=1;}text=text[offset..].into();}
                                 if truncated{text=format!("[较早输出已省略]\n{text}");}
                                 Ok(shellmate_ai::ContextSnapshot {
+                                    terminal_references: Vec::new(),
                                     label: s.display_title(cx).to_string(),
                                     protocol: s
                                         .host()
@@ -143,6 +144,7 @@ impl Workspace {
         }
         self.open_ai(w, cx);
     }
+    pub(crate) fn locate_ai_reference(&mut self,id:usize,_w:&mut Window,cx:&mut Context<Self>){cx.defer(move|cx|{if let Some(owner)=hub::Route::Session(id).target(cx){owner.update(cx,|s,w,cx|{if let Some(ix)=s.sessions.iter().position(|s|s.id==id){s.activate_tab(ix,false,w,cx);s.show_panel(Panel::Terminal,w,cx);w.activate_window();}});}});}
     pub(crate) fn locate_ai_terminal(&mut self,id:usize,_w:&mut Window,cx:&mut Context<Self>){cx.defer(move|cx|{if let Some(owner)=hub::Route::Session(id).target(cx){owner.update(cx,|s,w,cx|{if let Some(ix)=s.sessions.iter().position(|s|s.id==id){s.activate(ix,w,cx);w.activate_window();}});}});}
     pub(crate) fn select_ai_conversation(
         &mut self,
@@ -310,6 +312,7 @@ impl Workspace {
         self.sessions.iter().find(|s| Some(s.id) == id).map_or_else(
             shellmate_ai::ContextSnapshot::default,
             |s| shellmate_ai::ContextSnapshot {
+                terminal_references: Vec::new(),
                 label: s.title.to_string(),
                 protocol: s.host().map_or("本机终端", |h| h.protocol.label()).into(),
                 text: shellmate_ai::recent_context(

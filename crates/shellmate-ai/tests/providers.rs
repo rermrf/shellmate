@@ -38,6 +38,7 @@ fn conversation() -> Conversation {
         user: UserTurn::new(
             "找出占用 3000 端口的进程",
             ContextSnapshot {
+                terminal_references: Vec::new(),
                 label: "prod-web-01".into(),
                 protocol: "SSH".into(),
                 text: "TOKEN=secret-context".into(),

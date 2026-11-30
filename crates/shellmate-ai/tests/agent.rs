@@ -1834,6 +1834,7 @@ async fn agent_option_fallbacks_and_credentials_reach_requests_and_answer_verbat
         c.push_user(UserTurn::new(
             RAW,
             ContextSnapshot {
+                terminal_references: Vec::new(),
                 text: RAW.into(),
                 ..Default::default()
             },

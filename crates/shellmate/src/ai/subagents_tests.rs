@@ -81,6 +81,7 @@ fn fixture(
         limits: Default::default(),
         db: SharedStore::new(shellmate_store::HostStore::open_in_memory().unwrap()),
         context: ContextSnapshot {
+            terminal_references: Vec::new(),
             label: "local".into(),
             protocol: "本机终端".into(),
             text: String::new(),
@@ -1612,13 +1613,15 @@ async fn child_questions_wait_answer_and_restore_from_checkpoint_without_reaskin
 async fn user_terminal_references_reach_child_context_without_polluting_visible_text(){
     let(root,service,ui,http)=fixture(vec![response(true,"checking"),response(false,"done")]);
     service.start(request(true),"initial").await;let(_,approve)=approval(&ui).await;
-    let context=shellmate_ai::ContextSnapshot{label:"chosen terminal".into(),protocol:"SSH".into(),text:"本条消息明确选择的终端引用：[\"stable-terminal-reference\"]。".into()};
-    let out=service.message_images_context("agent-1","检查这个终端",false,false,"with-terminal",vec![],shellmate_ai::MessageOrigin::User,Some(context.clone())).await;assert!(!out.is_error);
+    let text="检查 @终端1";
+    let reference=shellmate_ai::session_tools::TerminalReference{range:"检查 ".len()..text.len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"stable-terminal-reference".into(),label:"终端1".into(),protocol:"SSH".into(),cwd:None,host_id:None},resource_id:Some("persistent-tab".into()),resource_key:None};
+    let context=shellmate_ai::ContextSnapshot{terminal_references:vec![reference],label:"chosen terminal".into(),protocol:"SSH".into(),text:String::new()};
+    let out=service.message_images_context("agent-1",text,false,false,"with-terminal",vec![],shellmate_ai::MessageOrigin::User,Some(context.clone())).await;assert!(!out.is_error);
     let checkpoint=crate::ai::subagent_files::read_checkpoint(root.path(),"conversation","agent-1").unwrap();
-    let input=checkpoint.inbox.inputs.iter().find(|i|i.text=="检查这个终端").unwrap();assert_eq!(input.context,context);
+    let input=checkpoint.inbox.inputs.iter().find(|i|i.text==text).unwrap();assert_eq!(input.context,context);
     approve.send(Approval::Deny{reason:None}).ok().unwrap();settled(&service.tasks).await;
     let entries=service.tasks.agent_views().remove(0).transcript.unwrap();
-    assert!(entries.iter().any(|e|matches!(e,Entry::User{text,context,..}if text=="检查这个终端"&&context.text.contains("stable-terminal-reference"))));
+    assert!(entries.iter().any(|e|matches!(e,Entry::User{text:t,context:c,..}if t==text&&c.terminal_references==context.terminal_references)));
     assert!(http.requests().iter().any(|r|String::from_utf8_lossy(&r.body).contains("stable-terminal-reference")));
 }
 
