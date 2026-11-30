@@ -224,7 +224,8 @@ impl Workspace {
                 SessionKind::Stream(Box::new(stream))
             }else{SessionKind::Ssh(Box::new(ssh))};
             self.sessions.push(Session {
-            ai_alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                resource_id: shellmate_core::HostId::generate().to_string(),
+                ai_alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 id,
                 // The second round of hosts gets a number, to tell its tabs from the first.
                 title: if scene=="tab-list-scroll" && i>=9 {format!("{} · 2",host.name).into()} else {host.name.into()},
@@ -396,7 +397,7 @@ impl Workspace {
             | "ai-child-thread" | "ai-child-running" | "ai-child-approval" | "ai-child-restored" | "ai-child-long-prompt"
             | "ai-web-search" | "ai-web-fetch" | "ai-web-fallback" | "ai-web-error"
             | "ai-tools-unified" | "ai-tools-expanded" | "ai-question" | "ai-question-async" | "ai-question-child" | "ai-question-restored" | "ai-images" | "ai-thinking" | "ai-thinking-live" | "ai-thinking-child"
-            | "ai-multi-conversations" | "ai-multi-targets" | "ai-multi-compare"
+            | "ai-multi-recovery"|"ai-multi-conversations" | "ai-multi-targets" | "ai-multi-compare"
             | "ai-unconfigured" | "ai-slash" | "ai-slash-filter" | "ai-slash-context" | "ai-slash-tasks" => {
                 if scene=="ai-memory-chip" {crate::proto::memory::seed(&self.memory_root(),"h1");}
                 self.open_ai(window, cx);
@@ -525,6 +526,7 @@ impl Workspace {
         let id = self.hub.session_ids.allocate();
         let subscription = self.watch_terminal(id, &terminal, window, cx);
         self.sessions.push(Session {
+            resource_id: shellmate_core::HostId::generate().to_string(),
             ai_alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             id,
             title: "本机".into(),

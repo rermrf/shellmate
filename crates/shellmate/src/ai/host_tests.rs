@@ -299,6 +299,7 @@ async fn memory_uses_local_executor_without_approval_or_task_registration() {
                 memory: Some((files.clone(), "local".into())),
                 tasks: tasks.clone(),
                 binding: crate::ai::exec::Binding {
+                    resource: None,
                     session: 1,
                     capabilities: shellmate_ai::Capabilities {
                         background: true,

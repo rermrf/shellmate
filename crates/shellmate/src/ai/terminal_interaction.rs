@@ -598,6 +598,7 @@ pub(super) mod tests {
         let (ui, rx) = async_channel::unbounded();
         let catalog = Catalog::new(ui.clone());
         let binding = Binding {
+            resource: None,
             session: 1,
             local: true,
             connection: None,

@@ -123,6 +123,7 @@ mod tests {
     pub(crate) fn endpoint(catalog: &Catalog) -> Endpoint {
         catalog.update(vec![(
             Binding {
+                resource: None,
                 session: 1,
                 local: true,
                 connection: None,

@@ -30,6 +30,7 @@ pub(super) fn session_catalog(cx: &mut App) -> crate::ai::session_catalog::Catal
     cx.spawn(async move |cx| {
         while let Ok(event) = rx.recv().await {
             cx.update(|cx| match event {
+                crate::ai::host::Ui::OpenTerminal{request,reply}=>{if !reply.is_closed(){let result=super::ai_recovery::open(*request,cx);let _=reply.send(result);}}
                 crate::ai::host::Ui::CreatePty{request,reply}=>{
                     if reply.is_closed(){return;}let result=crate::ai::pty_ui::create(*request,cx);
                     if let Err(Ok(target))=reply.send(result) && let Ok(e)=bridge_catalog.lookup(&target.session_id){crate::ai::pty_ui::stop(e.binding.session,true,cx);}
@@ -230,6 +231,10 @@ impl Workspace {
         };
         let local = matches!(session.kind, SessionKind::Local);
         Some(crate::ai::exec::Binding {
+            resource: Some(match session.host() {
+                Some(host) => crate::ai::terminal_resource::Resource::remote(session.resource_id.clone(),host,self.hub.book.borrow().host(&host.id).is_some()),
+                None => crate::ai::terminal_resource::Resource::local(session.resource_id.clone()),
+            }),
             session: session.id,
             connection,
             local,
@@ -240,7 +245,7 @@ impl Workspace {
                 background,
                 terminal: can_terminal,
                 terminal_busy: terminal.agent_busy(),
-                cwd: crate::ai::exec::session_cwd(local, terminal.child_pid(), terminal.cwd()),
+                cwd: crate::ai::exec::session_cwd(local, terminal.child_pid(), terminal.cwd()).or_else(||(!connected).then(||session.restore_dir.clone()).flatten()),
             },
         })
     }

@@ -19,6 +19,12 @@ use std::{
 pub struct Scope {
     pub default: Option<String>,
     #[serde(default)]
+    pub previous_default: Option<String>,
+    #[serde(default)]
+    pub resources: BTreeMap<String, super::terminal_resource::Resource>,
+    #[serde(default)]
+    pub recovery_notes: Vec<String>,
+    #[serde(default)]
     pub rebindings: BTreeMap<String, String>,
     /// Previously referenced terminals and per-run directory snapshots, not an allowlist.
     pub targets: BTreeMap<String, Destination>,
@@ -32,6 +38,69 @@ pub struct Router {
     pub ui: async_channel::Sender<Ui>,
 }
 impl Router {
+    /// Reassociate only the same persisted tab and connection destination. Never
+    /// make a historical tool call valid again, or select a similarly named tab.
+    pub fn reconcile(&self) -> bool {
+        let entries = self.catalog.list();
+        let mut scope = self.scope.lock().unwrap();
+        let mut changed = false;
+        for old in scope.targets.keys().cloned().collect::<Vec<_>>() {
+            if let Some(e)=entries.iter().find(|e|e.target.session_id==old && e.connected) {
+                if let Some(resource)=&e.binding.resource && scope.resources.get(&old)!=Some(resource) {
+                    scope.resources.insert(old,resource.clone());changed=true;
+                }
+                continue;
+            }
+            let Some(resource)=scope.resources.get(&old) else {continue};
+            let mut matching=entries.iter().filter(|e|e.connected && e.binding.resource.as_ref()==Some(resource));
+            let Some(e)=matching.next() else {continue};
+            if matching.next().is_some(){continue;}
+            let new=e.target.session_id.clone();
+            let previous=scope.targets.remove(&old).unwrap();
+            scope.recovery_notes.push(format!("{} 的连接已恢复，旧进程、临时环境和画面均需重新确认。上次目录：{}；当前目录：{}。目录不一致时先确认任务所需路径。",e.target.label,previous.cwd.as_deref().unwrap_or("未知"),e.target.cwd.as_deref().unwrap_or("未知")));
+            if scope.recovery_notes.len()>16{scope.recovery_notes.remove(0);}
+            scope.targets.insert(new.clone(),e.target.clone());
+            let resource=scope.resources.remove(&old).unwrap();
+            scope.resources.insert(new.clone(),resource);
+            for reference in scope.rebindings.values_mut(){if *reference==old{*reference=new.clone();}}
+            scope.rebindings.insert(old.clone(),new.clone());
+            if scope.default.as_ref()==Some(&old){scope.default=Some(new.clone());}
+            if scope.previous_default.as_ref()==Some(&old){scope.previous_default=Some(new);}
+            changed=true;
+        }
+        if scope.default.as_ref().is_some_and(|id|!entries.iter().any(|e|e.connected && &e.target.session_id==id)) {
+            scope.previous_default=scope.default.take();changed=true;
+        }
+        if scope.default.is_none() && scope.previous_default.as_ref().is_some_and(|id|entries.iter().any(|e|e.connected && &e.target.session_id==id)) {
+            scope.default=scope.previous_default.take();changed=true;
+        }
+        changed
+    }
+    pub fn target_status(&self,id:&str)->&'static str {
+        let entries=self.catalog.list();
+        if let Some(e)=entries.iter().find(|e|e.target.session_id==id){return if e.connected {"可用"}else{"未连接"};}
+        let scope=self.scope.lock().unwrap();
+        if let Some(resource)=scope.resources.get(id) && let Some(e)=entries.iter().find(|e|e.binding.resource.as_ref().is_some_and(|r|r.id==resource.id)) {
+            return if e.binding.resource.as_ref()==Some(resource){"未连接"}else{"连接配置已变化"};
+        }
+        "已关闭"
+    }
+    pub fn resumed_scope(&self, saved: &Scope) -> Self {
+        let mut scope=saved.clone();
+        let parent=self.scope.lock().unwrap();
+        for (old,new) in &parent.rebindings {
+            if scope.targets.remove(old).is_some() {
+                if let Some(target)=parent.targets.get(new){scope.targets.insert(new.clone(),target.clone());}
+                scope.resources.remove(old);
+                if let Some(resource)=parent.resources.get(new){scope.resources.insert(new.clone(),resource.clone());}
+                if scope.default.as_ref()==Some(old){scope.default=Some(new.clone());}
+                if scope.previous_default.as_ref()==Some(old){scope.previous_default=Some(new.clone());}
+                scope.rebindings.insert(old.clone(),new.clone());
+            }
+        }
+        drop(parent);
+        let mut router=self.clone();router.scope=Arc::new(Mutex::new(scope));router.reconcile();router
+    }
     pub fn new(
         catalog: Catalog,
         db: SharedStore,
@@ -49,9 +118,11 @@ impl Router {
     pub fn add(&self, id: &str, default: bool) -> Result<(), String> {
         let e = self.catalog.resolve(id)?;
         let mut scope = self.scope.lock().unwrap();
+        if let Some(resource)=e.binding.resource {scope.resources.insert(id.into(),resource);}
         scope.targets.entry(id.into()).or_insert(e.target);
         if default {
             scope.default = Some(id.into());
+            scope.previous_default = None;
         }
         Ok(())
     }
@@ -67,9 +138,12 @@ impl Router {
         }
         scope.targets.remove(old);
         scope.targets.insert(new.into(), endpoint.target);
+        if let Some(resource)=endpoint.binding.resource {scope.resources.insert(new.into(),resource);}
+        scope.resources.remove(old);
         if scope.default.as_deref() == Some(old) {
             scope.default = Some(new.into());
         }
+        if scope.previous_default.as_deref()==Some(old){scope.previous_default=None;if scope.default.is_none(){scope.default=Some(new.into());}}
         for target in scope.rebindings.values_mut() {
             if target == old {
                 *target = new.into();
@@ -79,6 +153,7 @@ impl Router {
         Ok(())
     }
     pub fn resumed_reference(&self, old: &str) -> Result<String, String> {
+        self.reconcile();
         if self.resolve(Some(old)).is_ok() {
             return Ok(old.into());
         }
@@ -96,11 +171,14 @@ impl Router {
     pub fn remove(&self, id: &str) {
         let mut s = self.scope.lock().unwrap();
         s.targets.remove(id);
+        s.resources.remove(id);
+        if s.previous_default.as_deref()==Some(id){s.previous_default=None;}
         if s.default.as_deref() == Some(id) {
             s.default = None;
         }
     }
     pub fn refresh_run(&self) {
+        self.reconcile();
         let mut scope = self.scope.lock().unwrap();
         for (id, target) in &mut scope.targets {
             if let Ok(e) = self.catalog.resolve(id) {
@@ -109,6 +187,7 @@ impl Router {
         }
     }
     pub fn resolve(&self, id: Option<&str>) -> Result<Endpoint, String> {
+        self.reconcile();
         let mut scope = self.scope.lock().unwrap();
         let id = id
             .or(scope.default.as_deref())
@@ -117,20 +196,22 @@ impl Router {
         // The model chooses a live resource. Never remap an expired reference or
         // infer authorization from substrings in user text.
         let mut endpoint = self.catalog.resolve(&id)?;
+        if let Some(resource)=&endpoint.binding.resource {scope.resources.insert(id.clone(),resource.clone());}
         let target = scope.targets.entry(id).or_insert_with(|| endpoint.target.clone());
         endpoint.binding.capabilities.cwd = target.cwd.clone();
         endpoint.target = target.clone();
         Ok(endpoint)
     }
     pub fn context(&self) -> shellmate_ai::ContextSnapshot {
+        self.reconcile();
         let scope = self.scope.lock().unwrap();
-        let target = scope.default.as_ref().and_then(|id| scope.targets.get(id));
+        let target = scope.default.as_ref().or(scope.previous_default.as_ref()).and_then(|id| scope.targets.get(id));
         shellmate_ai::ContextSnapshot {
             label: target
                 .map(|t| t.label.clone())
                 .unwrap_or_else(|| "多终端任务".into()),
             protocol: target.map(|t| t.protocol.clone()).unwrap_or_default(),
-            text: format!("默认终端与已引用终端（不是可用资源限制）：{}。应用内其他终端可通过 list_sessions 发现并直接使用。", serde_json::to_string(&*scope).unwrap()),
+            text: format!("终端上下文：{}。default 是当前可用默认终端；previous_default 仅记录上次使用的环境，不能直接执行。先 list_sessions 获取当前引用与状态，需要原环境时可 open_terminal 按需打开；连接恢复不代表旧进程、环境变量或画面仍在。讨论历史无需连接终端。", serde_json::to_string(&*scope).unwrap()),
         }
     }
     pub fn policy(&self, e: &Endpoint) -> PermissionMode {
@@ -189,6 +270,7 @@ impl Router {
         })
     }
     pub fn subset(&self, ids: &[String], default: Option<&str>) -> Result<Self, String> {
+        self.reconcile();
         let inherited = self.scope.lock().unwrap().clone();
         let mut scope = if ids.is_empty() {
             // Context may mention a disconnected terminal. That does not prevent
@@ -199,6 +281,7 @@ impl Router {
         };
         for id in ids {
             let e = self.resolve(Some(id))?;
+            if let Some(resource)=e.binding.resource {scope.resources.insert(id.clone(),resource);}
             scope.targets.insert(id.clone(), e.target);
         }
         let chosen = default.map(str::to_owned).or_else(|| if ids.len() == 1 {
@@ -215,25 +298,29 @@ impl Router {
             scope.targets.insert(id.clone(), self.resolve(Some(id))?.target);
         }
         scope.default = chosen;
+        for id in scope.targets.keys(){if let Some(resource)=inherited.resources.get(id){scope.resources.entry(id.clone()).or_insert_with(||resource.clone());}}
         let mut child = self.clone();
         child.scope = Arc::new(Mutex::new(scope));
         Ok(child)
     }
     pub async fn local(&self, request: Request) -> LocalResult {
         match request {
-            Request::Input(_) | Request::Wait(_) | Request::Create(_) | Request::Manage(_) => LocalResult::error("终端交互需要带任务身份的执行器"),
+            Request::Open(_) | Request::Input(_) | Request::Wait(_) | Request::Create(_) | Request::Manage(_) => LocalResult::error("终端交互需要带任务身份的执行器"),
             Request::List(args) => {
+                self.reconcile();
+                let previous_sessions={let scope=self.scope.lock().unwrap().clone();scope.targets.iter().filter(|(id,_)|self.catalog.resolve(id).is_err()).map(|(id,t)|serde_json::json!({"session_id":id,"name":t.label,"protocol":t.protocol,"cwd":t.cwd,"status":self.target_status(id),"last_used":scope.previous_default.as_ref()==Some(id),"can_open":!id.starts_with("pty-")&&matches!(t.protocol.as_str(),"本机终端"|"SSH")})).collect::<Vec<_>>()};
                 let scope = self.scope.lock().unwrap().clone();
                 let entries = self.catalog.list();
                 let matching: Vec<_> = entries.iter().filter(|e|args.query.is_empty()||e.target.label.contains(&args.query)||e.target.protocol.contains(&args.query)).collect();
                 let rows:Vec<_>=matching.iter().enumerate().skip(args.offset).take(50).map(|(index,e)|serde_json::json!({"number":index+1,"session_id":e.target.session_id,"name":e.target.label,"protocol":e.target.protocol,"window":e.window,"connected":e.connected,"independent":e.independent,"cwd":e.target.cwd,"terminal_busy":e.binding.capabilities.terminal_busy,"terminal":e.binding.capabilities.terminal,"background":e.binding.capabilities.background,"interactive":e.binding.capabilities.terminal&&(e.binding.local||e.binding.connection.is_some()),"default":scope.default.as_ref()==Some(&e.target.session_id)})).collect();
-                LocalResult::text(serde_json::json!({"sessions":rows,"sampled_at":super::now(),"offset":args.offset,"next_offset":(args.offset+rows.len()<matching.len()).then_some(args.offset+rows.len()),"note":"number 只对应本次列表。用户说第几个时按对话中对应列表映射 session_id，不能用最新列表位置替换。default 是对话默认终端，不是当前选中标签。terminal_busy=false 仅表示未检测到占用，不保证 shell 空闲。全部已连接终端均可按任务使用，无需加入。"}).to_string())
+                LocalResult::text(serde_json::json!({"sessions":rows,"previous_sessions":previous_sessions,"recovered_references":scope.rebindings,"sampled_at":super::now(),"offset":args.offset,"next_offset":(args.offset+rows.len()<matching.len()).then_some(args.offset+rows.len()),"note":"number 只对应本次列表。用户说第几个时按对话中对应列表映射 session_id，不能用最新列表位置替换。default 是对话默认终端，不是当前选中标签。terminal_busy=false 仅表示未检测到占用，不保证 shell 空闲。全部已连接终端均可按任务使用，无需加入。previous_sessions 仅是上次环境，不代表连接或进程仍在；需要时使用 open_terminal，返回后刷新当前引用。"}).to_string())
             }
             Request::Read(args) => {
                 let e = match self.catalog.lookup(&args.session_id) {
                     Ok(e) => e,
                     Err(e) => return LocalResult::error(e),
                 };
+                let _=self.add(&args.session_id,false);
                 match self.catalog.read(&args.session_id,args.lines).await{Ok(c)=>LocalResult::text(serde_json::json!({"target":e.target,"sampled_at":super::now(),"truncated":c.text.starts_with("[较早输出已省略]"),"text":c.text,"max_lines":args.lines,"max_bytes":65536}).to_string()),Err(e)=>LocalResult::error(e)}
             }
         }
@@ -315,6 +402,7 @@ mod tests {
                 .map(|id| {
                     (
                         Binding {
+                            resource: None,
                             session: id,
                             local: true,
                             connection: None,
@@ -540,7 +628,8 @@ mod tests {
         let child = r.subset(&[], None).unwrap();
         assert!(child.resolve(None).is_err());
         assert_eq!(child.resolve(Some(&two)).unwrap().target.session_id, two);
-        assert_eq!(child.scope.lock().unwrap().default.as_deref(), Some(one.as_str()));
+        assert!(child.scope.lock().unwrap().default.is_none());
+        assert_eq!(child.scope.lock().unwrap().previous_default.as_deref(), Some(one.as_str()));
         assert!(r.subset(&[], Some(&one)).is_err(), "explicit stale selection must fail");
     }
 
@@ -572,4 +661,42 @@ mod tests {
         assert!(r.resolve(Some(&old)).is_err());
         assert_eq!(r.resolve(None).unwrap().target.session_id, new);
     }
+    fn durable_entries(r:&Router)->Vec<(Binding,String,String,Option<String>,String)>{
+        r.catalog.list().into_iter().map(|e|{let mut b=e.binding;b.resource=Some(crate::ai::terminal_resource::Resource::local(format!("logical-{}",b.session)));(b,e.target.label,e.target.protocol,e.target.host_id,e.window)}).collect()
+    }
+    #[test]
+    fn restart_reassociates_same_tab_without_reviving_old_execution_references(){
+        let (_root,mut r,_)=fixture();let entries=durable_entries(&r);r.catalog.update(entries.clone());
+        let old=r.catalog.session(1).unwrap().target.session_id;r.add(&old,true).unwrap();
+        let saved=serde_json::to_value(r.scope.lock().unwrap().clone()).unwrap();
+        let (tx,_)=async_channel::unbounded();r.catalog=Catalog::new(tx);
+        let mut restarted=entries;restarted[0].0.session=42;restarted[0].0.alive=Arc::new(AtomicBool::new(true));restarted[0].0.capabilities.cwd=Some("/new-directory".into());restarted[0].1="renamed".into();
+        r.catalog.update(restarted);*r.scope.lock().unwrap()=serde_json::from_value(saved).unwrap();
+        let current=r.resolve(None).unwrap();assert_eq!(current.binding.session,42);assert_eq!(current.target.cwd.as_deref(),Some("/new-directory"));
+        assert!(r.resolve(Some(&old)).is_err());assert_eq!(r.resumed_reference(&old).unwrap(),current.target.session_id);
+        assert!(!r.reconcile());
+    }
+    #[test]
+    fn closing_a_tab_keeps_context_and_does_not_bind_a_lookalike(){
+        let (_root,r,rx)=fixture();let mut entries=durable_entries(&r);r.catalog.update(entries.clone());
+        let old=r.catalog.session(1).unwrap().target.session_id;r.add(&old,true).unwrap();
+        entries[0].0.resource.as_mut().unwrap().id="new-tab".into();entries[0].0.alive=Arc::new(AtomicBool::new(true));r.catalog.update(entries);
+        assert!(r.resolve(None).is_err());assert_eq!(r.target_status(&old),"已关闭");
+        assert_eq!(r.scope.lock().unwrap().previous_default.as_deref(),Some(old.as_str()));
+        assert!(r.context().text.contains("terminal-1"));assert!(rx.try_recv().is_err());
+        let saved=r.scope.lock().unwrap().clone();let child=r.resumed_scope(&saved);assert!(child.resolve(None).is_err());
+        assert!(child.resolve(Some(&r.catalog.session(2).unwrap().target.session_id)).is_ok());
+    }
+    #[test]
+    fn deferred_connection_recovers_but_changed_destination_does_not(){
+        let (_root,r,_)=fixture();let mut entries=durable_entries(&r);r.catalog.update(entries.clone());
+        let old=r.catalog.session(1).unwrap().target.session_id;r.add(&old,true).unwrap();
+        entries[0].0.alive=Arc::new(AtomicBool::new(false));r.catalog.update(entries.clone());
+        assert!(r.resolve(None).is_err());assert_eq!(r.target_status(&old),"未连接");
+        entries[0].0.alive=Arc::new(AtomicBool::new(true));r.catalog.update(entries.clone());
+        let current=r.resolve(None).unwrap();assert_ne!(current.target.session_id,old);
+        entries[0].0.resource.as_mut().unwrap().source=crate::ai::terminal_resource::Source::Host{host_id:"other-host".into(),connection:"changed".into()};r.catalog.update(entries);
+        assert!(r.resolve(None).is_err());assert_eq!(r.target_status(&current.target.session_id),"连接配置已变化");
+    }
+
 }

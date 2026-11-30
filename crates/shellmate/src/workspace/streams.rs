@@ -66,6 +66,7 @@ impl Workspace {
         let subscription = self.watch_terminal(id, &terminal, window, cx);
         let title = self.unique_session_name(&host.name, cx);
         self.sessions.push(Session {
+            resource_id: shellmate_core::HostId::generate().to_string(),
             ai_alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             id,
             title: title.into(),

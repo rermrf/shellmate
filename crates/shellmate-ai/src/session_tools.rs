@@ -36,12 +36,20 @@ fn lines() -> usize {
 }
 #[derive(Clone, Debug)]
 pub enum Request {
+    Open(Open),
     List(List),
     Read(Read),
     Input(Input),
     Wait(Wait),
     Create(Create),
     Manage(Manage),
+}
+#[derive(Clone, Debug, Deserialize)]
+#[serde(crate = "rig_core::serde", deny_unknown_fields)]
+pub struct Open {
+    pub session_id: String,
+    pub purpose: String,
+    pub cwd: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(crate = "rig_core::serde", deny_unknown_fields)]
@@ -99,6 +107,11 @@ fn wait_timeout() -> u64 {
     3000
 }
 pub fn parse(name: &str, value: serde_json::Value) -> Result<Request, String> {
+    if name == "open_terminal" {
+        let a: Open=serde_json::from_value(value).map_err(|e|e.to_string())?;
+        if a.session_id.is_empty()||a.purpose.trim().is_empty()||a.purpose.len()>2000||a.cwd.as_ref().is_some_and(|s|!s.starts_with('/')||s.contains('\0')||s.len()>4096){return Err("需要有效终端引用、目的和绝对目录".into());}
+        return Ok(Request::Open(a));
+    }
     if name == "create_terminal" {
         let a:Create=serde_json::from_value(value).map_err(|_|"创建终端参数无效")?;
         if a.session_id.is_empty()||a.command.trim().is_empty()||a.command.len()>16384||a.command.contains('\0')||a.purpose.trim().is_empty()||a.purpose.len()>2000||!valid_size(a.columns,a.rows)||a.cwd.as_ref().is_some_and(|p|!p.starts_with('/')||p.contains('\0')){return Err("需要有效目标、命令和目的；目录使用绝对路径，尺寸为 20–240 列、5–100 行".into());}
@@ -167,9 +180,10 @@ pub fn parse(name: &str, value: serde_json::Value) -> Result<Request, String> {
         Err("未知终端工具".into())
     }
 }
-pub const RESOURCE_RULES: &str = "\n应用内已打开的终端是主代理和子代理共同可用的资源，无需加入操作范围。先用 list_sessions 发现目标，结合用户要求、名称/目录和上下文选择 session_id；名称缩写或第 1、第 2 个由你理解，不要求用户输入完整标题或内部引用。序号对应对话中用户指向的那次列表，保持当时 session_id 映射，重排/重连后不可按新位置偷偷替换。用户说每个终端时，以该次任务列举的列表为准，不自动纳入后来新开的标签。只有真正歧义才询问。默认终端只是未指定目标时的起点，不代表当前焦点；工具调用目标始终明确，连接失效返回后不得回退其他终端。资源可用不等于任意操作均获授权，遵守用户的任务目的和只操作某些终端等明确约束；按目标执行现有命令审批，不额外请求加入终端。\n";
+pub const RESOURCE_RULES: &str = "\n应用内已打开的终端是主代理和子代理共同可用的资源，无需加入操作范围。先用 list_sessions 发现目标，结合用户要求、名称/目录和上下文选择 session_id；名称缩写或第 1、第 2 个由你理解，不要求用户输入完整标题或内部引用。序号对应对话中用户指向的那次列表，保持当时 session_id 映射，重排/重连后不可按新位置偷偷替换。用户说每个终端时，以该次任务列举的列表为准，不自动纳入后来新开的标签。只有真正歧义才询问。默认终端只是未指定目标时的起点，不代表当前焦点；工具调用目标始终明确，连接失效返回后不得回退其他终端。list_sessions 的 previous_sessions 保留原环境；用户任务需要时可 open_terminal 按需打开本机或 SSH 环境，普通讨论无需连接。打开后重新获取当前 session_id、目录和画面，旧进程、虚拟环境、临时变量不自动恢复。资源可用不等于任意操作均获授权，遵守用户的任务目的和只操作某些终端等明确约束；按目标执行现有命令审批，不额外请求加入终端。\n";
 pub fn tools() -> Vec<ToolDefinition> {
     vec![
+        ToolDefinition::new(ToolName::new("open_terminal").unwrap(),"按当前任务需要打开本对话曾用的本机终端或 SSH 环境，或连接一个已有的未连接标签。session_id 来自 list_sessions 的 sessions 或 previous_sessions；不按名称猜测，不自动重启旧程序。已连接时复用原标签，已关闭时新建 shell；连接恢复后重新 list_sessions/read_terminal 获取当前引用和状态。普通讨论无需调用。",serde_json::json!({"type":"object","properties":{"session_id":{"type":"string"},"purpose":{"type":"string"},"cwd":{"type":"string","description":"可选绝对目录；新建 shell 时使用，省略沿用记录目录，不改变已连接 shell 的目录"}},"required":["session_id","purpose"],"additionalProperties":false})),
         ToolDefinition::new(ToolName::new("create_terminal").unwrap(),"在指定终端所在本机或 SSH 连接上创建独立 PTY 并启动交互命令，不占用原终端、不抢焦点。返回新 session_id 后用 read_terminal、terminal_input、wait_terminal 操作。运行归主会话持有，子代理结束不杀进程。新环境不继承原 shell 的临时变量/虚拟环境。普通非交互命令仍用 run_command。",serde_json::json!({"type":"object","properties":{"session_id":{"type":"string"},"command":{"type":"string"},"cwd":{"type":"string","description":"绝对目录；省略使用来源终端的已知目录"},"purpose":{"type":"string"},"columns":{"type":"integer","minimum":20,"maximum":240,"default":100},"rows":{"type":"integer","minimum":5,"maximum":100,"default":30}},"required":["session_id","command","purpose"],"additionalProperties":false})),
         ToolDefinition::new(ToolName::new("manage_terminal").unwrap(),"管理 Agent 创建的独立终端。stop 停止程序、保留画面；close 停止并移除终端；resize 改变尺寸使旧 screen_id 失效。不适用于用户已有终端。",serde_json::json!({"type":"object","properties":{"session_id":{"type":"string"},"action":{"type":"string","enum":["stop","close","resize"]},"purpose":{"type":"string"},"columns":{"type":"integer","minimum":20,"maximum":240},"rows":{"type":"integer","minimum":5,"maximum":100}},"required":["session_id","action","purpose"],"additionalProperties":false})),
         input_tool(),

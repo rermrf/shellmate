@@ -46,6 +46,7 @@ fn fixture(
     let catalog = Catalog::new(ui.clone());
     catalog.update(vec![(
         Binding {
+            resource: None,
             session,
             connection: None,
             local: true,

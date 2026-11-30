@@ -19,6 +19,8 @@ pub mod settings;
 pub(crate) mod web;
 pub(crate) mod tasks;
 pub(crate) mod session_catalog;
+pub(crate) mod terminal_resource;
+pub(crate) mod terminal_recovery;
 pub(crate) mod target_router;
 pub(crate) mod conversation_manager;
 pub(crate) mod tool_model;

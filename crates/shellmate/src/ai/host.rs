@@ -32,6 +32,7 @@ impl Reply {
     }
 }
 pub enum Ui {
+    OpenTerminal{request:Box<super::terminal_recovery::OpenRequest>,reply:oneshot::Sender<Result<super::terminal_recovery::Opened,String>>},
     CreatePty{request:Box<super::pty_tools::CreateRequest>,reply:oneshot::Sender<Result<shellmate_ai::session_tools::Destination,String>>},
     ManagePty{spec:shellmate_ai::session_tools::Manage,owner:Arc<shellmate_core::terminal_interaction::Controller>,lease:Arc<AtomicBool>,reply:oneshot::Sender<Result<(),String>>},
     StopPty{session:usize,close:bool},

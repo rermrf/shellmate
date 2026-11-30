@@ -57,6 +57,7 @@ mod streams;
 mod status_item;
 mod mosh;
 mod ai;
+mod ai_recovery;
 mod drawer_resize;
 mod drawer_motion;
 mod menu_actions;
@@ -168,6 +169,7 @@ enum SessionKind {
 }
 
 struct Session {
+    resource_id: String,
     ai_alive: Arc<std::sync::atomic::AtomicBool>,
     id: usize,
     title: SharedString,
@@ -470,6 +472,9 @@ impl Workspace {
 
     /// Opens a local shell tab, starting in `cwd` (the home directory if `None`).
     fn open_local_in(&mut self, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        self.push_local_in(cwd,true,window,cx);
+    }
+    fn push_local_in(&mut self, cwd: Option<PathBuf>, activate: bool, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let style = self.terminal_style(cx);
         let palette = style.palette.clone();
         let options = PtyOptions { cwd, login:self.hub.preferences.borrow().get(shellmate_store::Preference::LoginShell), ..PtyOptions::default() };
@@ -485,6 +490,7 @@ impl Workspace {
 
         let title = self.unique_session_name("本机", cx);
         self.sessions.push(Session {
+            resource_id: shellmate_core::HostId::generate().to_string(),
             ai_alive: Arc::new(std::sync::atomic::AtomicBool::new(true)),
             id,
             title: title.into(),
@@ -506,7 +512,8 @@ impl Workspace {
         });
         self.start_session_archives(id,window,cx);
         self.sessions.last().unwrap().terminal.update(cx,|t,cx|t.start_local(options,cx));
-        self.activate(self.sessions.len() - 1, window, cx);
+        if activate {self.activate(self.sessions.len() - 1, window, cx);} else {self.sync_sidebar(cx);self.sync_ai_context(cx);cx.notify();}
+        id
     }
 
     /// Follows a session's terminal: exits and disconnects update the session state. For an SSH

@@ -49,6 +49,7 @@ pub(crate) enum Target {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Tab {
+    pub resource_id: Option<String>,
     pub target: Target,
     /// The directory the remote shell reported (OSC 7), if it ever did.
     pub dir: Option<String>,
@@ -144,11 +145,15 @@ impl Snapshot {
             .get("windows")
             .and_then(Value::as_array)
             .ok_or_else(|| Error::Corrupt("no window list".into()))?;
-        let windows = windows
+        let mut windows: Vec<Window> = windows
             .iter()
             .take(MAX_WINDOWS)
             .filter_map(window_from)
             .collect();
+        let mut identities=std::collections::HashSet::new();
+        for tab in windows.iter_mut().flat_map(|w|&mut w.tabs) {
+            if tab.resource_id.as_ref().is_some_and(|id|!identities.insert(id.clone())){tab.resource_id=None;}
+        }
         Ok(Self { windows })
     }
 }
@@ -181,6 +186,7 @@ fn window_json(window: &Window) -> Value {
 
 fn tab_json(tab: &Tab) -> Value {
     let mut out = Map::new();
+    if let Some(id)=&tab.resource_id {out.insert("resource_id".into(),json!(id));}
     match &tab.target {
         Target::Local { cwd } => {
             out.insert("kind".into(), json!("local"));
@@ -249,6 +255,7 @@ fn tab_from(value: &Value) -> Option<Tab> {
         _ => return None,
     };
     Some(Tab {
+        resource_id: text(value,"resource_id").filter(|id|id.len()==36 && id.chars().all(|c|c.is_ascii_hexdigit()||c=='-')),
         target,
         dir: text(value, "dir"),
         panel: value
@@ -309,6 +316,7 @@ pub(crate) enum Source {
 
 #[derive(Clone, Debug)]
 pub(crate) struct TabState {
+    pub resource_id: Option<String>,
     pub source: Source,
     pub panel: Panel,
     /// The directory the remote shell reported (OSC 7) in the connection it has now.
@@ -400,6 +408,7 @@ fn tab_of(tab: &TabState) -> Option<Tab> {
         _ => remote_dir(tab.dir.as_deref(), tab.restore_dir.as_deref()),
     };
     Some(Tab {
+        resource_id: tab.resource_id.clone(),
         target,
         dir,
         panel: tab.panel,
@@ -413,6 +422,7 @@ mod tests {
 
     fn local(cwd: &str) -> Tab {
         Tab {
+            resource_id: None,
             target: Target::Local {
                 cwd: Some(cwd.into()),
             },
@@ -423,6 +433,7 @@ mod tests {
 
     fn host_tab(id: &str, name: &str, dir: Option<&str>, panel: Panel) -> Tab {
         Tab {
+            resource_id: None,
             target: Target::Host {
                 id: id.into(),
                 name: name.into(),
@@ -451,6 +462,7 @@ mod tests {
                         local("/tmp"),
                         host_tab("9f2c", "生产 web-1", Some("/srv/app"), Panel::Files),
                         Tab {
+                            resource_id: None,
                             target: Target::Quick {
                                 spec: "tester@127.0.0.1:2222".into(),
                             },
@@ -648,6 +660,7 @@ mod tests {
 
     fn local_state(cwd: &str) -> TabState {
         TabState {
+            resource_id: None,
             source: Source::Local {
                 cwd: Some(cwd.into()),
             },
@@ -659,6 +672,7 @@ mod tests {
 
     fn remote_state(host: Host, saved: bool, dir: Option<&str>) -> TabState {
         TabState {
+            resource_id: None,
             source: Source::Remote {
                 host: Box::new(host),
                 saved,
@@ -700,6 +714,7 @@ mod tests {
         assert_eq!(
             snapshot.windows[0].tabs[2],
             Tab {
+                resource_id: None,
                 target: Target::Quick {
                     spec: "tester@127.0.0.1:2222".into()
                 },
@@ -837,4 +852,16 @@ mod tests {
             (host.addr, host.port, host.user)
         );
     }
+    #[test]
+    fn resource_identity_roundtrips_and_duplicate_or_legacy_ids_do_not_alias(){
+        let id=shellmate_core::HostId::generate().to_string();
+        let value=json!({"v":1,"windows":[{"tabs":[{"kind":"local","cwd":"/tmp","resource_id":id},{"kind":"local","cwd":"/tmp","resource_id":id},{"kind":"local","cwd":"/tmp"}]}]});
+        let saved=Snapshot::from_json(&value.to_string()).unwrap();
+        assert_eq!(saved.windows[0].tabs[0].resource_id.as_deref(),Some(id.as_str()));
+        assert!(saved.windows[0].tabs[1].resource_id.is_none());assert!(saved.windows[0].tabs[2].resource_id.is_none());
+        assert_eq!(Snapshot::from_json(&saved.to_json()).unwrap(),saved);
+        let plan=crate::restore::plan::plan(&saved,&shellmate_core::HostBook::new(vec![],vec![]),&[],&|_|true);
+        assert_eq!(plan.windows[0].tabs[0].resource_id.as_deref(),Some(id.as_str()));
+    }
+
 }

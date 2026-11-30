@@ -98,6 +98,7 @@ pub fn label(call: &LoggedCall) -> String {
         "run_command" => "执行命令",
         "list_sessions" => "查看终端列表",
         "terminal_input" => "终端交互",
+        "open_terminal" => "打开终端",
         "create_terminal" => "创建独立终端",
         "manage_terminal" => "管理独立终端",
         "wait_terminal" => "等待终端画面",
@@ -121,7 +122,7 @@ pub fn summary(call: &LoggedCall) -> String {
     match call.name.as_str() {
         "view_image" => return "读取会话中的图片".into(),
         "list_sessions" => return "查看已打开的终端与连接状态".into(),
-        "create_terminal" | "manage_terminal" | "terminal_input" => return call.args_json["purpose"].as_str().unwrap_or("操作终端交互程序").into(),
+        "open_terminal" | "create_terminal" | "manage_terminal" | "terminal_input" => return call.args_json["purpose"].as_str().unwrap_or("操作终端交互程序").into(),
         "wait_terminal" => return call.args_json["text"].as_str().map(|s|format!("等待画面出现：{s}")).unwrap_or_else(||"等待终端画面变化".into()),
         "read_terminal" if call.args_json["screen"]==true => return "读取程序当前画面".into(),
         "read_terminal" => {
@@ -227,7 +228,7 @@ pub fn command_status(display: Option<&StepDisplay>, result: Option<&LoggedResul
 }
 /// Execution transport success is distinct from observing the requested result.
 pub fn terminal_status(call:&LoggedCall,result:Option<&LoggedResult>)->Option<(Status,String)>{
-    if !matches!(call.name.as_str(),"read_terminal"|"terminal_input"|"wait_terminal"){return None;}
+    if !matches!(call.name.as_str(),"open_terminal"|"read_terminal"|"terminal_input"|"wait_terminal"){return None;}
     let result = result?;
     let v=serde_json::from_str::<serde_json::Value>(&result.inline).unwrap_or_default();
     if result.is_error{
@@ -235,6 +236,7 @@ pub fn terminal_status(call:&LoggedCall,result:Option<&LoggedResult>)->Option<(S
         let detail=v["message"].as_str().or(v["error"].as_str()).unwrap_or(&result.inline);
         return Some((status,compact(detail,160)));
     }
+    if call.name=="open_terminal"{return Some((if v["connected"]==true{Status::Completed}else{Status::Sent},if v["connected"]==true{"终端已连接，请重新确认当前环境".into()}else{"已发起连接，尚未确认就绪".into()}));}
     let status=match call.name.as_str(){"read_terminal"=>Status::Read,"terminal_input"=>if call.args_json["release"]==true{Status::Completed}else{Status::Sent},_=>if v["timed_out"]==true{Status::TimedOut}else if v["matched"]==true{Status::ConditionMet}else if v["screen"]["ended"]==true{Status::Stopped}else{Status::Unknown}};
     let detail=match call.name.as_str(){
         "terminal_input" if call.args_json["release"]==true=>"已交还控制，程序继续运行".into(),

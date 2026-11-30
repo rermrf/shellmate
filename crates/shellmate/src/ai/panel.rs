@@ -608,6 +608,7 @@ impl Drawer {
             memory: Some((self.memory_files(), self.label.clone())),
             tasks: self.tasks.as_ref().unwrap().clone(),
             binding: binding.unwrap_or(super::exec::Binding {
+                resource: None,
                 session: usize::MAX,
                 capabilities: Capabilities::default(),
                 connection: None,
@@ -1278,7 +1279,7 @@ impl Render for Drawer {
                 )
                 .child(div().flex_none().child(self.state.model.context_hint(true)))
             })
-            .when(self.session.is_none(), |d| d.child(if self.runtime.is_some()&&!self.label.is_empty(){format!("{} · 默认终端不可用",self.label)}else{self.state.model.context_hint(false).to_owned()}));
+            .when(self.session.is_none(), |d| d.child(if self.runtime.is_some(){"对话记录".into()}else{self.state.model.context_hint(false).to_owned()}));
         let new_disabled =
             self.fixture && self.state.new_conversation_action(self.history) == NewConversation::Disabled;
         let new_tip = new_conversation_tooltip(

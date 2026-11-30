@@ -189,6 +189,7 @@ pub async fn local(
 }
 #[derive(Clone)]
 pub struct Binding {
+    pub resource: Option<super::terminal_resource::Resource>,
     pub session: usize,
     pub capabilities: shellmate_ai::agent::Capabilities,
     pub connection: Option<Connection>,
@@ -330,6 +331,7 @@ impl Executor for AppExecutor {
         self.tasks.output_id_for(&call.id)
     }
     fn local_tool_from(&self,tool:shellmate_ai::agent::LocalTool,limits:shellmate_ai::agent::ExecLimits,source:Option<shellmate_ai::SubagentRef>,call_id:&str)->futures::future::BoxFuture<'_,shellmate_ai::agent::LocalResult>{
+        if let shellmate_ai::agent::LocalTool::Sessions(shellmate_ai::session_tools::Request::Open(spec))=&tool {let spec=spec.clone();let call_id=call_id.to_owned();return Box::pin(async move{super::terminal_recovery::execute(self,spec,limits,source,&call_id).await});}
         if let shellmate_ai::agent::LocalTool::Sessions(request @ (shellmate_ai::session_tools::Request::Create(_)|shellmate_ai::session_tools::Request::Manage(_)))=&tool {let request=request.clone();let call_id=call_id.to_owned();return Box::pin(async move{super::pty_tools::execute(self,request,limits,source,&call_id).await});}
         if let shellmate_ai::agent::LocalTool::Sessions(request)=&tool && super::terminal_interaction::handles(request) {
             let request=request.clone();let call_id=call_id.to_owned();return Box::pin(async move{super::terminal_interaction::execute(self,request,limits,source,&call_id).await});

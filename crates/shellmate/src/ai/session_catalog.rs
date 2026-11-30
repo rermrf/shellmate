@@ -87,6 +87,7 @@ impl Catalog {
                 .get(&binding.session)
                 .filter(|e| {
                     e.connected == connected
+                        && e.binding.resource == binding.resource
                         && Arc::ptr_eq(&e.binding.alive, &binding.alive)
                         && match (&e.binding.connection, &binding.connection) {
                             (Some(a), Some(b)) => a.same_transport(b),
@@ -197,6 +198,7 @@ mod tests {
     ) -> (Binding, String, String, Option<String>, String) {
         (
             Binding {
+                resource: None,
                 session: id,
                 connection: None,
                 local: true,

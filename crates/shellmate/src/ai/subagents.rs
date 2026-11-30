@@ -135,10 +135,11 @@ impl Service {
             {
                 return LocalResult::error("服务商已变化，请恢复原配置后继续子任务");
             }
+            let mut resumed=self.clone();
             if let (Some(saved), Some(router)) = (&record.scope, &self.router) {
-                let targets=saved.targets.keys().map(|id|router.resumed_reference(id)).collect::<Result<Vec<_>,_>>();
-                record.request.session_ids=match targets {Ok(ids)=>ids,Err(e)=>return LocalResult::error(e)};
-                record.request.default_session_id=match saved.default.as_ref().map(|id|router.resumed_reference(id)).transpose(){Ok(id)=>id,Err(e)=>return LocalResult::error(e)};
+                resumed.router=Some(router.resumed_scope(saved));
+                record.request.session_ids.clear();
+                record.request.default_session_id=None;
             }
             let checkpoint = super::subagent_files::read_checkpoint(
                 &self.tasks.root(),
@@ -177,7 +178,7 @@ impl Service {
             request.background = true;
             request.model = Some(record.model);
             request.reasoning = Some(record.reasoning);
-            self.start_history(
+            resumed.start_history(
                 request,
                 &call_id,
                 Some((transcript, record.context, stable)),
@@ -338,7 +339,7 @@ impl Service {
                 .and_then(|r| r.resolve(None).ok())
                 .map(|e| e.binding)
                 .unwrap_or_else(|| self.binding.clone());
-            if let Some(context) = &restored {
+            if router.is_none() && let Some(context) = &restored {
                 binding.capabilities.cwd = context.cwd.clone();
             }
             let host = Host {
@@ -355,7 +356,7 @@ impl Service {
                     tasks: child_tasks.clone(),
                     ui: self.ui.clone(),
                 }),
-                alive: binding.alive.clone(),
+                alive: if router.is_some(){Arc::new(std::sync::atomic::AtomicBool::new(true))}else{binding.alive.clone()},
                 resolved: Mutex::new(None),
             };
             let snapshot = if let Some(router) = &router {
@@ -380,7 +381,7 @@ impl Service {
                     self.limits.auto_memory,
                 );
                 snapshot.instructions.push_str(&format!(
-                    "\n子任务默认终端与已引用终端：{}。全部应用终端均可通过 list_sessions 发现和使用；这些记录不是资源限制。根据委派要求选择目标和执行通道，每次调用指定准确 session_id。",
+                    "\n子任务默认终端与已引用终端：{}。全部应用终端均可通过 list_sessions 发现和使用；这些记录不是资源限制。根据委派要求选择目标和执行通道，每次调用指定准确 session_id。previous_default 仅是历史环境；需要时用 open_terminal 按需连接或新建，再重新观察。历史终端关闭不影响继续分析。",
                     serde_json::to_string(&scope).unwrap()
                 ));
                 snapshot
@@ -399,7 +400,7 @@ impl Service {
                     .unwrap_or_else(|| self.context.clone()),
                 cwd: binding.capabilities.cwd.clone(),
             };
-            let record = AgentRecord {
+            let mut record = AgentRecord {
                 scope: router.as_ref().map(|r| r.scope.lock().unwrap().clone()),
                 stable_id: stable,
                 request: request.clone(),
@@ -483,6 +484,10 @@ impl Service {
                         }
                         if let subagent::SubagentEvent::Checkpoint(saved) = &mut event {
                             **saved = match checkpoint_owner.while_retained(|| {
+                                if let Some(router)=&router {
+                                    record.scope=Some(router.scope.lock().unwrap().clone());
+                                    save_record(&checkpoint_root,&checkpoint_conversation,&checkpoint_id,&record)?;
+                                }
                                 super::subagent_files::checkpoint(
                                     &checkpoint_root,
                                     &checkpoint_conversation,

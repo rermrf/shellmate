@@ -86,6 +86,7 @@ fn fixture(
             text: String::new(),
         },
         binding: Binding {
+            resource: None,
             session: 1,
             capabilities: shellmate_ai::Capabilities {
                 background: true,
@@ -1619,4 +1620,37 @@ async fn user_terminal_references_reach_child_context_without_polluting_visible_
     let entries=service.tasks.agent_views().remove(0).transcript.unwrap();
     assert!(entries.iter().any(|e|matches!(e,Entry::User{text,context,..}if text=="检查这个终端"&&context.text.contains("stable-terminal-reference"))));
     assert!(http.requests().iter().any(|r|String::from_utf8_lossy(&r.body).contains("stable-terminal-reference")));
+}
+
+#[tokio::test]
+async fn child_can_continue_analysis_after_its_old_terminals_are_closed(){
+    let(root,mut service,_ui,http)=fixture(vec![response(false,"FIRST-REPORT"),response(false,"CONTINUED")]);
+    let catalog=crate::ai::session_catalog::Catalog::new(service.ui.clone());
+    let mut binding=service.binding.clone();binding.resource=Some(crate::ai::terminal_resource::Resource::local("original-tab".into()));
+    catalog.update(vec![(binding,"original-project".into(),"本机终端".into(),None,"window".into())]);
+    let router=crate::ai::target_router::Router::new(catalog.clone(),service.db.clone(),root.path().into(),service.ui.clone());
+    router.add(&catalog.session(1).unwrap().target.session_id,true).unwrap();service.router=Some(router);
+    assert!(!service.start(request(false),"initial").await.is_error);
+    catalog.update(vec![]);service.binding.alive.store(false,std::sync::atomic::Ordering::Release);
+    let result=service.message("agent-1","继续分析之前的结果，无需执行命令",false,true,"continued").await;
+    assert!(!result.is_error,"{}",result.inline);settled(&service.tasks).await;
+    assert_eq!(service.tasks.agent_views()[1].report,"CONTINUED");
+    let body=String::from_utf8_lossy(&http.requests()[1].body).to_string();assert!(body.contains("FIRST-REPORT"));assert!(body.contains("original-project"));
+}
+
+#[tokio::test]
+async fn child_checkpoints_terminals_discovered_after_delegation(){
+    let(root,mut service,ui,_)=fixture(vec![]);
+    let catalog=crate::ai::session_catalog::Catalog::new(service.ui.clone());
+    let entries=(1..=2).map(|id|{let mut binding=service.binding.clone();binding.session=id;binding.resource=Some(crate::ai::terminal_resource::Resource::local(format!("logical-{id}")));(binding,format!("project-{id}"),"本机终端".into(),None,"window".into())}).collect();
+    catalog.update(entries);
+    let router=crate::ai::target_router::Router::new(catalog.clone(),service.db.clone(),root.path().into(),service.ui.clone());
+    router.add(&catalog.session(1).unwrap().target.session_id,true).unwrap();
+    let discovered=catalog.session(2).unwrap().target.session_id;service.router=Some(router);
+    let http=SequencedHttpClient::new([tool_response("run_command",json!({"session_id":discovered,"command":"uname -s","target":"background"})),response(false,"DONE")]);
+    service.factory=Arc::new(move|config|RigClient::with_http(config,http.clone()));
+    assert!(!service.start(request(true),"discover").await.is_error);
+    let(_,reply)=approval(&ui).await;reply.send(Approval::Deny{reason:None}).ok();settled(&service.tasks).await;
+    let record=load_record(root.path(),"conversation","agent-1").unwrap();
+    let scope=record.scope.unwrap();assert_eq!(scope.resources[&discovered].id,"logical-2");assert_eq!(scope.targets[&discovered].label,"project-2");
 }

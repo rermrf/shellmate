@@ -239,6 +239,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let previous_len = self.sessions.len();
         match &tab.open {
             Open::Local { cwd } => {
                 log::info!(
@@ -300,6 +301,10 @@ impl Workspace {
                     });
                 }
             }
+        }
+        if self.sessions.len()>previous_len && let Some(id)=&tab.resource_id {
+            self.sessions.last_mut().unwrap().resource_id=id.clone();
+            self.sync_ai_context(cx);
         }
     }
 
@@ -468,6 +473,7 @@ impl Workspace {
             SessionKind::Stream(stream) => remote(&stream.host, cx),
         };
         TabState {
+            resource_id: Some(session.resource_id.clone()),
             source,
             // A tab that has not connected yet shows the terminal, and still has the panel it was restored with.
             panel: session

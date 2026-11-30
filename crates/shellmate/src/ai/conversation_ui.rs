@@ -59,7 +59,7 @@ impl Drawer {
                 body = body.child("还有更多终端，可继续查询下一页");
             }
         } else {
-            let text = value["text"].as_str()?;
+            let text = value["text"].as_str().or(value["note"].as_str())?;
             body = body
                 .child(format!(
                     "{} · {}",
@@ -98,6 +98,7 @@ impl Drawer {
         mut context: shellmate_ai::ContextSnapshot,
     ) -> shellmate_ai::ContextSnapshot {
         if !self.composer_targets.is_empty() {
+            if let Some(runtime)=&self.runtime {for id in &self.composer_targets {let _=runtime.router.add(id,false);}}
             context.text.push_str(&format!(
                 "\n本条消息明确选择的终端引用：{}。同名终端以这些引用为准。",
                 serde_json::to_string(&std::mem::take(&mut self.composer_targets)).unwrap()
@@ -161,6 +162,7 @@ impl Drawer {
             .map(|(session, label, protocol, cwd, local)| {
                 (
                     Binding {
+                        resource: None,
                         session,
                         local,
                         connection: None,
@@ -229,6 +231,9 @@ impl Drawer {
             if session == 2 {
                 current = Some(r);
             }
+        }
+        if scene=="ai-multi-recovery" {
+            catalog.update(catalog.list().into_iter().filter(|e|e.binding.session!=2).map(|e|(e.binding,e.target.label,e.target.protocol,e.target.host_id,e.window)).collect());
         }
         self.multi_fixture = true;
         self.attach_runtime(current.unwrap(), cx);
@@ -335,6 +340,7 @@ impl Drawer {
                 });
             if let Some(scope) = restored {
                 *router.scope.lock().unwrap() = scope;
+                router.reconcile();
             } else if self.state.readonly {
                 let id = format!("legacy-{}", self.state.id);
                 let target = shellmate_ai::session_tools::Destination {
@@ -363,6 +369,9 @@ impl Drawer {
                 && let Some(e) = catalog.session(session)
             {
                 let _ = router.add(&e.target.session_id, true);
+            }
+            for turn in self.state.model.conversation.turns() {
+                for id in super::terminal_mentions::context_targets(&turn.user.context) {let _=router.add(&id,false);}
             }
             let id = self.state.id.clone();
             let created = self.state.created;
@@ -403,7 +412,9 @@ impl Drawer {
             return;
         }
         let snapshot = runtime.snapshot();
-        if snapshot.revision == self.runtime_revision && !runtime.active() {
+        let resources_changed=runtime.router.reconcile();
+        if resources_changed {runtime.save(&[],&[]);}
+        if snapshot.revision == self.runtime_revision && !runtime.active() && !resources_changed {
             return;
         }
         self.subagent_service = runtime.service.lock().unwrap().clone();
@@ -470,11 +481,11 @@ impl Drawer {
             self.capabilities = endpoint.binding.capabilities;
         } else {
             let scope = runtime.router.scope.lock().unwrap();
-            let target = scope.default.as_ref().and_then(|id| scope.targets.get(id));
+            let target = scope.default.as_ref().or(scope.previous_default.as_ref()).and_then(|id| scope.targets.get(id));
             self.session = None;
             self.binding = None;
             self.host = target.and_then(|t| t.host_id.clone());
-            self.label = target.map_or("无默认终端", |t| t.label.as_str()).into();
+            self.label = target.map_or("", |t| t.label.as_str()).into();
             self.protocol = target.map_or("", |t| t.protocol.as_str()).into();
             self.capabilities.terminal = false;
             self.capabilities.background = false;
@@ -492,8 +503,8 @@ impl Drawer {
             .iter()
             .filter(|r| r.snapshot().approvals.values().any(|a| a.reply.is_some()))
             .count();
-        let count = self.runtime.as_ref().map(|r| r.router.catalog.list().len())
-            .unwrap_or_else(|| crate::workspace::hub::Hub::ai_services(cx).0.list().len());
+        let count = self.runtime.as_ref().map(|r| r.router.catalog.list().iter().filter(|e|e.connected).count())
+            .unwrap_or_else(|| crate::workspace::hub::Hub::ai_services(cx).0.list().iter().filter(|e|e.connected).count());
         let conversations_btn = agent_ui::pill_action(
             "ai-conversations",
             if pending > 0 {
@@ -531,7 +542,7 @@ impl Drawer {
             .child(
                 agent_ui::pill_action(
                     "ai-targets",
-                    SharedString::from(format!("可用终端 · {count}")),
+                    SharedString::from(format!("终端 · {count} 可用")),
                     if self.target_picker {
                         agent_ui::ActionTone::Accent
                     } else {
@@ -676,10 +687,10 @@ impl Drawer {
             let scope = runtime.router.scope.lock().unwrap();
             let target = scope
                 .default
-                .as_ref()
+                .as_ref().or(scope.previous_default.as_ref())
                 .and_then(|id| scope.targets.get(id))
                 .map(|t| t.label.as_str())
-                .unwrap_or("无默认终端");
+                .unwrap_or("对话记录");
             let (status, badge_fg, badge_bg, has_dot) = if snap.approvals.values().any(|a| a.reply.is_some()) {
                 ("等待批准", p.warn, p.warns, true)
             } else if runtime.needs_answer() {
@@ -911,9 +922,9 @@ impl Drawer {
                         .border_1()
                         .border_color(p.line)
                         .flex()
-                        .items_center()
+                        .flex_col()
                         .gap(px(6.))
-                        .child(crate::ui::dot(p.tx3, 6.))
+                        .child(div().flex().items_center().gap(px(6.)).child(crate::ui::dot(p.tx3, 6.))
                         .child(
                             div()
                                 .flex_1()
@@ -921,12 +932,14 @@ impl Drawer {
                                 .text_size(px(12.))
                                 .text_ellipsis()
                                 .text_color(p.tx2)
-                                .child(format!("{} · 已失效", target.label)),
-                        )
-                        .child(
+                                .child(target.label.clone()),
+                        ))
+                        .child(div().text_size(px(11.)).text_color(p.tx3).child(format!("{}{}",runtime.router.target_status(id),if scope.previous_default.as_ref()==Some(id){" · 上次使用"}else{""})))
+                        .children(target.cwd.as_ref().map(|cwd|div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().text_size(px(11.)).text_color(p.tx3).child(cwd.clone())))
+                        .child(div().flex().flex_wrap().justify_end().gap(px(6.)).child(
                             agent_ui::pill_action(
                                 SharedString::from(format!("rebind-{id}")),
-                                "重新关联",
+                                "选择替代",
                                 agent_ui::ActionTone::Accent,
                                 cx,
                             )
@@ -940,7 +953,7 @@ impl Drawer {
                         .child(
                             agent_ui::pill_action(
                                 SharedString::from(format!("forget-{id}")),
-                                "忘记关联",
+                                "移除记录",
                                 agent_ui::ActionTone::Surface,
                                 cx,
                             )
@@ -954,7 +967,7 @@ impl Drawer {
                                 }
                                 cx.notify();
                             })),
-                        ),
+                        )),
                 );
             }
         }

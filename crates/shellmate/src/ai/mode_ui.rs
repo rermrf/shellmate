@@ -11,19 +11,16 @@ impl Drawer {
         let p = cx.palette().clone();
         let multiple = self.runtime.as_ref().map(|r| r.router.catalog.list().len() > 1)
             .unwrap_or_else(|| crate::workspace::hub::Hub::ai_services(cx).0.list().len() > 1);
-        if self.runtime.as_ref().is_some_and(|r|r.router.scope.lock().unwrap().default.is_none()) {
-            return div().text_size(px(11.)).text_color(p.tx2).child("命令需指定终端").into_any_element();
+        if self.capabilities.sessions && !self.capabilities.terminal && !self.capabilities.background {
+            return div().id("ai-target-permission").text_size(px(11.5)).text_color(p.tx2).cursor_pointer().child("按目标权限")
+                .on_click(cx.listener(|s,_,_,cx|{s.dismiss_mentions();s.target_picker = !s.target_picker;s.chooser=false;s.state.follow_bottom=false;s.scroll.set_offset(gpui::point(px(0.),px(0.)));cx.notify();})).into_any_element();
         }
         if !self.capabilities.terminal && !self.capabilities.background {
             return div()
                 .text_size(px(11.))
                 .line_height(px(17.))
                 .text_color(p.tx2)
-                .child(if self.capabilities.sessions {
-                    "默认终端不可用，可指定其他终端"
-                } else {
-                    "此会话不支持 AI 执行命令，仅提供建议"
-                })
+                .child("此会话不支持 AI 执行命令，仅提供建议")
                 .into_any_element();
         }
         let current = *self.mode.lock().unwrap();

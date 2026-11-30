@@ -490,6 +490,7 @@ pub fn fixture(pool: Arc<Pool>, cx: &mut App) -> shellmate_ai::session_tools::De
             cwd: Some("/private/tmp".into()),
         },
         binding: super::exec::Binding {
+            resource: None,
             session: 0,
             local: true,
             connection: None,

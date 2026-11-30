@@ -496,6 +496,7 @@ impl PtyHarness {
                 memory: None,
                 tasks: super::super::tasks::Tasks::new(temp.0.clone(), "pty".into()),
                 binding: Binding {
+                    resource: None,
                     session: 1,
                     capabilities: shellmate_ai::agent::Capabilities {
                         terminal: true,
@@ -775,6 +776,7 @@ async fn terminal_cancel_before_start_reply_cleans_up_registration() {
         memory: None,
         tasks: super::super::tasks::Tasks::new(temp.0.clone(), "pty".into()),
         binding: Binding {
+            resource: None,
             session: 17,
             capabilities: shellmate_ai::Capabilities {
                 terminal: true,

@@ -79,6 +79,7 @@ impl Workspace {
             let subscription = self.watch_terminal(id, &terminal, window, cx);
             let ssh = ssh::SshSession::demo(host.clone());
             self.sessions.push(Session {
+                resource_id: shellmate_core::HostId::generate().to_string(),
                 ai_alive: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true)),
                 id,
                 title: host.name.into(),

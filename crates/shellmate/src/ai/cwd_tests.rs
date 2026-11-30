@@ -254,6 +254,7 @@ async fn no_osc7_pty_directory_is_shared_by_main_and_child_and_pinned_for_the_tu
         }
     }));
     let binding = Binding {
+        resource: None,
         session: 1,
         capabilities: Capabilities {
             background: true,
@@ -358,6 +359,7 @@ async fn unknown_invalid_or_deleted_cwd_never_runs_in_home_or_the_app_directory(
     let root = tempfile::tempdir().unwrap();
     let (ui, _rx) = async_channel::unbounded();
     let mut binding = Binding {
+        resource: None,
         session: 1,
         capabilities: Capabilities {
             background: true,
