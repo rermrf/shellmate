@@ -142,6 +142,8 @@ pub enum TerminalEvent {
     Command { command: String, cwd: Option<String>, time: i64 },
     /// The user focused this terminal view.
     Focused,
+    /// A quiet shell input needs a literal path suggestion from its own host.
+    CompletePath(crate::suggestion::CompletionQuery),
     /// The painted content rectangle changed the PTY dimensions.
     SizeChanged,
     /// The program asked for a desktop notification with `ESC ] 9 ; text BEL` or
@@ -278,6 +280,8 @@ impl OutputHandler for GridSink {
 /// A terminal session: the alacritty grid plus the backend feeding it. Create
 /// one with [`Terminal::local`] or [`Terminal::new`] + [`Terminal::attach`].
 pub struct Terminal {
+    completion_job:Option<Task<()>>,
+    completion_query:Option<crate::suggestion::CompletionQuery>,
     managed_program: bool,
     interaction:crate::interaction::State,
     interaction_watch:Option<Task<()>>,
@@ -357,6 +361,8 @@ impl Terminal {
         });
 
         Self {
+            completion_job:None,
+            completion_query:None,
             managed_program:false,
             interaction:Default::default(),
             interaction_watch:None,
@@ -523,6 +529,7 @@ impl Terminal {
     }
 
     fn close_backend(&mut self) {
+        self.completion_job=None;self.completion_query=None;
         self.interaction.signal();
         self.alive.lock().store(false, Ordering::Release);
         if let Some(mut backend) = self.backend.take() {
@@ -798,8 +805,30 @@ impl Terminal {
             log::warn!("terminal input write failed");
         }
     }
-    pub fn set_suggestions(&mut self,enabled:bool,candidates:Vec<crate::suggestion::Candidate>,cx:&mut Context<Self>){self.suggestions.lock().configure(enabled,candidates);cx.notify();}
-    pub fn toggle_suggestions(&mut self,cx:&mut Context<Self>){self.suggestions.lock().toggle();cx.notify();}
+    pub fn set_suggestions(&mut self,enabled:bool,candidates:Vec<crate::suggestion::Candidate>,cx:&mut Context<Self>){self.completion_job=None;self.completion_query=None;self.suggestions.lock().configure(enabled,candidates);cx.notify();}
+    pub fn set_completion_job(&mut self,job:Task<()>){self.completion_job=Some(job);}
+    pub fn request_path_completion(&mut self,cx:&mut Context<Self>){
+        if !self.suggestion_pending(){return;}
+        let query={
+            let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
+            let term=self.term.lock();let capture=self.capture.lock();
+            let cwd=self.suggestion_cwd(local_shell);
+            self.suggestions.lock().query(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),Instant::now())
+        };
+        if query==self.completion_query{return;}
+        self.completion_job=None;self.completion_query=query.clone();
+        if let Some(query)=query{cx.emit(TerminalEvent::CompletePath(query));}
+    }
+    pub fn complete_path(&mut self,query:crate::suggestion::CompletionQuery,entries:Vec<shellmate_core::path_completion::Entry>,cx:&mut Context<Self>){
+        if self.completion_query.as_ref()!=Some(&query){return;}
+        let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
+        let term=self.term.lock();let capture=self.capture.lock();let cwd=self.suggestion_cwd(local_shell);
+        if self.suggestions.lock().complete(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),query,&entries){cx.notify();}
+    }
+    fn suggestion_cwd(&self,local_shell:bool)->Option<String>{
+        if local_shell{self.backend.as_ref().and_then(|b|b.foreground_process()).and_then(|p|p.cwd).and_then(|p|p.into_os_string().into_string().ok())}else{self.cwd.clone()}
+    }
+    pub fn toggle_suggestions(&mut self,cx:&mut Context<Self>){self.completion_job=None;self.completion_query=None;self.suggestions.lock().toggle();cx.notify();}
     pub fn suggestions_paused(&self)->bool{self.suggestions.lock().paused()}
     pub(crate) fn suggestion_pending(&self)->bool{self.suggestions.lock().needs_refresh()}
     pub fn dismiss_suggestion(&self){self.suggestions.lock().cancel();}
@@ -812,6 +841,7 @@ impl Terminal {
     pub fn debug_accept_suggestion(&mut self)->bool{self.accept_suggestion()}
     pub(crate) fn typed_input(&mut self,bytes:&[u8]){
         if self.replay{return;}
+        self.completion_job=None;self.completion_query=None;
         let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
         {
             let term=self.term.lock();let capture=self.capture.lock();
@@ -833,7 +863,7 @@ impl Terminal {
         let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
         let term=self.term.lock();let capture=self.capture.lock();
         let allowed=self.suggestion_allowed(&term,&capture,local_shell);
-        let cwd=if local_shell{self.backend.as_ref().and_then(|b|b.foreground_process()).and_then(|p|p.cwd).and_then(|p|p.into_os_string().into_string().ok())}else{self.cwd.clone()};
+        let cwd=self.suggestion_cwd(local_shell);
         let mut suggestions=self.suggestions.lock();let preview=suggestions.preview(&*term,cwd.as_deref(),allowed,Instant::now());suggestions.visible=preview.clone();preview
     }
     pub(crate) fn accept_suggestion(&mut self)->bool{
@@ -841,7 +871,7 @@ impl Terminal {
         let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
         let term=self.term.lock();let capture=self.capture.lock();
         let allowed=self.suggestion_allowed(&term,&capture,local_shell);
-        let cwd=if local_shell{self.backend.as_ref().and_then(|b|b.foreground_process()).and_then(|p|p.cwd).and_then(|p|p.into_os_string().into_string().ok())}else{self.cwd.clone()};
+        let cwd=self.suggestion_cwd(local_shell);
         let mut suggestions=self.suggestions.lock();
         if suggestions.preview(&*term,cwd.as_deref(),allowed,Instant::now()).as_ref()!=Some(&shown){suggestions.cancel();return false;}
         suggestions.cancel();drop(suggestions);drop(capture);
@@ -868,7 +898,7 @@ impl Terminal {
         self.backend.as_mut().ok_or(std::io::ErrorKind::NotConnected)?.write(bytes)
     }
 
-    fn human_interaction(&mut self){self.suggestions.lock().cancel();self.interaction_watch=None;self.interaction.human_input();}
+    fn human_interaction(&mut self){self.completion_job=None;self.completion_query=None;self.suggestions.lock().cancel();self.interaction_watch=None;self.interaction.human_input();}
     pub fn user_write_raw(&mut self,bytes:&[u8]){self.human_interaction();self.write_raw(bytes);}
     pub fn interaction_snapshot(&mut self,region:Option<&shellmate_core::terminal_interaction::Region>)->Result<shellmate_core::terminal_interaction::Screen,String>{
         if !self.agent_connected()&&self.ended.is_none(){return Err("终端未连接".into());}
@@ -950,6 +980,7 @@ impl Terminal {
     }
     pub fn paste(&mut self, text: &str) {
         if self.replay {return;}
+        self.completion_job=None;self.completion_query=None;
         let mode = self.paste_mode();
         let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
         {

@@ -163,7 +163,7 @@ impl Preference {
     }
     pub fn description(self) -> &'static str {
         match self {
-            Self::GhostSuggestions => "根据本机保存的同主机命令历史显示淡色建议，→ 接受但不执行；⌘⇧空格暂停当前终端",
+            Self::GhostSuggestions => "优先显示同主机历史，无匹配时补全当前环境的文件路径；→ 接受但不执行，⌘⇧空格暂停当前终端",
             Self::BracketedPaste => "多行粘贴不会被逐行执行",
             Self::History => "历史保存在本机，可随时清空",
             Self::HistoryShortcut => "关闭后 ⌃R 交给 shell 的反向搜索",

@@ -21,6 +21,26 @@ fn requests(fx: &Fixture) -> usize {
     lock(&fx.server.state.subsystem_requests).len()
 }
 
+#[tokio::test]
+async fn completion_opens_one_session_uses_remote_cwd_and_home_and_never_reads_files(){
+    use shellmate_core::path_completion::Request;
+    let fx=Fixture::default().await;let link=new_link();
+    link.connection_restored(&fx.connection);
+    fx.dir("/work/projects");fx.link("/work/project-link","projects");
+    fx.file("/work/README.md","remote",0o644);fx.file("/home/tester/README HOME.md","home",0o644);
+    let before=requests(&fx);
+    let(a,b)=tokio::join!(link.completion_session(),link.completion_session());
+    let a=a.unwrap();assert!(Arc::ptr_eq(&a,&b.unwrap()));assert_eq!(requests(&fx)-before,1);
+    let r=Request::parse("cd pro").unwrap();
+    let entries=a.completion_entries(&r,Some("/work")).await.unwrap();
+    assert_eq!(r.suffix(&entries).as_deref(),Some("ject-link/"));
+    let r=Request::parse("cat ./REA").unwrap();assert_eq!(r.suffix(&a.completion_entries(&r,Some("/work")).await.unwrap()).as_deref(),Some("DME.md"));
+    let r=Request::parse("cat ~/REA").unwrap();assert_eq!(r.suffix(&a.completion_entries(&r,Some("/work")).await.unwrap()).as_deref(),Some("DME\\ HOME.md"));
+    assert!(lock(&fx.logs.reads).is_empty());assert!(lock(&fx.logs.writes).is_empty());assert!(lock(&fx.server.state.execs).is_empty());
+    assert!(a.completion_entries(&r,None).await.is_some());
+    assert!(a.completion_entries(&Request::parse("cat ./REA").unwrap(),None).await.is_none());
+}
+
 /// Waits for a session other than `not`.
 async fn ready(link: &SftpLink, not: Option<&Arc<SftpSession>>) -> Arc<SftpSession> {
     eventually("the session to be ready", || {

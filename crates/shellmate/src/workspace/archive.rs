@@ -75,9 +75,9 @@ impl Workspace {
     pub(super) fn refresh_terminal_suggestions(&self,id:usize,cx:&mut Context<Self>){
         let Some(session)=self.sessions.iter().find(|s|s.id==id)else{return};
         let supported=matches!(&session.kind,SessionKind::Local)||session.host().is_some_and(|h|h.protocol==shellmate_core::Protocol::Ssh);
-        let on=supported&&self.hub.preferences.borrow().get(P::GhostSuggestions)&&self.hub.preferences.borrow().get(P::History)&&!self.broadcast.enabled;
+        let on=supported&&self.hub.preferences.borrow().get(P::GhostSuggestions)&&!self.broadcast.enabled;
         let host=session.host().map_or("local",|h|h.id.as_str());
-        let rows=if on{self.hub.store.borrow().suggestion_history(host).unwrap_or_default()}else{vec![]};
+        let rows=if on&&self.hub.preferences.borrow().get(P::History){self.hub.store.borrow().suggestion_history(host).unwrap_or_default()}else{vec![]};
         session.terminal.update(cx,|t,cx|t.set_suggestions(on,rows.into_iter().map(|r|shellmate_term::suggestion::Candidate{command:r.command,cwd:r.cwd,time:r.time,uses:r.uses}).collect(),cx));
     }
     pub(super) fn refresh_all_terminal_suggestions(&self,cx:&mut Context<Self>){for s in &self.sessions{self.refresh_terminal_suggestions(s.id,cx);}}

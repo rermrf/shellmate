@@ -481,6 +481,7 @@ async fn ghost_real_shell(cx:&mut AsyncApp,harness:Harness){
 
 async fn integrated_editing(cx:&mut AsyncApp,harness:Harness){
     let terminal=harness.terminal.clone();
+    let _view=cx.new(|cx|shellmate_term::TerminalView::new(terminal.clone(),shellmate_term::TerminalStyle{font_family:"Menlo".into(),fallbacks:vec![],font_size:gpui::px(13.),line_height:1.4,palette:TerminalPalette::dark()},cx));
     for (shell,remote) in [("/bin/zsh",false),("/bin/bash",false),("/bin/zsh",true),("/bin/bash",true)] {
         terminal.update(cx,|t,cx|t.wipe(cx));
         let home=tempfile::tempdir().unwrap();
@@ -490,6 +491,7 @@ async fn integrated_editing(cx:&mut AsyncApp,harness:Harness){
         let config=if zsh {"PS1=$'%F{6}project%f on main\\n%F{5}custom prompt ❯%f '\nHISTSIZE=100\nSAVEHIST=0\nbindkey -e\n"}
             else {"PS1='custom prompt ❯ '\nHISTFILE=/dev/null\nHISTSIZE=100\nset -o emacs\n"};
         std::fs::write(home.path().join(rc),config).unwrap();
+        std::fs::write(home.path().join("README 文档 $(touch INJECTED) '!.md"),"PATH_COMPLETED\n").unwrap();
         std::fs::write(home.path().join(".bash_profile"),"source \"$HOME/.bashrc\"\n").unwrap();
         let mut env:std::collections::BTreeMap<String,shellmate_core::Secret>=[
             ("HOME",home.path().to_string_lossy().into_owned()),("TMPDIR",home.path().to_string_lossy().into_owned()),("SHELL",shell.into()),
@@ -534,6 +536,26 @@ async fn integrated_editing(cx:&mut AsyncApp,harness:Harness){
         terminal.update(cx,|t,_|t.debug_type(b"\r"));
         cx.background_executor().timer(Duration::from_millis(220)).await;
         assert!(terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().filter(|l|l.trim()=="RECALL suffix").count())>before,"explicit Enter executes: {shell}");
+        // Literal filesystem suffixes must survive shell quoting, without
+        // executing anything until Enter or treating filename bytes as syntax.
+        harness.take_events();
+        terminal.update(cx,|t,_|t.paste("cat \"./REA"));
+        let deadline=Instant::now()+Duration::from_secs(3);
+        let query=loop{
+            if let Some(query)=harness.take_events().into_iter().find_map(|e|if let TerminalEvent::CompletePath(q)=e{Some(q)}else{None}){break query;}
+            assert!(Instant::now()<deadline,"view must request paths automatically after quiet echo");
+            cx.background_executor().timer(Duration::from_millis(20)).await;
+        };
+        let entries=shellmate_core::path_completion::local_entries(&query.request,query.cwd.as_deref(),home.path().to_str()).unwrap();
+        terminal.update(cx,|t,cx|t.complete_path(query,entries,cx));
+        assert!(terminal.read_with(cx,|t,_|t.debug_suggestion()).is_some(),"path suffix {shell}");
+        assert!(terminal.update(cx,|t,_|t.debug_accept_suggestion()));
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+        let before=terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().filter(|l|l.trim()=="PATH_COMPLETED").count());
+        terminal.update(cx,|t,_|t.debug_type(b"\r"));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        assert!(terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().filter(|l|l.trim()=="PATH_COMPLETED").count())>before,"literal filename executed {shell}");
+        assert!(!home.path().join("INJECTED").exists());
         // Continuation and builtin read prompts are not primary command input.
         terminal.update(cx,|t,_|t.debug_type(b"echo '\r"));
         cx.background_executor().timer(Duration::from_millis(120)).await;

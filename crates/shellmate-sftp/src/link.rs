@@ -76,6 +76,7 @@ struct Inner {
     /// Identifies the attempt in progress; the answer of an older one is thrown away.
     attempt: u64,
     opening: Option<AbortHandle>,
+    silent_waiters:usize,
     /// When the session was reopened after dying, newest last.
     reopens: VecDeque<Instant>,
 }
@@ -122,6 +123,7 @@ impl Shared {
             previous.abort();
         }
         inner.attempt += 1;
+        inner.silent_waiters=0;
         inner.state = LinkState::Opening;
         let (shared, token) = (self.clone(), inner.attempt);
         let task = self.runtime.spawn(async move {
@@ -171,6 +173,7 @@ impl SftpLink {
             connection: None,
             attempt: 0,
             opening: None,
+            silent_waiters:0,
             reopens: VecDeque::new(),
         };
         let shared = Arc::new(Shared {
@@ -209,6 +212,27 @@ impl SftpLink {
         }
     }
 
+    /// Get a session for a bounded completion read without opening the file panel.
+    pub fn completion_session(&self)->impl Future<Output=Option<Arc<SftpSession>>>+Send+'static{
+        let shared=self.shared.clone();
+        async move{
+            let mut progress=shared.progress.subscribe();
+            let token={
+                let mut inner=shared.lock();
+                if matches!(inner.state,LinkState::Idle|LinkState::Disconnected){
+                    let connection=inner.connection.as_ref().and_then(WeakConnection::upgrade)?;
+                    inner.silent=true;shared.start_open(&mut inner,connection);
+                }
+                inner.attempt
+            };
+            let _guard=SilentOpen::new(shared.clone(),token);
+            loop{
+                let state={let inner=shared.lock();if inner.attempt!=token{return None;}inner.state.clone()};
+                match state{LinkState::Ready(session)=>return Some(session),LinkState::Opening=>{progress.changed().await.ok()?;},_=>return None}
+            }
+        }
+    }
+
     /// Warm this connection's listing. Foreground demand adopts an open already in progress.
     pub fn prefetch(&self, dir: String, reconnect: bool) -> impl Future<Output = ()> + Send + 'static {
         let shared = self.shared.clone();
@@ -226,7 +250,7 @@ impl SftpLink {
                 }
                 inner.attempt
             };
-            let _guard = SilentOpen(shared.clone(), token);
+            let _guard = SilentOpen::new(shared.clone(), token);
             loop {
                 let state = {
                     let inner = shared.lock();
@@ -355,11 +379,18 @@ impl SftpLink {
 }
 
 struct SilentOpen(Arc<Shared>, u64);
+impl SilentOpen{
+    fn new(shared:Arc<Shared>,token:u64)->Self{
+        {let mut inner=shared.lock();if inner.attempt==token{inner.silent_waiters+=1;}}
+        Self(shared,token)
+    }
+}
 
 impl Drop for SilentOpen {
     fn drop(&mut self) {
         let mut inner = self.0.lock();
-        if inner.attempt == self.1 && inner.silent && matches!(inner.state, LinkState::Opening) {
+        if inner.attempt==self.1{inner.silent_waiters=inner.silent_waiters.saturating_sub(1);}
+        if inner.attempt == self.1 && inner.silent_waiters==0 && inner.silent && matches!(inner.state, LinkState::Opening) {
             if let Some(opening) = inner.opening.take() {
                 opening.abort();
             }
@@ -379,6 +410,16 @@ impl Drop for SftpLink {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancelling_one_silent_waiter_keeps_another_waiters_open_alive(){
+        let link=SftpLink::new(Handle::current()).0;
+        {let mut inner=link.shared.lock();inner.state=LinkState::Opening;inner.silent=true;}
+        let first=SilentOpen::new(link.shared.clone(),0);
+        let second=SilentOpen::new(link.shared.clone(),0);
+        drop(first);assert!(matches!(link.state(),LinkState::Opening));
+        drop(second);assert!(matches!(link.state(),LinkState::Idle));
+    }
 
     #[test]
     fn a_session_that_keeps_dying_is_not_reopened_for_ever() {

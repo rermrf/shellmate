@@ -14,6 +14,7 @@ pub mod link;
 mod listing;
 pub mod path;
 mod session;
+mod completion;
 mod text;
 pub mod transfer;
 

@@ -374,7 +374,7 @@ impl TerminalView {
         if !self.terminal.read(cx).suggestion_pending(){self.suggestion_timer=None;return;}
         self.suggestion_timer=Some(cx.spawn(async move|this,cx|{
             cx.background_executor().timer(crate::suggestion::QUIET).await;
-            this.update(cx,|_,cx|cx.notify()).ok();
+            this.update(cx,|this,cx|{this.terminal.update(cx,|t,cx|t.request_path_completion(cx));cx.notify();}).ok();
         }));
     }
     fn toggle_suggestions(&mut self,_:&ToggleSuggestions,w:&mut Window,cx:&mut Context<Self>){

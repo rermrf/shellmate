@@ -20,6 +20,16 @@ pub(crate) struct Preview {
     pub cursor: Point,
     pub revision: u64,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CompletionQuery {
+    pub request: shellmate_core::path_completion::Request,
+    pub cwd: Option<String>,
+    snapshot: Preview,
+}
+struct PathResult {
+    query: CompletionQuery,
+    suffix: String,
+}
 struct Editing {
     prompt: String,
     row: Line,
@@ -40,6 +50,7 @@ pub(crate) struct Suggestions {
     pub revision: u64,
     pub last_output: Option<Instant>,
     pub visible: Option<Preview>,
+    path: Option<PathResult>,
 }
 fn row_text<T>(term: &Term<T>, row: Line, end: usize) -> String {
     let mut text = String::new();
@@ -110,12 +121,15 @@ impl Suggestions {
         self.enabled() && (self.editing.is_some() || self.semantic.is_some())
     }
     pub fn cancel(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        self.path = None;
         self.editing = None;
         self.semantic = None;
         self.visible = None;
         self.last_input = None;
     }
     pub fn output(&mut self) {
+        self.path = None;
         self.revision = self.revision.wrapping_add(1);
         self.last_output = Some(Instant::now());
         self.visible = None;
@@ -156,6 +170,8 @@ impl Suggestions {
     /// Recompute from the real input region after shell edits, never from an
     /// assumed key-to-character mapping (readline/ZLE keymaps belong to the shell).
     fn semantic_input<T>(&mut self, term: &Term<T>, prompt: &str) {
+        self.revision = self.revision.wrapping_add(1);
+        self.path = None;
         self.visible = None;
         self.editing = None;
         if !self.enabled() || !shell_mode(term) {
@@ -185,6 +201,8 @@ impl Suggestions {
         semantic_prompt: Option<&str>,
         local_shell: bool,
     ) {
+        self.revision = self.revision.wrapping_add(1);
+        self.path = None;
         self.visible = None;
         if let Some(prompt) = semantic_prompt {
             if editing_input(bytes) {
@@ -252,13 +270,7 @@ impl Suggestions {
         }
         self.last_input = Some(Instant::now());
     }
-    pub fn preview<T>(
-        &self,
-        term: &Term<T>,
-        cwd: Option<&str>,
-        allowed: bool,
-        now: Instant,
-    ) -> Option<Preview> {
+    fn input<T>(&self, term: &Term<T>, allowed: bool, now: Instant) -> Option<(Preview, String)> {
         if !self.enabled() || !allowed || !shell_mode(term) || !tail_blank(term) {
             return None;
         }
@@ -293,17 +305,74 @@ impl Suggestions {
         if prefix.chars().count() < 2 || !eligible(&prefix) {
             return None;
         }
+        Some((
+            Preview {
+                suffix: String::new(),
+                prefix: line,
+                cursor,
+                revision: self.revision,
+            },
+            prefix,
+        ))
+    }
+    fn history(&self, prefix: &str, cwd: Option<&str>) -> Option<String> {
         let candidate = self
             .candidates
             .iter()
-            .filter(|c| c.command.len() > prefix.len() && c.command.starts_with(&prefix))
+            .filter(|c| c.command.len() > prefix.len() && c.command.starts_with(prefix))
             .max_by_key(|c| (cwd.is_some() && c.cwd.as_deref() == cwd, c.time, c.uses))?;
-        Some(Preview {
-            suffix: candidate.command[prefix.len()..].into(),
-            prefix: line,
-            cursor,
-            revision: self.revision,
+        Some(candidate.command[prefix.len()..].into())
+    }
+    pub fn preview<T>(
+        &self,
+        term: &Term<T>,
+        cwd: Option<&str>,
+        allowed: bool,
+        now: Instant,
+    ) -> Option<Preview> {
+        let (mut snapshot, prefix) = self.input(term, allowed, now)?;
+        snapshot.suffix = self.history(&prefix, cwd).or_else(|| {
+            self.path
+                .as_ref()
+                .filter(|p| p.query.snapshot == snapshot && p.query.cwd.as_deref() == cwd)
+                .map(|p| p.suffix.clone())
+        })?;
+        Some(snapshot)
+    }
+    pub fn query<T>(
+        &self,
+        term: &Term<T>,
+        cwd: Option<&str>,
+        allowed: bool,
+        now: Instant,
+    ) -> Option<CompletionQuery> {
+        let (snapshot, prefix) = self.input(term, allowed, now)?;
+        if self.history(&prefix, cwd).is_some() {
+            return None;
+        }
+        Some(CompletionQuery {
+            request: shellmate_core::path_completion::Request::parse(&prefix)?,
+            cwd: cwd.map(str::to_owned),
+            snapshot,
         })
+    }
+    pub fn complete<T>(
+        &mut self,
+        term: &Term<T>,
+        cwd: Option<&str>,
+        allowed: bool,
+        query: CompletionQuery,
+        entries: &[shellmate_core::path_completion::Entry],
+    ) -> bool {
+        let now = Instant::now();
+        if self.query(term, cwd, allowed, now).as_ref() != Some(&query) {
+            return false;
+        }
+        let Some(suffix) = query.request.suffix(entries) else {
+            return false;
+        };
+        self.path = Some(PathResult { query, suffix });
+        true
     }
 }
 fn editing_input(bytes: &[u8]) -> bool {
@@ -662,6 +731,44 @@ mod tests {
                 .unwrap()
                 .suffix,
             "atus --short"
+        );
+    }
+
+    #[test]
+    fn paths_are_fallbacks_and_async_results_require_same_input_directory_and_revision() {
+        let (mut t, mut p, mut s) = fixture();
+        s.typed(&t, b"cat ./REA", None, true);
+        p.advance(&mut t, b"cat ./REA");
+        s.output();
+        quiet(&mut s);
+        let query = s.query(&t, Some("/one"), true, Instant::now()).unwrap();
+        let entries = vec![shellmate_core::path_completion::Entry {
+            name: "README.md".into(),
+            directory: false,
+        }];
+        assert!(!s.complete(&t, Some("/two"), true, query.clone(), &entries));
+        assert!(s.complete(&t, Some("/one"), true, query.clone(), &entries));
+        assert_eq!(
+            s.preview(&t, Some("/one"), true, Instant::now())
+                .unwrap()
+                .suffix,
+            "DME.md"
+        );
+        assert!(tail_blank(&t), "path completion stays out of terminal grid");
+        s.typed(&t, b"D", None, true);
+        assert!(!s.complete(&t, Some("/one"), true, query.clone(), &entries));
+        assert!(s.preview(&t, Some("/one"), true, Instant::now()).is_none());
+        s.cancel();
+        assert!(!s.complete(&t, Some("/one"), true, query, &entries));
+        let (mut t, mut p, mut s) = fixture();
+        s.typed(&t, b"git st", None, true);
+        p.advance(&mut t, b"git st");
+        s.output();
+        quiet(&mut s);
+        assert!(
+            s.query(&t, Some("/project"), true, Instant::now())
+                .is_none(),
+            "history wins without filesystem query"
         );
     }
 }
