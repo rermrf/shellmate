@@ -144,6 +144,8 @@ pub enum TerminalEvent {
     Focused,
     /// A quiet shell input needs a literal path suggestion from its own host.
     CompletePath(crate::suggestion::CompletionQuery),
+    /// Opt-in fallback after history and literal paths have no match.
+    CompleteAi(crate::suggestion::AiCompletionQuery),
     /// The painted content rectangle changed the PTY dimensions.
     SizeChanged,
     /// The program asked for a desktop notification with `ESC ] 9 ; text BEL` or
@@ -280,6 +282,10 @@ impl OutputHandler for GridSink {
 /// A terminal session: the alacritty grid plus the backend feeding it. Create
 /// one with [`Terminal::local`] or [`Terminal::new`] + [`Terminal::attach`].
 pub struct Terminal {
+    ai_completion_enabled:bool,
+    ai_completion_timer:Option<Task<()>>,
+    ai_completion_job:Option<Task<()>>,
+    ai_completion_query:Option<crate::suggestion::AiCompletionQuery>,
     completion_job:Option<Task<()>>,
     completion_query:Option<crate::suggestion::CompletionQuery>,
     managed_program: bool,
@@ -363,6 +369,10 @@ impl Terminal {
         Self {
             completion_job:None,
             completion_query:None,
+            ai_completion_enabled:false,
+            ai_completion_timer:None,
+            ai_completion_job:None,
+            ai_completion_query:None,
             managed_program:false,
             interaction:Default::default(),
             interaction_watch:None,
@@ -529,6 +539,7 @@ impl Terminal {
     }
 
     fn close_backend(&mut self) {
+        self.cancel_ai_completion();
         self.completion_job=None;self.completion_query=None;
         self.interaction.signal();
         self.alive.lock().store(false, Ordering::Release);
@@ -735,6 +746,7 @@ impl Terminal {
         nonce: &str,
         spool: Option<shellmate_core::ai_output::Spool>,
     ) -> Result<crate::agent::CaptureHandle, &'static str> {
+        self.cancel_ai_completion();
         self.suggestions.lock().cancel();
         if !self.agent_connected() {
             return Err("disconnected");
@@ -781,7 +793,7 @@ impl Terminal {
         if self.focus.focused() == focused {
             return;
         }
-        if !focused { self.dismiss_suggestion(); }
+        if !focused { self.cancel_ai_completion();self.dismiss_suggestion(); }
         self.focus.set_focused(focused);
         self.send_focus_report(cx);
     }
@@ -805,7 +817,7 @@ impl Terminal {
             log::warn!("terminal input write failed");
         }
     }
-    pub fn set_suggestions(&mut self,enabled:bool,candidates:Vec<crate::suggestion::Candidate>,cx:&mut Context<Self>){self.completion_job=None;self.completion_query=None;self.suggestions.lock().configure(enabled,candidates);cx.notify();}
+    pub fn set_suggestions(&mut self,enabled:bool,candidates:Vec<crate::suggestion::Candidate>,cx:&mut Context<Self>){self.cancel_ai_completion();self.completion_job=None;self.completion_query=None;self.suggestions.lock().configure(enabled,candidates);cx.notify();}
     pub fn set_completion_job(&mut self,job:Task<()>){self.completion_job=Some(job);}
     pub fn request_path_completion(&mut self,cx:&mut Context<Self>){
         if !self.suggestion_pending(){return;}
@@ -815,20 +827,51 @@ impl Terminal {
             let cwd=self.suggestion_cwd(local_shell);
             self.suggestions.lock().query(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),Instant::now())
         };
+        if query.is_none(){self.schedule_ai_completion(cx);}
         if query==self.completion_query{return;}
         self.completion_job=None;self.completion_query=query.clone();
         if let Some(query)=query{cx.emit(TerminalEvent::CompletePath(query));}
     }
     pub fn complete_path(&mut self,query:crate::suggestion::CompletionQuery,entries:Vec<shellmate_core::path_completion::Entry>,cx:&mut Context<Self>){
         if self.completion_query.as_ref()!=Some(&query){return;}
+        let matched={
+            let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
+            let term=self.term.lock();let capture=self.capture.lock();let cwd=self.suggestion_cwd(local_shell);
+            self.suggestions.lock().complete(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),query,&entries)
+        };
+        if matched{self.cancel_ai_completion();cx.notify();}else{self.schedule_ai_completion(cx);}
+    }
+    pub fn set_ai_completion_enabled(&mut self,on:bool){self.ai_completion_enabled=on;if !on{self.cancel_ai_completion();self.suggestions.lock().clear_ai();}}
+    pub(crate) fn cancel_ai_completion(&mut self){self.ai_completion_timer=None;self.ai_completion_job=None;self.ai_completion_query=None;}
+    pub fn set_ai_completion_job(&mut self,job:Task<()>){self.ai_completion_job=Some(job);}
+    fn current_ai_query(&self)->Option<crate::suggestion::AiCompletionQuery>{
+        if !self.ai_completion_enabled{return None;}
         let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
         let term=self.term.lock();let capture=self.capture.lock();let cwd=self.suggestion_cwd(local_shell);
-        if self.suggestions.lock().complete(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),query,&entries){cx.notify();}
+        self.suggestions.lock().ai_query(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),Instant::now())
+    }
+    pub fn ai_completion_current(&self,query:&crate::suggestion::AiCompletionQuery)->bool{self.current_ai_query().as_ref()==Some(query)}
+    fn schedule_ai_completion(&mut self,cx:&mut Context<Self>){
+        if !self.ai_completion_enabled||!self.suggestion_pending(){return;}
+        self.ai_completion_timer=Some(cx.spawn(async move|this,cx|{
+            cx.background_executor().timer(Duration::from_millis(650)).await;
+            this.update(cx,|this,cx|{
+                let Some(query)=this.current_ai_query()else{return};
+                if this.ai_completion_query.as_ref()==Some(&query){return;}
+                this.ai_completion_query=Some(query.clone());cx.emit(TerminalEvent::CompleteAi(query));
+            }).ok();
+        }));
+    }
+    pub fn complete_ai(&mut self,query:crate::suggestion::AiCompletionQuery,suffix:String,cx:&mut Context<Self>){
+        if !self.ai_completion_enabled||self.ai_completion_query.as_ref()!=Some(&query){return;}
+        let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
+        let term=self.term.lock();let capture=self.capture.lock();let cwd=self.suggestion_cwd(local_shell);
+        if self.suggestions.lock().complete_ai(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),query,suffix){cx.notify();}
     }
     fn suggestion_cwd(&self,local_shell:bool)->Option<String>{
         if local_shell{self.backend.as_ref().and_then(|b|b.foreground_process()).and_then(|p|p.cwd).and_then(|p|p.into_os_string().into_string().ok())}else{self.cwd.clone()}
     }
-    pub fn toggle_suggestions(&mut self,cx:&mut Context<Self>){self.completion_job=None;self.completion_query=None;self.suggestions.lock().toggle();cx.notify();}
+    pub fn toggle_suggestions(&mut self,cx:&mut Context<Self>){self.cancel_ai_completion();self.completion_job=None;self.completion_query=None;self.suggestions.lock().toggle();cx.notify();}
     pub fn suggestions_paused(&self)->bool{self.suggestions.lock().paused()}
     pub(crate) fn suggestion_pending(&self)->bool{self.suggestions.lock().needs_refresh()}
     pub fn dismiss_suggestion(&self){self.suggestions.lock().cancel();}
@@ -841,6 +884,7 @@ impl Terminal {
     pub fn debug_accept_suggestion(&mut self)->bool{self.accept_suggestion()}
     pub(crate) fn typed_input(&mut self,bytes:&[u8]){
         if self.replay{return;}
+        self.cancel_ai_completion();
         self.completion_job=None;self.completion_query=None;
         let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
         {
@@ -898,7 +942,7 @@ impl Terminal {
         self.backend.as_mut().ok_or(std::io::ErrorKind::NotConnected)?.write(bytes)
     }
 
-    fn human_interaction(&mut self){self.completion_job=None;self.completion_query=None;self.suggestions.lock().cancel();self.interaction_watch=None;self.interaction.human_input();}
+    fn human_interaction(&mut self){self.cancel_ai_completion();self.completion_job=None;self.completion_query=None;self.suggestions.lock().cancel();self.interaction_watch=None;self.interaction.human_input();}
     pub fn user_write_raw(&mut self,bytes:&[u8]){self.human_interaction();self.write_raw(bytes);}
     pub fn interaction_snapshot(&mut self,region:Option<&shellmate_core::terminal_interaction::Region>)->Result<shellmate_core::terminal_interaction::Screen,String>{
         if !self.agent_connected()&&self.ended.is_none(){return Err("终端未连接".into());}
@@ -955,6 +999,7 @@ impl Terminal {
     }
     pub fn interaction_input(&mut self,id:&str,actions:&[shellmate_core::terminal_interaction::Action],owner:Arc<shellmate_core::terminal_interaction::Controller>,cx:&mut Context<Self>)->Result<shellmate_core::terminal_interaction::InputResult,String>{self.interaction_input_guarded(id,actions,owner,&[],cx).map_err(|e|e.to_string())}
     pub fn interaction_input_guarded(&mut self,id:&str,actions:&[shellmate_core::terminal_interaction::Action],owner:Arc<shellmate_core::terminal_interaction::Controller>,guards:&[shellmate_core::terminal_interaction::Guard],cx:&mut Context<Self>)->Result<shellmate_core::terminal_interaction::InputResult,shellmate_core::terminal_interaction::InteractionError>{
+        self.cancel_ai_completion();self.dismiss_suggestion();
         use shellmate_core::terminal_interaction::{validate_actions,InputResult,InteractionError,ErrorCode};
         let result=(||{
             validate_actions(actions).map_err(|e|InteractionError::new(ErrorCode::InvalidArguments,e))?;
@@ -980,6 +1025,7 @@ impl Terminal {
     }
     pub fn paste(&mut self, text: &str) {
         if self.replay {return;}
+        self.cancel_ai_completion();
         self.completion_job=None;self.completion_query=None;
         let mode = self.paste_mode();
         let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
@@ -1098,6 +1144,7 @@ impl Terminal {
     pub(crate) fn resize_pending(&self) -> bool { self.resize_throttle.pending() }
 
     pub fn set_size(&mut self, size: TerminalSize) {
+        if self.size.cols!=size.cols||self.size.rows!=size.rows{self.cancel_ai_completion();}
         if self.size.cols!=size.cols||self.size.rows!=size.rows{self.suggestions.lock().cancel();}
         if self.size()!=size{self.interaction.signal();}
         let grid_changed = (size.cols, size.rows) != (self.size.cols, self.size.rows);

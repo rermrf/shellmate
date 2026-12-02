@@ -79,6 +79,8 @@ impl Workspace {
         let host=session.host().map_or("local",|h|h.id.as_str());
         let rows=if on&&self.hub.preferences.borrow().get(P::History){self.hub.store.borrow().suggestion_history(host).unwrap_or_default()}else{vec![]};
         session.terminal.update(cx,|t,cx|t.set_suggestions(on,rows.into_iter().map(|r|shellmate_term::suggestion::Candidate{command:r.command,cwd:r.cwd,time:r.time,uses:r.uses}).collect(),cx));
+        let ai=on&&self.hub.preferences.borrow().get(P::AiGhostSuggestions);
+        session.terminal.update(cx,|t,_|t.set_ai_completion_enabled(ai));
     }
     pub(super) fn refresh_all_terminal_suggestions(&self,cx:&mut Context<Self>){for s in &self.sessions{self.refresh_terminal_suggestions(s.id,cx);}}
     fn set_session_logging(&self, id: usize, on: bool, cx: &mut Context<Self>) {
@@ -250,10 +252,8 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        self.hub.store
-            .borrow_mut()
-            .set_preference(key, value)
-            .map_err(|e| e.to_string())?;
+        if key==P::AiGhostSuggestions{self.hub.store.borrow_mut().set_ai_completion(value).map_err(|e|e.to_string())?;}
+        else{self.hub.store.borrow_mut().set_preference(key,value).map_err(|e|e.to_string())?;}
         self.hub.preferences.borrow_mut().set(key, value);
         if key == P::RestoreOnLaunch {
             self.restore_preference_changed(value);

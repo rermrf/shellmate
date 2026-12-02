@@ -26,8 +26,18 @@ pub struct CompletionQuery {
     pub cwd: Option<String>,
     snapshot: Preview,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiCompletionQuery {
+    pub prefix: String,
+    pub cwd: Option<String>,
+    snapshot: Preview,
+}
 struct PathResult {
     query: CompletionQuery,
+    suffix: String,
+}
+struct AiResult {
+    query: AiCompletionQuery,
     suffix: String,
 }
 struct Editing {
@@ -51,6 +61,7 @@ pub(crate) struct Suggestions {
     pub last_output: Option<Instant>,
     pub visible: Option<Preview>,
     path: Option<PathResult>,
+    ai: Option<AiResult>,
 }
 fn row_text<T>(term: &Term<T>, row: Line, end: usize) -> String {
     let mut text = String::new();
@@ -94,6 +105,10 @@ fn tail_blank<T>(term: &Term<T>) -> bool {
     })
 }
 impl Suggestions {
+    pub fn clear_ai(&mut self) {
+        self.ai = None;
+        self.visible = None;
+    }
     pub fn configure(&mut self, on: bool, candidates: Vec<Candidate>) {
         self.enabled = on;
         self.candidates = if on {
@@ -123,6 +138,7 @@ impl Suggestions {
     pub fn cancel(&mut self) {
         self.revision = self.revision.wrapping_add(1);
         self.path = None;
+        self.ai = None;
         self.editing = None;
         self.semantic = None;
         self.visible = None;
@@ -130,6 +146,7 @@ impl Suggestions {
     }
     pub fn output(&mut self) {
         self.path = None;
+        self.ai = None;
         self.revision = self.revision.wrapping_add(1);
         self.last_output = Some(Instant::now());
         self.visible = None;
@@ -172,6 +189,7 @@ impl Suggestions {
     fn semantic_input<T>(&mut self, term: &Term<T>, prompt: &str) {
         self.revision = self.revision.wrapping_add(1);
         self.path = None;
+        self.ai = None;
         self.visible = None;
         self.editing = None;
         if !self.enabled() || !shell_mode(term) {
@@ -203,6 +221,7 @@ impl Suggestions {
     ) {
         self.revision = self.revision.wrapping_add(1);
         self.path = None;
+        self.ai = None;
         self.visible = None;
         if let Some(prompt) = semantic_prompt {
             if editing_input(bytes) {
@@ -331,12 +350,20 @@ impl Suggestions {
         now: Instant,
     ) -> Option<Preview> {
         let (mut snapshot, prefix) = self.input(term, allowed, now)?;
-        snapshot.suffix = self.history(&prefix, cwd).or_else(|| {
-            self.path
-                .as_ref()
-                .filter(|p| p.query.snapshot == snapshot && p.query.cwd.as_deref() == cwd)
-                .map(|p| p.suffix.clone())
-        })?;
+        snapshot.suffix = self
+            .history(&prefix, cwd)
+            .or_else(|| {
+                self.path
+                    .as_ref()
+                    .filter(|p| p.query.snapshot == snapshot && p.query.cwd.as_deref() == cwd)
+                    .map(|p| p.suffix.clone())
+            })
+            .or_else(|| {
+                self.ai
+                    .as_ref()
+                    .filter(|a| a.query.snapshot == snapshot && a.query.cwd.as_deref() == cwd)
+                    .map(|a| a.suffix.clone())
+            })?;
         Some(snapshot)
     }
     pub fn query<T>(
@@ -372,6 +399,50 @@ impl Suggestions {
             return false;
         };
         self.path = Some(PathResult { query, suffix });
+        true
+    }
+    pub fn ai_query<T>(
+        &self,
+        term: &Term<T>,
+        cwd: Option<&str>,
+        allowed: bool,
+        now: Instant,
+    ) -> Option<AiCompletionQuery> {
+        let (snapshot, prefix) = self.input(term, allowed, now)?;
+        if self.history(&prefix, cwd).is_some()
+            || self
+                .path
+                .as_ref()
+                .is_some_and(|p| p.query.snapshot == snapshot && p.query.cwd.as_deref() == cwd)
+            || !shellmate_core::inline_completion::eligible(&prefix)
+        {
+            return None;
+        }
+        Some(AiCompletionQuery {
+            prefix,
+            cwd: cwd.map(str::to_owned),
+            snapshot,
+        })
+    }
+    pub fn complete_ai<T>(
+        &mut self,
+        term: &Term<T>,
+        cwd: Option<&str>,
+        allowed: bool,
+        query: AiCompletionQuery,
+        suffix: String,
+    ) -> bool {
+        if self.ai_query(term, cwd, allowed, Instant::now()).as_ref() != Some(&query)
+            || shellmate_core::inline_completion::suffix(
+                &query.prefix,
+                &format!("{}{}", query.prefix, suffix),
+            )
+            .as_deref()
+                != Some(suffix.as_str())
+        {
+            return false;
+        }
+        self.ai = Some(AiResult { query, suffix });
         true
     }
 }
@@ -734,6 +805,70 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ai_results_are_append_only_and_yield_to_local_candidates() {
+        let (mut t, mut p, mut s) = fixture();
+        s.typed(&t, b"git log --", None, true);
+        p.advance(&mut t, b"git log --");
+        s.output();
+        quiet(&mut s);
+        let query = s
+            .ai_query(&t, Some("/project"), true, Instant::now())
+            .unwrap();
+        assert!(!s.complete_ai(
+            &t,
+            Some("/different"),
+            true,
+            query.clone(),
+            "oneline".into()
+        ));
+        assert!(!s.complete_ai(
+            &t,
+            Some("/project"),
+            true,
+            query.clone(),
+            "oneline\n".into()
+        ));
+        assert!(s.complete_ai(&t, Some("/project"), true, query.clone(), "oneline".into()));
+        assert_eq!(
+            s.preview(&t, Some("/project"), true, Instant::now())
+                .unwrap()
+                .suffix,
+            "oneline"
+        );
+        assert!(tail_blank(&t));
+        s.typed(&t, b"s", None, true);
+        assert!(!s.complete_ai(&t, Some("/project"), true, query, "oneline".into()));
+        let (mut t, mut p, mut s) = fixture();
+        s.typed(&t, b"git st", None, true);
+        p.advance(&mut t, b"git st");
+        s.output();
+        quiet(&mut s);
+        assert!(
+            s.ai_query(&t, None, true, Instant::now()).is_none(),
+            "history wins"
+        );
+        let (mut t, mut p, mut s) = fixture();
+        s.typed(&t, b"cat ./REA", None, true);
+        p.advance(&mut t, b"cat ./REA");
+        s.output();
+        quiet(&mut s);
+        let path = s.query(&t, None, true, Instant::now()).unwrap();
+        s.complete(
+            &t,
+            None,
+            true,
+            path,
+            &[shellmate_core::path_completion::Entry {
+                name: "README.md".into(),
+                directory: false,
+            }],
+        );
+        assert!(
+            s.ai_query(&t, None, true, Instant::now()).is_none(),
+            "paths win"
+        );
+    }
     #[test]
     fn paths_are_fallbacks_and_async_results_require_same_input_directory_and_revision() {
         let (mut t, mut p, mut s) = fixture();

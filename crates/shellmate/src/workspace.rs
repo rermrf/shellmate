@@ -48,6 +48,7 @@ mod productivity;
 mod multi;
 mod archive;
 mod path_completion;
+mod ai_completion;
 #[cfg(debug_assertions)]
 mod proto;
 #[cfg(debug_assertions)]
@@ -537,6 +538,7 @@ impl Workspace {
                 return;
             }
             if let TerminalEvent::CompletePath(query)=event{this.complete_terminal_path(id,query.clone(),cx);return;}
+            if let TerminalEvent::CompleteAi(query)=event{this.complete_terminal_ai(id,query.clone(),cx);return;}
             if matches!(event, TerminalEvent::Focused) {this.refresh_terminal_suggestions(id,cx);this.note_terminal_focus(id,cx);return;}
             // Background alerts: a bell, or a program asking for a notification.
             match event {

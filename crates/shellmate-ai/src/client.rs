@@ -1,4 +1,6 @@
 use crate::{AiError, CommandCard, Config, Conversation, Provider, ReasoningLevel, Risk, Timeouts};
+#[path="inline_completion.rs"]
+mod inline_completion;
 use futures::{Stream, StreamExt};
 use rig_core::serde::{Deserialize, Serialize};
 use rig_core::{

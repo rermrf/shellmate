@@ -89,9 +89,10 @@ pub enum Preference {
     LongCommandAlert,
     /// The next launch opens the windows and tabs of the last run again.
     RestoreOnLaunch,
+    AiGhostSuggestions,
 }
 impl Preference {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::CopySelection,
         Self::RightPaste,
         Self::BracketedPaste,
@@ -112,6 +113,7 @@ impl Preference {
         Self::SystemNotifications,
         Self::LongCommandAlert,
         Self::RestoreOnLaunch,
+        Self::AiGhostSuggestions,
     ];
     pub fn key(self) -> &'static str {
         match self {
@@ -126,6 +128,7 @@ impl Preference {
             Self::FollowDirectory => "follow_directory",
             Self::PromptHighlight => "prompt_highlight",
             Self::GhostSuggestions => "terminal.ghost_suggestions",
+            Self::AiGhostSuggestions => "terminal.ai_ghost_suggestions",
             Self::ReplayTimestamps => "replay_timestamps",
             Self::PreloadPanels => "preload_panels",
             Self::QuitOnWindowClose => "quit_on_window_close",
@@ -150,6 +153,7 @@ impl Preference {
             Self::FollowDirectory => "文件面板跟随终端目录",
             Self::PromptHighlight => "提示符高亮",
             Self::GhostSuggestions => "命令续写",
+            Self::AiGhostSuggestions => "AI 命令续写",
             Self::ReplayTimestamps => "回放时间",
             Self::PreloadPanels => "连接后预加载文件与监控",
             Self::QuitOnWindowClose => "关闭窗口时",
@@ -164,6 +168,7 @@ impl Preference {
     pub fn description(self) -> &'static str {
         match self {
             Self::GhostSuggestions => "优先显示同主机历史，无匹配时补全当前环境的文件路径；→ 接受但不执行，⌘⇧空格暂停当前终端",
+            Self::AiGhostSuggestions => "历史和路径无匹配时，将当前输入、目录和终端类型发送到当前 AI 服务商，可能产生费用；更换服务地址后需重新开启",
             Self::BracketedPaste => "多行粘贴不会被逐行执行",
             Self::History => "历史保存在本机，可随时清空",
             Self::HistoryShortcut => "关闭后 ⌃R 交给 shell 的反向搜索",
@@ -237,7 +242,7 @@ impl Default for Preferences {
         Self {
             close_window_with_sessions: CloseWindowWithSessions::Ask,
             terminal_font_size: TerminalFontSize::DEFAULT,
-            values: [true, true, true, true, true, false, false, true, true, true, true, true, true, false, true, true, true, true, true, true],
+            values: [true, true, true, true, true, false, false, true, true, true, true, true, true, false, true, true, true, true, true, true, false],
         }
     }
 }
@@ -288,8 +293,8 @@ mod tests {
         assert!(!prefs.get(Preference::SystemNotifications));
         // The new settings did not shift any other preference's slot or default.
         let others = Preference::ALL.iter().filter(|key| !alerts.contains(key)).count();
-        assert_eq!(others, 17);
-        assert_eq!(Preference::ALL.iter().map(|key| *key as usize).collect::<Vec<_>>(), (0..20).collect::<Vec<_>>());
+        assert_eq!(others, 18);
+        assert_eq!(Preference::ALL.iter().map(|key| *key as usize).collect::<Vec<_>>(), (0..21).collect::<Vec<_>>());
         let keys: std::collections::HashSet<_> = Preference::ALL.iter().map(|key| key.key()).collect();
         assert_eq!(keys.len(), Preference::ALL.len(), "keys are unique");
     }
@@ -397,7 +402,7 @@ mod tests {
         for key in Preference::ALL {
             assert_eq!(
                 p.get(key),
-                !matches!(key, Preference::SessionLog | Preference::AutoRecord | Preference::QuitOnWindowClose)
+                !matches!(key, Preference::SessionLog | Preference::AutoRecord | Preference::QuitOnWindowClose | Preference::AiGhostSuggestions)
             );
             s.set_preference(key, !p.get(key)).unwrap();
             assert_eq!(s.preferences().unwrap().get(key), !p.get(key));

@@ -729,7 +729,7 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         if self.terminal.read(cx).is_replay(){return;}
-        self.terminal.read(cx).dismiss_suggestion();
+        self.terminal.update(cx,|t,_|{t.cancel_ai_completion();t.dismiss_suggestion();});
         self.marked_text = (!new_text.is_empty()).then(|| new_text.to_string());
         cx.notify();
     }

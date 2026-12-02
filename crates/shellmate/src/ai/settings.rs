@@ -163,7 +163,7 @@ impl AiSettings {
     fn notify_configuration(&self, cx: &mut Context<Self>) {
         let workspace = self.workspace.clone();
         cx.defer(move |cx| {
-            workspace.update(cx, |s, cx| s.sync_ai_context(cx)).ok();
+            workspace.update(cx, |s, cx| {s.ai_completion_configuration_changed(cx);s.sync_ai_context(cx);}).ok();
         });
     }
     fn save(&mut self, w: &mut Window, cx: &mut Context<Self>) {

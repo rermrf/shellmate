@@ -424,6 +424,36 @@ async fn ghost_suggestions(cx:&mut AsyncApp,harness:Harness){
     println!("ghost suggestions: exact echo, stale output and non-executing acceptance ok");
 }
 
+async fn ai_ghost_suggestions(cx:&mut AsyncApp,harness:Harness){
+    let terminal=harness.terminal.clone();let(calls,sink)=attach(&terminal,cx);
+    let _view=cx.new(|cx|shellmate_term::TerminalView::new(terminal.clone(),shellmate_term::TerminalStyle{font_family:"Menlo".into(),fallbacks:vec![],font_size:gpui::px(13.),line_height:1.4,palette:TerminalPalette::dark()},cx));
+    terminal.update(cx,|t,cx|t.set_suggestions(true,vec![],cx));
+    sink.output(b"\x1b]133;A\x07custom> \x1b]133;B\x07");harness.settle(cx).await;
+    terminal.update(cx,|t,_|t.debug_type(b"git log --"));sink.output(b"git log --");
+    cx.background_executor().timer(Duration::from_millis(1000)).await;
+    assert!(!harness.take_events().iter().any(|e|matches!(e,TerminalEvent::CompleteAi(_))),"AI is off by default");
+    terminal.update(cx,|t,_|t.set_ai_completion_enabled(true));
+    terminal.update(cx,|t,_|t.debug_type(b"o"));sink.output(b"o");
+    cx.background_executor().timer(Duration::from_millis(1000)).await;
+    let query=harness.take_events().into_iter().find_map(|e|if let TerminalEvent::CompleteAi(q)=e{Some(q)}else{None}).expect("automatic AI fallback");
+    terminal.update(cx,|t,cx|t.complete_ai(query.clone(),"neline".into(),cx));
+    assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()).as_deref(),Some("neline"));
+    assert!(!harness.shows(cx,"oneline"));
+    assert!(terminal.update(cx,|t,_|t.debug_accept_suggestion()));
+    assert!(calls.lock().unwrap().writes.ends_with(b"neline"));assert!(!calls.lock().unwrap().writes.contains(&b'\r'));
+    terminal.update(cx,|t,cx|t.complete_ai(query,"obsolete".into(),cx));assert!(terminal.read_with(cx,|t,_|t.debug_suggestion()).is_none());
+    // A pending network task is dropped immediately when typing resumes.
+    struct Dropped(Arc<std::sync::atomic::AtomicBool>);
+    impl Drop for Dropped{fn drop(&mut self){self.0.store(true,std::sync::atomic::Ordering::SeqCst);}}
+    let stopped=Arc::new(std::sync::atomic::AtomicBool::new(false));let signal=Dropped(stopped.clone());
+    let job=cx.spawn(async move|cx|{let _signal=signal;cx.background_executor().timer(Duration::from_secs(30)).await;});
+    terminal.update(cx,|t,_|t.set_ai_completion_job(job));harness.settle(cx).await;
+    terminal.update(cx,|t,_|t.debug_type(b"x"));harness.settle(cx).await;
+    assert!(stopped.load(std::sync::atomic::Ordering::SeqCst));
+    terminal.update(cx,|t,_|t.set_ai_completion_enabled(false));
+    println!("AI ghost: opt-in, automatic fallback, append without Enter and cancellation ok");
+}
+
 async fn ghost_real_shell(cx:&mut AsyncApp,harness:Harness){
     let temp=tempfile::tempdir().unwrap();let terminal=harness.terminal.clone();
     let program=shellmate_core::Program{executable:"/bin/zsh".into(),args:vec!["-f".into()],cwd:Some(temp.path().into()),env:[("ZDOTDIR".into(),shellmate_core::Secret::new(temp.path().to_string_lossy().to_string()))].into()};
@@ -595,10 +625,10 @@ fn main() {
         let title = Harness::new(cx);
         let closing = Harness::new(cx);
         let focusing = Harness::new(cx);
-        let ghost=Harness::new(cx);let ghost_real=Harness::new(cx);let integrated=Harness::new(cx);
+        let ghost=Harness::new(cx);let ghost_real=Harness::new(cx);let integrated=Harness::new(cx);let ai_ghost=Harness::new(cx);
         let interacting=Harness::new(cx);let real=Harness::new(cx);let managed=Harness::new(cx);
         cx.spawn(async move |cx| {
-            ghost_suggestions(cx,ghost).await;ghost_real_shell(cx,ghost_real).await;integrated_editing(cx,integrated).await;
+            ghost_suggestions(cx,ghost).await;ai_ghost_suggestions(cx,ai_ghost).await;ghost_real_shell(cx,ghost_real).await;integrated_editing(cx,integrated).await;
             run(cx, lifecycle).await;
             connecting(cx, progress).await;
             titles(cx, title).await;

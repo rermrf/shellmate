@@ -68,6 +68,22 @@ impl Settings {
     }
 }
 impl HostStore {
+    /// This opt-in only covers inline command context, separately from chat disclosure.
+    pub fn set_ai_completion(&mut self,enabled:bool)->Result<()>{
+        let destination=if enabled{
+            let settings=self.ai_settings()?;
+            if !settings.configured(){return Err(crate::StoreError::Corrupt("请先配置 AI 服务商和模型".into()));}
+            Some(settings.provider.destination().map_err(|_|crate::StoreError::Corrupt("AI 服务地址无效".into()))?)
+        }else{None};
+        let tx=self.conn.transaction()?;
+        tx.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",params![crate::Preference::AiGhostSuggestions.key(),if enabled{"1"}else{"0"}])?;
+        if let Some(destination)=destination{tx.execute("INSERT INTO settings VALUES('terminal.ai_completion_destination',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[destination])?;}
+        tx.commit()?;Ok(())
+    }
+    pub fn ai_completion_allowed(&self,settings:&Settings)->Result<bool>{
+        Ok(self.setting(crate::Preference::AiGhostSuggestions.key())?.as_deref()==Some("1")
+            &&settings.provider.destination().ok().is_some_and(|destination|self.setting("terminal.ai_completion_destination").ok().flatten().as_deref()==Some(destination.as_str())))
+    }
     /// Snapshot effective per-model budgets without changing provider, URL, key or global limits.
     pub fn subagent_config(
         &self,
@@ -160,6 +176,20 @@ pub(super) fn save_limits(tx: &Transaction<'_>, s: &Settings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inline_completion_requires_explicit_opt_in_for_current_destination(){
+        let mut db=HostStore::open_in_memory().unwrap();
+        assert!(!db.preferences().unwrap().get(crate::Preference::AiGhostSuggestions));
+        assert!(db.set_ai_completion(true).is_err());
+        let mut settings=Settings{model:"fixture".into(),..Default::default()};db.save_ai_settings(&settings).unwrap();
+        assert!(!db.ai_completion_allowed(&settings).unwrap());
+        db.set_ai_completion(true).unwrap();assert!(db.ai_completion_allowed(&settings).unwrap());
+        assert!(!db.ai_disclosed(&settings.provider.destination().unwrap()).unwrap(),"inline opt-in must not authorize chat/screen sharing");
+        settings.provider=shellmate_ai::Provider::OpenAiCompatible{base_url:"https://different.example/v1".into()};db.save_ai_settings(&settings).unwrap();
+        assert!(!db.ai_completion_allowed(&settings).unwrap());
+        db.set_ai_completion(true).unwrap();assert!(db.ai_completion_allowed(&settings).unwrap());
+        db.set_ai_completion(false).unwrap();assert!(!db.ai_completion_allowed(&settings).unwrap());
+    }
     #[test]
     fn roundtrip_models_providers_globals_and_auto() {
         let mut db = HostStore::open_in_memory().unwrap();

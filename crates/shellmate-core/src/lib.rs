@@ -9,6 +9,7 @@ pub mod terminal_interaction;
 pub mod program;
 pub mod shell_integration;
 pub mod path_completion;
+pub mod inline_completion;
 pub use program::Program;
 #[cfg(any(test, feature = "test-support"))]
 pub mod sample;

@@ -201,6 +201,9 @@ impl HostStore {
             tx.execute("INSERT INTO settings VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value", params![key, value])?;
         }
         settings::save_limits(&tx, s)?;
+        // Automatic inline context sharing is authorized for one destination.
+        // A new address must be enabled explicitly, even if chat was disclosed.
+        tx.execute("UPDATE settings SET value='0' WHERE key='terminal.ai_ghost_suggestions' AND COALESCE((SELECT value FROM settings WHERE key='terminal.ai_completion_destination'),'')<>?1",[s.provider.destination().map_err(|_|StoreError::Corrupt("AI Base URL 无效".into()))?])?;
         tx.commit()?;
         Ok(())
     }

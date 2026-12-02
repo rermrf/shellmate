@@ -8,6 +8,8 @@ use rig_core::{
 use serde_json::{Value, json};
 use shellmate_ai::*;
 use std::time::Duration;
+#[path="providers/inline_completion.rs"]
+mod inline_completion;
 fn config(anthropic: bool) -> Config {
     Config {
         provider: if anthropic {
