@@ -479,6 +479,79 @@ async fn ghost_real_shell(cx:&mut AsyncApp,harness:Harness){
     println!("ghost suggestions: real zsh standard and colored symbol prompts; append and explicit Enter ok");
 }
 
+async fn integrated_editing(cx:&mut AsyncApp,harness:Harness){
+    let terminal=harness.terminal.clone();
+    for (shell,remote) in [("/bin/zsh",false),("/bin/bash",false),("/bin/zsh",true),("/bin/bash",true)] {
+        terminal.update(cx,|t,cx|t.wipe(cx));
+        let home=tempfile::tempdir().unwrap();
+        let files=(!remote).then(||shellmate_core::shell_integration::StartupFiles::create().unwrap());
+        let zsh=shell.ends_with("zsh");
+        let rc=if zsh{".zshrc"}else{".bashrc"};
+        let config=if zsh {"PS1=$'%F{6}project%f on main\\n%F{5}custom prompt ❯%f '\nHISTSIZE=100\nSAVEHIST=0\nbindkey -e\n"}
+            else {"PS1='custom prompt ❯ '\nHISTFILE=/dev/null\nHISTSIZE=100\nset -o emacs\n"};
+        std::fs::write(home.path().join(rc),config).unwrap();
+        std::fs::write(home.path().join(".bash_profile"),"source \"$HOME/.bashrc\"\n").unwrap();
+        let mut env:std::collections::BTreeMap<String,shellmate_core::Secret>=[
+            ("HOME",home.path().to_string_lossy().into_owned()),("TMPDIR",home.path().to_string_lossy().into_owned()),("SHELL",shell.into()),
+            ("TERM","xterm-256color".into()),("LANG","en_US.UTF-8".into()),("BASH_SILENCE_DEPRECATION_WARNING","1".into()),
+        ].into_iter().map(|(k,v)|(k.into(),shellmate_core::Secret::new(v))).collect();
+        if let Some(files)=&files {
+        env.insert("SHELLMATE_INIT_DIR".into(),shellmate_core::Secret::new(files.path().to_string_lossy().into_owned()));
+        if zsh {
+            env.insert("ZDOTDIR".into(),shellmate_core::Secret::new(files.path().to_string_lossy().into_owned()));
+            env.insert("SHELLMATE_ORIGINAL_ZDOTDIR_SET".into(),shellmate_core::Secret::new("x"));
+            env.insert("SHELLMATE_ORIGINAL_ZDOTDIR".into(),shellmate_core::Secret::new(home.path().to_string_lossy().into_owned()));
+        }else{env.insert("SHELLMATE_LOGIN_SHELL".into(),shellmate_core::Secret::new("0"));}
+        } else { env.insert("ZDOTDIR".into(),shellmate_core::Secret::new(home.path().to_string_lossy().into_owned())); }
+        let args=if remote {vec!["-c".into(),shellmate_core::shell_integration::remote_command()]}
+            else if zsh{vec!["-i".into()]}else{vec!["--rcfile".into(),files.as_ref().unwrap().path().join("bashrc").to_string_lossy().into_owned(),"-i".into()]};
+        let program=shellmate_core::Program{executable:if remote{"/bin/sh".into()}else{shell.into()},args,cwd:Some(home.path().into()),env};
+        terminal.update(cx,|t,cx|{t.attach(|sink,dims|{let exit=sink.clone();Ok(Box::new(shellmate_term::LocalPty::spawn_program(&program,dims,move|b|sink.output(b),move|c|exit.exited(c))?))},cx);});
+        harness.wait_for_text(cx,"custom prompt ❯").await;
+        cx.background_executor().timer(Duration::from_millis(180)).await;
+        assert!(files.as_ref().is_none_or(|f|!f.path().exists()),"bootstrap cleaned: {shell}");
+        assert!(std::fs::read_dir(home.path()).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with("shellmate-shell.")),"remote bootstrap cleaned");
+        terminal.update(cx,|t,cx|t.set_suggestions(true,vec![shellmate_term::suggestion::Candidate{command:"echo RECALL suffix".into(),cwd:None,time:1,uses:1}],cx));
+        terminal.update(cx,|t,_|t.paste("echo REC"));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()),Some("ALL suffix".into()),"paste {shell}");
+        terminal.update(cx,|t,_|t.debug_type(b"\x1b[D"));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        assert!(terminal.read_with(cx,|t,_|t.debug_suggestion()).is_none(),"middle cursor {shell}");
+        terminal.update(cx,|t,_|t.debug_type(b"\x05"));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()),Some("ALL suffix".into()),"back to end {shell}");
+        // Submit a shorter command and recall it through the shell's own history.
+        terminal.update(cx,|t,_|t.debug_type(b"\r"));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        terminal.update(cx,|t,_|t.debug_type(b"\x1b[A"));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()),Some("ALL suffix".into()),"history {shell}");
+        let before=terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().filter(|l|l.trim()=="RECALL suffix").count());
+        assert!(terminal.update(cx,|t,_|t.debug_accept_suggestion()));
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+        assert_eq!(terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().filter(|l|l.trim()=="RECALL suffix").count()),before,"accepting must not execute: {shell}");
+        terminal.update(cx,|t,_|t.debug_type(b"\r"));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        assert!(terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().filter(|l|l.trim()=="RECALL suffix").count())>before,"explicit Enter executes: {shell}");
+        // Continuation and builtin read prompts are not primary command input.
+        terminal.update(cx,|t,_|t.debug_type(b"echo '\r"));
+        cx.background_executor().timer(Duration::from_millis(120)).await;
+        terminal.update(cx,|t,_|t.debug_type(b"echo REC"));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        assert!(terminal.read_with(cx,|t,_|t.debug_suggestion()).is_none(),"continuation {shell}");
+        terminal.update(cx,|t,_|t.debug_type(b"\x03"));
+        cx.background_executor().timer(Duration::from_millis(120)).await;
+        terminal.update(cx,|t,_|t.input(b"printf 'Question: '; read answer\r"));
+        cx.background_executor().timer(Duration::from_millis(120)).await;
+        terminal.update(cx,|t,_|t.debug_type(b"echo REC"));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        assert!(terminal.read_with(cx,|t,_|t.debug_suggestion()).is_none(),"builtin read {shell}");
+        terminal.update(cx,|t,cx|t.disconnect("test complete",cx));
+    }
+    println!("shell integration: real zsh/bash paste, history, cursor recovery, continuation and read prompts ok");
+}
+
 fn main() {
     if std::env::var_os("SHELLMATE_GUI_TESTS").is_none() {
         println!("terminal_session: skipped (set SHELLMATE_GUI_TESTS=1 to run; needs a macOS login session)");
@@ -500,10 +573,10 @@ fn main() {
         let title = Harness::new(cx);
         let closing = Harness::new(cx);
         let focusing = Harness::new(cx);
-        let ghost=Harness::new(cx);let ghost_real=Harness::new(cx);
+        let ghost=Harness::new(cx);let ghost_real=Harness::new(cx);let integrated=Harness::new(cx);
         let interacting=Harness::new(cx);let real=Harness::new(cx);let managed=Harness::new(cx);
         cx.spawn(async move |cx| {
-            ghost_suggestions(cx,ghost).await;ghost_real_shell(cx,ghost_real).await;
+            ghost_suggestions(cx,ghost).await;ghost_real_shell(cx,ghost_real).await;integrated_editing(cx,integrated).await;
             run(cx, lifecycle).await;
             connecting(cx, progress).await;
             titles(cx, title).await;

@@ -506,10 +506,10 @@ pub async fn connect_attempt(
         let Some((first, dims)) = tabs.next() else {
             return Err(SshError::Unsupported("没有需要连接的会话".into()));
         };
-        let (connection, shell) = Connection::connect_with_shell(route, options, dims).await?;
+        let (connection,shell) = Connection::connect_with_integrated_shell(route, options, dims).await?;
         let mut shells = vec![(first, shell)];
         for (id, dims) in tabs {
-            shells.push((id, connection.open_shell(dims).await?));
+            shells.push((id, connection.open_integrated_shell(dims).await?));
         }
         Ok((connection, shells))
     };

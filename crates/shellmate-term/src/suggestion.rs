@@ -25,12 +25,17 @@ struct Editing {
     row: Line,
     expected: String,
 }
+struct SemanticEditing {
+    prompt: String,
+    after_revision: u64,
+}
 #[derive(Default)]
 pub(crate) struct Suggestions {
     enabled: bool,
     paused: bool,
     candidates: Vec<Candidate>,
     editing: Option<Editing>,
+    semantic: Option<SemanticEditing>,
     last_input: Option<Instant>,
     pub revision: u64,
     pub last_output: Option<Instant>,
@@ -52,7 +57,7 @@ fn row_text<T>(term: &Term<T>, row: Line, end: usize) -> String {
     }
     text
 }
-fn usable<T>(term: &Term<T>) -> bool {
+fn shell_mode<T>(term: &Term<T>) -> bool {
     !term
         .mode()
         .intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE | TermMode::INSERT)
@@ -60,6 +65,9 @@ fn usable<T>(term: &Term<T>) -> bool {
         && !term.grid().cursor.input_needs_wrap
         && term.grid().display_offset() == 0
         && term.selection.is_none()
+}
+fn usable<T>(term: &Term<T>) -> bool {
+    shell_mode(term)
         && (term.grid().cursor.point.line.0 == 0
             || !term.grid()[Line(term.grid().cursor.point.line.0 - 1)][Column(term.columns() - 1)]
                 .flags
@@ -99,10 +107,11 @@ impl Suggestions {
         self.enabled && !self.paused
     }
     pub fn needs_refresh(&self) -> bool {
-        self.enabled() && self.editing.is_some()
+        self.enabled() && (self.editing.is_some() || self.semantic.is_some())
     }
     pub fn cancel(&mut self) {
         self.editing = None;
+        self.semantic = None;
         self.visible = None;
         self.last_input = None;
     }
@@ -126,6 +135,48 @@ impl Suggestions {
             }
         }
     }
+    pub fn observe_input<T>(&mut self, term: &Term<T>, prompt: Option<&str>) {
+        if let Some(edit) = &mut self.semantic {
+            if term
+                .mode()
+                .intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE)
+            {
+                self.cancel();
+            } else if let Some(prompt) = prompt {
+                edit.prompt = prompt.into();
+            } else {
+                // A theme can redraw A and B in different output chunks. Keep
+                // the user's edit armed, but hide until the new B is complete.
+                self.visible = None;
+            }
+        } else {
+            self.observe(term);
+        }
+    }
+    /// Recompute from the real input region after shell edits, never from an
+    /// assumed key-to-character mapping (readline/ZLE keymaps belong to the shell).
+    fn semantic_input<T>(&mut self, term: &Term<T>, prompt: &str) {
+        self.visible = None;
+        self.editing = None;
+        if !self.enabled() || !shell_mode(term) {
+            self.cancel();
+            return;
+        }
+        self.semantic = Some(SemanticEditing {
+            prompt: prompt.into(),
+            after_revision: self.revision,
+        });
+        self.last_input = Some(Instant::now());
+    }
+    pub fn pasted<T>(&mut self, term: &Term<T>, prompt: Option<&str>, text: &str) {
+        if let Some(prompt) =
+            prompt.filter(|_| !text.is_empty() && !text.chars().any(char::is_control))
+        {
+            self.semantic_input(term, prompt);
+        } else {
+            self.cancel();
+        }
+    }
     /// Called only for physical keyboard/IME commits, never agent or paste input.
     pub fn typed<T>(
         &mut self,
@@ -135,6 +186,15 @@ impl Suggestions {
         local_shell: bool,
     ) {
         self.visible = None;
+        if let Some(prompt) = semantic_prompt {
+            if editing_input(bytes) {
+                self.semantic_input(term, prompt);
+            } else {
+                self.cancel();
+            }
+            return;
+        }
+        self.semantic = None;
         if !self.enabled() || !usable(term) {
             self.cancel();
             return;
@@ -199,7 +259,7 @@ impl Suggestions {
         allowed: bool,
         now: Instant,
     ) -> Option<Preview> {
-        if !self.enabled() || !allowed || !usable(term) || !tail_blank(term) {
+        if !self.enabled() || !allowed || !shell_mode(term) || !tail_blank(term) {
             return None;
         }
         if self
@@ -211,31 +271,77 @@ impl Suggestions {
         {
             return None;
         }
-        let edit = self.editing.as_ref()?;
         let cursor = term.grid().cursor.point;
-        if edit.row != cursor.line || edit.expected.chars().count() < 2 {
-            return None;
-        }
-        let line = row_text(term, cursor.line, cursor.column.0);
-        if line.strip_prefix(&edit.prompt) != Some(edit.expected.as_str())
-            || !eligible(&edit.expected)
-        {
+        let (line, prefix) = if let Some(edit) = &self.semantic {
+            if self.revision == edit.after_revision {
+                return None;
+            }
+            let line = crate::history::input_line(term)?;
+            let prefix = line.strip_prefix(&edit.prompt)?.to_string();
+            (line, prefix)
+        } else {
+            let edit = self.editing.as_ref()?;
+            if !usable(term) || edit.row != cursor.line {
+                return None;
+            }
+            let line = row_text(term, cursor.line, cursor.column.0);
+            if line.strip_prefix(&edit.prompt) != Some(edit.expected.as_str()) {
+                return None;
+            }
+            (line, edit.expected.clone())
+        };
+        if prefix.chars().count() < 2 || !eligible(&prefix) {
             return None;
         }
         let candidate = self
             .candidates
             .iter()
-            .filter(|c| {
-                c.command.len() > edit.expected.len() && c.command.starts_with(&edit.expected)
-            })
+            .filter(|c| c.command.len() > prefix.len() && c.command.starts_with(&prefix))
             .max_by_key(|c| (cwd.is_some() && c.cwd.as_deref() == cwd, c.time, c.uses))?;
         Some(Preview {
-            suffix: candidate.command[edit.expected.len()..].into(),
+            suffix: candidate.command[prefix.len()..].into(),
             prefix: line,
             cursor,
             revision: self.revision,
         })
     }
+}
+fn editing_input(bytes: &[u8]) -> bool {
+    matches!(
+        bytes,
+        b"\x01"
+            | b"\x02"
+            | b"\x04"
+            | b"\x05"
+            | b"\x06"
+            | b"\x08"
+            | b"\x09"
+            | b"\x0b"
+            | b"\x0e"
+            | b"\x10"
+            | b"\x15"
+            | b"\x17"
+            | b"\x19"
+            | b"\x7f"
+            | b"\x1b[A"
+            | b"\x1b[B"
+            | b"\x1b[C"
+            | b"\x1b[D"
+            | b"\x1b[H"
+            | b"\x1b[F"
+            | b"\x1bOA"
+            | b"\x1bOB"
+            | b"\x1bOC"
+            | b"\x1bOD"
+            | b"\x1bOH"
+            | b"\x1bOF"
+            | b"\x1b[3~"
+            | b"\x1b[1~"
+            | b"\x1b[4~"
+            | b"\x1bb"
+            | b"\x1bf"
+    ) || std::str::from_utf8(bytes)
+        .is_ok_and(|s| !s.is_empty() && s.len() <= 8192 && !s.chars().any(char::is_control))
 }
 fn eligible(text: &str) -> bool {
     text.len() <= 8192 && !text.chars().any(char::is_control) && crate::history::recordable(text)
@@ -327,7 +433,7 @@ mod tests {
         s.typed(&t, b"git", None, false);
         assert!(s.editing.is_none());
         s.typed(&t, b"git", Some("user@host:~$ "), false);
-        assert!(s.editing.is_some());
+        assert!(s.semantic.is_some());
         s.typed(&t, b"\x1b[A", None, true);
         assert!(s.editing.is_none());
     }
@@ -452,5 +558,110 @@ mod tests {
             s.typed(&t, b"codex", None, true);
             assert!(!s.needs_refresh(), "{prompt}");
         }
+    }
+
+    #[test]
+    fn semantic_edits_resume_after_history_navigation_deletion_and_paste() {
+        let (mut t, mut p, mut s) = fixture();
+        let prompt = Some("user@host:~$ ");
+        // History recall is interpreted by the remote shell; only its echo is used.
+        s.typed(&t, b"\x1b[A", prompt, false);
+        quiet(&mut s);
+        assert!(s.preview(&t, None, true, Instant::now()).is_none());
+        p.advance(&mut t, b"git st");
+        s.output();
+        s.observe_input(&t, prompt);
+        quiet(&mut s);
+        assert_eq!(
+            s.preview(&t, Some("/project"), true, Instant::now())
+                .unwrap()
+                .suffix,
+            "atus --short"
+        );
+        s.typed(&t, b"\x1b[D", prompt, false);
+        p.advance(&mut t, b"\x1b[D");
+        s.output();
+        s.observe_input(&t, prompt);
+        quiet(&mut s);
+        assert!(s.preview(&t, None, true, Instant::now()).is_none());
+        s.typed(&t, b"\x05", prompt, false);
+        p.advance(&mut t, b"\x1b[C");
+        s.output();
+        s.observe_input(&t, prompt);
+        quiet(&mut s);
+        assert!(s.preview(&t, None, true, Instant::now()).is_some());
+        s.typed(&t, b"\x15", prompt, false);
+        p.advance(&mut t, b"\x1b[6D\x1b[K");
+        s.output();
+        s.observe_input(&t, prompt);
+        s.pasted(&t, prompt, "git sta");
+        quiet(&mut s);
+        assert!(s.preview(&t, None, true, Instant::now()).is_none());
+        p.advance(&mut t, b"git sta");
+        s.output();
+        s.observe_input(&t, prompt);
+        quiet(&mut s);
+        assert_eq!(
+            s.preview(&t, Some("/project"), true, Instant::now())
+                .unwrap()
+                .suffix,
+            "tus --short"
+        );
+        s.typed(&t, b"\r", prompt, false);
+        assert!(!s.needs_refresh(), "submitted commands cannot keep a ghost");
+        s.pasted(&t, prompt, "git\nstatus");
+        assert!(!s.needs_refresh());
+    }
+
+    #[test]
+    fn semantic_input_can_wrap_but_cannot_insert_into_a_previous_wrapped_row() {
+        let (mut t, mut p, mut s) = fixture();
+        let prefix = format!("echo {}", "a".repeat(t.columns()));
+        s.configure(
+            true,
+            vec![Candidate {
+                command: format!("{prefix} done"),
+                cwd: None,
+                time: 1,
+                uses: 1,
+            }],
+        );
+        s.pasted(&t, Some("user@host:~$ "), &prefix);
+        p.advance(&mut t, prefix.as_bytes());
+        s.output();
+        s.observe_input(&t, Some("user@host:~$ "));
+        quiet(&mut s);
+        assert_eq!(
+            s.preview(&t, None, true, Instant::now()).unwrap().suffix,
+            " done"
+        );
+        p.advance(&mut t, b"\x1b[1A");
+        s.output();
+        quiet(&mut s);
+        assert!(s.preview(&t, None, true, Instant::now()).is_none());
+        s.cancel();
+        assert!(!s.needs_refresh());
+    }
+
+    #[test]
+    fn semantic_tracking_survives_a_prompt_redraw_split_between_a_and_b() {
+        let (mut t, mut p, mut s) = fixture();
+        s.typed(&t, b"\x1b[A", Some("user@host:~$ "), false);
+        p.advance(&mut t, b"\r\x1b[K");
+        s.output();
+        s.observe_input(&t, None);
+        quiet(&mut s);
+        assert!(s.needs_refresh());
+        assert!(s.preview(&t, None, false, Instant::now()).is_none());
+        p.advance(&mut t, b"new prompt: git st");
+        s.output();
+        s.observe_input(&t, Some("new prompt: "));
+        quiet(&mut s);
+        assert_eq!(
+            s.preview(&t, Some("/project"), true, Instant::now())
+                .unwrap()
+                .suffix,
+            "atus --short"
+        );
     }
 }

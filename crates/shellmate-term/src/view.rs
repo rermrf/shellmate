@@ -247,7 +247,8 @@ impl TerminalView {
     /// field is focused) lets the key keep its normal meaning.
     fn send_focused(&mut self, bytes: &[u8], window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_handle.is_focused(window) && self.marked_text.is_none() {
-            self.terminal.update(cx, |t, _| t.input(bytes));
+            self.terminal.update(cx, |t, _| t.typed_input(bytes));
+            self.refresh_suggestion_later(cx);
         } else {
             cx.propagate();
         }

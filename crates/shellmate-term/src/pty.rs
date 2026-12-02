@@ -61,6 +61,7 @@ pub struct LocalPty {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
     killer: Box<dyn ChildKiller + Send + Sync>,
+    _integration: Option<shellmate_core::shell_integration::StartupFiles>,
 }
 
 impl LocalPty {
@@ -73,7 +74,10 @@ impl LocalPty {
         on_exit: impl FnOnce(Option<u32>) + Send + 'static,
     ) -> Result<Self> {
         let mut cmd = CommandBuilder::new(options.shell_path());
-        if options.login {
+        let integration = Self::integrate(&mut cmd, options.login).unwrap_or_else(|_| {
+            log::warn!("shell integration startup unavailable; using ordinary shell"); None
+        });
+        if integration.is_none() && options.login {
             cmd.arg("-l");
         }
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -89,7 +93,29 @@ impl LocalPty {
             cmd.env("LANG", "en_US.UTF-8");
         }
 
-        Self::spawn_builder(cmd, dims, on_output, on_exit)
+        let mut pty = Self::spawn_builder(cmd, dims, on_output, on_exit)?;
+        pty._integration = integration;
+        Ok(pty)
+    }
+
+    fn integrate(cmd: &mut CommandBuilder, login: bool) -> std::io::Result<Option<shellmate_core::shell_integration::StartupFiles>> {
+        let name = cmd.get_argv().first().and_then(|p|std::path::Path::new(p).file_name()).and_then(|n|n.to_str()).unwrap_or("");
+        if !matches!(name,"zsh"|"bash") || cmd.get_env("SHELLMATE_SHELL_INTEGRATION")==Some(std::ffi::OsStr::new("0")) { return Ok(None); }
+        let zsh=name=="zsh";
+        let files=shellmate_core::shell_integration::StartupFiles::create()?;
+        cmd.env("SHELLMATE_INIT_DIR", files.path());
+        if zsh {
+            let original=cmd.get_env("ZDOTDIR").map(std::ffi::OsStr::to_owned);
+            cmd.env("SHELLMATE_ORIGINAL_ZDOTDIR_SET",if original.is_some(){"x"}else{""});
+            cmd.env("SHELLMATE_ORIGINAL_ZDOTDIR",original.unwrap_or_default());
+            cmd.env("ZDOTDIR",files.path());
+            if login { cmd.arg("-l"); }
+        } else {
+            cmd.env("SHELLMATE_LOGIN_SHELL",if login{"1"}else{"0"});
+            cmd.arg("--rcfile");cmd.arg(files.path().join("bashrc"));
+            cmd.arg("-i");
+        }
+        Ok(Some(files))
     }
 
     /// Launch an external transport client using the same PTY path as shells.
@@ -180,6 +206,7 @@ impl LocalPty {
             return Err(e.into());
         }
         Ok(Self {
+            _integration:None,
             owned_program:false,
             running,
             pid,
@@ -324,6 +351,27 @@ fn process_info(_pid: i32) -> Option<ProcessInfo> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn integrated_local_startup_keeps_the_foreground_shell_and_reports_markers() {
+        for shell in ["/bin/zsh","/bin/bash"] {
+            let home=tempfile::tempdir().unwrap();
+            for file in [".zshrc",".bash_profile"] { std::fs::write(home.path().join(file),"PS1='integration ready ❯ '\n").unwrap(); }
+            let mut command=CommandBuilder::new(shell);
+            command.env_clear();command.cwd(home.path());
+            command.env("HOME",home.path());command.env("ZDOTDIR",home.path());
+            command.env("PATH","/usr/bin:/bin");command.env("TERM","xterm-256color");
+            let files=LocalPty::integrate(&mut command,true).unwrap().unwrap();
+            let (tx,rx)=mpsc::channel();
+            let mut pty=LocalPty::spawn_builder(command,PtyDims::default(),move|b|{let _=tx.send(b.to_vec());},|_|{}).unwrap();
+            let mut bytes=Vec::new();
+            while !bytes.windows(7).any(|s|s==b"\x1b]133;B") { bytes.extend(rx.recv_timeout(Duration::from_secs(3)).unwrap()); }
+            #[cfg(target_os="macos")]
+            assert!(pty.shell_in_foreground(),"integration preserves original shell identity");
+            assert!(!files.path().exists());
+            pty.close();
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn startup_never_exposes_parent_name_and_foreground_jobs_still_update() {

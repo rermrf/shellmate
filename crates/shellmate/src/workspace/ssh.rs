@@ -1005,7 +1005,7 @@ impl Workspace {
             return self.connect_separately(session_id, "SSH 运行时未能启动", window, cx);
         };
         let dims = terminal.read(cx).size().dims();
-        let join = runtime.spawn(async move { connection.open_shell(dims).await });
+        let join = runtime.spawn(async move { connection.open_integrated_shell(dims).await });
         let abort = join.abort_handle();
         let task = cx.spawn(async move |_, cx| {
             let outcome = join.await;

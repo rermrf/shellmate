@@ -250,6 +250,14 @@ fn text_until<T>(term: &Term<T>, end: Point) -> String {
     text
 }
 
+/// Current logical input prefix, including soft wraps, but never text after the
+/// cursor. A wrapped continuation below the cursor means it is not at line end.
+pub(crate) fn input_line<T>(term:&Term<T>)->Option<String>{
+    let point=term.grid().cursor.point;
+    if term.grid()[point.line][Column(term.columns()-1)].flags.contains(Flags::WRAPLINE){return None;}
+    Some(text_until(term,point))
+}
+
 fn start<T>(term: &Term<T>) -> Start {
     let mut point = term.grid().cursor.point;
     if term.grid().cursor.input_needs_wrap {

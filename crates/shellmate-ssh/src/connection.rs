@@ -48,6 +48,7 @@ pub(crate) struct Inner {
     pub handle: Handle<ClientHandler>,
     pub shared: Arc<Shared>,
     pub runtime: runtime::Handle,
+    shell_integration: tokio::sync::OnceCell<bool>,
     /// Every hop from the first jump host to this one.
     hops: Vec<HopInfo>,
     peer: Option<SocketAddr>,
@@ -104,6 +105,16 @@ impl Connection {
             .await
     }
 
+    /// Connect and open the initial integrated shell within one watchdog budget.
+    pub async fn connect_with_integrated_shell(route:Route,options:ConnectOptions,dims:PtyDims)->Result<(Connection,PendingShell),SshError>{
+        let watchdog=Watchdog::new(options.connect_watchdog);
+        watchdog.guard(async{
+            let connection=Self::connect_hops(route,&options,&watchdog).await?;
+            let shell=connection.open_integrated_shell(dims).await?;
+            Ok((connection,shell))
+        }).await
+    }
+
     async fn connect_hops(route: Route, options: &ConnectOptions, watchdog: &Watchdog) -> Result<Connection, SshError> {
         let runtime = runtime::Handle::try_current().map_err(|_| SshError::Connect {
             host: route.target.host.clone(),
@@ -149,6 +160,24 @@ impl Connection {
     /// so the caller can attach a sink first.
     pub async fn open_shell(&self, dims: PtyDims) -> Result<PendingShell, SshError> {
         Watchdog::new(self.inner.watchdog_limit).guard(PendingShell::open(self.clone(), dims)).await
+    }
+    /// Open a zsh/bash session with temporary prompt markers when the server
+    /// permits exec. Unsupported/restricted servers retain the ordinary shell.
+    pub async fn open_integrated_shell(&self, dims:PtyDims)->Result<PendingShell,SshError>{
+        if std::env::var_os("SHELLMATE_SHELL_INTEGRATION").is_some_and(|v|v=="0") {return self.open_shell(dims).await;}
+        let supported=self.inner.shell_integration.get_or_init(||async{
+            self.exec_with(shellmate_core::shell_integration::PROBE,crate::ExecOptions{timeout:Duration::from_secs(2),max_output:4096}).await
+                .is_ok_and(|p|p.status.success()&&!p.truncated&&p.stdout_text().lines().any(|s|s=="SHELLMATE_SHELL_V1"))
+        }).await;
+        if *supported {
+            let command=shellmate_core::shell_integration::remote_command();
+            match self.open_pty_command(dims,&command).await {
+                Ok(shell)=>return Ok(shell),
+                Err(SshError::Channel(_))=>{},
+                Err(error)=>return Err(error),
+            }
+        }
+        self.open_shell(dims).await
     }
     /// Start a program on an independent PTY channel of this authenticated transport.
     pub async fn open_pty_command(&self,dims:PtyDims,command:&str)->Result<PendingShell,SshError>{
@@ -342,7 +371,7 @@ where
         auth: auth.method,
         key_file: auth.key_file,
     });
-    Ok(Connection { inner: Arc::new(Inner { watchdog_limit: options.connect_watchdog, handle, shared, runtime: runtime.clone(), hops, peer, _via: via }) })
+    Ok(Connection { inner: Arc::new(Inner { shell_integration:Default::default(), watchdog_limit: options.connect_watchdog, handle, shared, runtime: runtime.clone(), hops, peer, _via: via }) })
 }
 
 /// Moves the algorithms we already have a recorded key for to the front, so

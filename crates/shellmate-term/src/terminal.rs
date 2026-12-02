@@ -234,7 +234,8 @@ impl OutputHandler for GridSink {
                 let _ = self.tx.try_send(Msg::Cwd { generation: self.generation, path });
             }
             emit(capture.advance(&mut *term, &mut parser, &bytes[at..]));
-            self.suggestions.lock().observe(&*term);
+            let mut suggestions=self.suggestions.lock();
+            if capture.running(){suggestions.cancel();}else{suggestions.observe_input(&*term,capture.suggestion_prompt());}
             self.output_capture.lock().sync_logger(&*term);
         }
         if !self.pending.swap(true, Ordering::AcqRel) {
@@ -948,8 +949,15 @@ impl Terminal {
         })();result.map_err(|e|self.interaction_failure(e))
     }
     pub fn paste(&mut self, text: &str) {
+        if self.replay {return;}
         let mode = self.paste_mode();
-        self.input(paste_payload(text, &mode).as_bytes());
+        let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
+        {
+            let term=self.term.lock();let capture=self.capture.lock();let mut suggestions=self.suggestions.lock();
+            if self.suggestion_allowed(&term,&capture,local_shell){suggestions.pasted(&*term,capture.suggestion_prompt(),text);}else{suggestions.cancel();}
+        }
+        self.interaction_watch=None;self.interaction.human_input();
+        if self.try_input(paste_payload(text, &mode).as_bytes()).is_err(){self.dismiss_suggestion();}
     }
 
     /// Checks connection and paste mode before a multi-target send starts.

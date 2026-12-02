@@ -7,6 +7,45 @@ use crate::support::{Env, Event, Recorder, ServerOptions, TestServer, eventually
 
 const DIMS: PtyDims = PtyDims { cols: 100, rows: 30, pixel_width: 800, pixel_height: 600 };
 
+#[tokio::test]
+async fn integration_falls_back_when_exec_is_restricted() {
+    let server=TestServer::start(ServerOptions::default()).await;
+    let connection=connect(&server,&Env::new()).await;
+    let (recorder,sink)=Recorder::sink();
+    let _shell=connection.open_integrated_shell(DIMS).await.unwrap().start(sink,DIMS);
+    recorder.wait_for_text("fixture ready").await;
+    assert_eq!(*lock(&server.state.shells),1);
+    assert_eq!(*lock(&server.state.execs),[shellmate_core::shell_integration::PROBE]);
+    assert!(!recorder.text().contains("SHELLMATE"),"bootstrap must not be typed into a prompt");
+}
+
+#[tokio::test]
+async fn integrated_shell_uses_a_separate_probe_and_exec_pty() {
+    let runner=crate::support::exec_runner(|command,channel|async move{
+        if command==shellmate_core::shell_integration::PROBE {
+            channel.stdout("SHELLMATE_SHELL_V1\n").await;channel.exit(0).await;
+        }else{
+            assert_eq!(command,shellmate_core::shell_integration::remote_command());
+            channel.stdout("\x1b]133;A\x07custom prompt ❯ \x1b]133;B\x07").await;
+            channel.wait_closed().await;
+        }
+    });
+    let server=TestServer::start(ServerOptions{exec:Some(runner),..Default::default()}).await;
+    let connection=connect(&server,&Env::new()).await;
+    let (recorder,sink)=Recorder::sink();
+    let mut shell=connection.open_integrated_shell(DIMS).await.unwrap().start(sink,DIMS);
+    recorder.wait_for_text("custom prompt ❯ ").await;
+    assert_eq!(*lock(&server.state.shells),0);
+    assert_eq!(lock(&server.state.execs).len(),2);
+    assert_eq!(lock(&server.state.ptys).len(),1);
+    let (other,other_sink)=Recorder::sink();
+    let mut second=connection.open_integrated_shell(DIMS).await.unwrap().start(other_sink,DIMS);
+    other.wait_for_text("custom prompt ❯ ").await;
+    assert_eq!(lock(&server.state.execs).len(),3,"capability probe is shared across tabs");
+    second.close();
+    shell.close();
+}
+
 async fn connect(server: &TestServer, env: &Env) -> Connection {
     let host =
         SshHost::new("127.0.0.1", server.port, "alice", AuthMethod::Password).with_password(Secret::new("secret"));
