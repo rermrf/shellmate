@@ -17,6 +17,11 @@ const MAX_OUTPUT: usize = 256 * 1024;
 const TOTAL_OUTPUT: usize = 4 * 1024 * 1024;
 const MAX_INPUT_BYTES: usize = 1024 * 1024;
 const OUTPUT_ROWS: usize = 1024;
+/// Distinguishes runtime-only block IDs across application launches.
+pub fn instance_id()->&'static str{
+    static ID:std::sync::OnceLock<String>=std::sync::OnceLock::new();
+    ID.get_or_init(||shellmate_core::HostId::generate().to_string())
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {

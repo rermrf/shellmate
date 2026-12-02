@@ -345,7 +345,7 @@ async fn interactive_terminal_tools_round_trip_on_all_three_protocols_and_child_
 #[tokio::test]
 async fn inline_reference_identity_reaches_main_and_child_on_all_protocols(){
     let prompt="检查 @终端1";
-    let reference=shellmate_ai::session_tools::TerminalReference{range:"检查 ".len()..prompt.len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"EXACT-TERMINAL-REFERENCE".into(),label:"终端1".into(),protocol:"SSH".into(),cwd:Some("/project".into()),host_id:None},resource_id:Some("PRIVATE-UI-RESOURCE".into()),resource_key:None};
+    let reference=shellmate_ai::session_tools::TerminalReference{command:Some(shellmate_ai::session_tools::CommandSnapshot{instance:"PRIVATE-SNAPSHOT-INSTANCE".into(),block_id:42,command:"cargo test".into(),cwd:Some("/project".into()),status:"退出 1".into(),started_at:1,elapsed_ms:123,output:Some("SELECTED-EXECUTION-OUTPUT\n错误行".into()),truncated:true,interactive:false,selection:Some(20..52)}),range:"检查 ".len()..prompt.len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"EXACT-TERMINAL-REFERENCE".into(),label:"终端1".into(),protocol:"SSH".into(),cwd:Some("/project".into()),host_id:None},resource_id:Some("PRIVATE-UI-RESOURCE".into()),resource_key:None};
     let context=ContextSnapshot{terminal_references:vec![reference],..Default::default()};
     for protocol in 0..3 {for child in [false,true]{
         let cfg=if protocol==2{super::responses_tests::responses_config()}else{config(protocol==1)};
@@ -359,6 +359,6 @@ async fn inline_reference_identity_reaches_main_and_child_on_all_protocols(){
             let mut log=Conversation::default();log.push_user(UserTurn::new(prompt,context.clone()));
             let events=agent::run(&client,&mut log,capabilities(),&host,fast_limits()).unwrap().collect::<Vec<_>>().await;assert!(matches!(events.last(),Some(AgentEvent::Done(_))));
         }
-        let body=bodies(&http)[0].to_string();assert!(body.contains("EXACT-TERMINAL-REFERENCE"));assert!(body.contains("@终端1"));assert!(!body.contains("PRIVATE-UI-RESOURCE"));
+        let body=bodies(&http)[0].to_string();assert!(body.contains("EXACT-TERMINAL-REFERENCE"));assert!(body.contains("@终端1"));assert!(!body.contains("PRIVATE-UI-RESOURCE"));assert!(body.contains("SELECTED-EXECUTION-OUTPUT"));assert!(!body.contains("PRIVATE-SNAPSHOT-INSTANCE"));
     }}
 }

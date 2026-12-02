@@ -7,6 +7,14 @@ fn token_view(token: &InlineTokenContext, cx: &App) -> Stateful<Div> {
     let p = cx.palette();
     let reference = inline_references::decode(token.token());
     let tooltip = reference.map(|r| {
+        if let Some(command) = r.command {
+            return format!(
+                "{}\n{}\n{}\n点击定位，原位置失效时查看快照",
+                r.target.label,
+                command.command,
+                command.summary()
+            );
+        }
         format!(
             "{} · {}\n{}\n点击定位终端",
             r.target.label,
@@ -38,6 +46,9 @@ impl Drawer {
         let mut references = inline_references::references(&self.input.read(cx).content());
         let catalog = self.mention_catalog(cx);
         for reference in &mut references {
+            if reference.command.is_some() {
+                continue;
+            }
             if let Some(endpoint) = Self::reference_endpoint(reference, &catalog)
                 && (endpoint.target.session_id == reference.target.session_id
                     || reference.resource_key.as_ref().is_some_and(|key| {
@@ -76,6 +87,15 @@ impl Drawer {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if reference.command.is_some() {
+            let reference = reference.clone();
+            let ws = self.workspace.clone();
+            w.defer(cx, move |w, cx| {
+                ws.update(cx, |s, cx| s.reveal_command_reference(reference, w, cx))
+                    .ok();
+            });
+            return;
+        }
         let Some(endpoint) = Self::reference_endpoint(reference, &self.mention_catalog(cx)) else {
             w.push_notification(
                 gpui::component::notification::Notification::info("此引用的终端已关闭或无法定位"),
@@ -146,22 +166,200 @@ impl Drawer {
             editor.update(cx, |s, cx| s.set_value(content, w, cx));
         }
         let this = cx.entity().downgrade();
-        div().min_w_0().w_full().child(
-            Textarea::new(&editor)
-                .readonly(true)
-                .appearance(false)
-                .xsmall()
-                .p_0()
-                .text_size(px(13.))
-                .line_height(px(20.8))
-                .token(|token, _, cx| token_view(token, cx))
-                .on_token_click(move |event, w, cx| {
-                    if let Some(reference) = inline_references::decode(event.token()) {
-                        this.update(cx, |s, cx| s.locate_reference(&reference, w, cx))
-                            .ok();
-                    }
-                }),
-        )
+        let references: Vec<_> = context
+            .terminal_references
+            .iter()
+            .filter(|r| r.matches_text(text))
+            .cloned()
+            .collect();
+        div()
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .children(self.execution_reference_cards(&references, false, cx))
+            .child(
+                Textarea::new(&editor)
+                    .readonly(true)
+                    .appearance(false)
+                    .xsmall()
+                    .p_0()
+                    .text_size(px(13.))
+                    .line_height(px(20.8))
+                    .token(|token, _, cx| token_view(token, cx))
+                    .on_token_click(move |event, w, cx| {
+                        if let Some(reference) = inline_references::decode(event.token()) {
+                            this.update(cx, |s, cx| s.locate_reference(&reference, w, cx))
+                                .ok();
+                        }
+                    }),
+            )
+    }
+    pub(crate) fn append_execution_reference(
+        &mut self,
+        mut reference: TerminalReference,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let existing = self.composer_references(cx);
+        let commands: Vec<_> = existing.iter().filter_map(|r| r.command.as_ref()).collect();
+        let bytes = commands
+            .iter()
+            .map(|c| c.output.as_ref().map_or(0, String::len))
+            .sum::<usize>()
+            + reference
+                .command
+                .as_ref()
+                .and_then(|c| c.output.as_ref())
+                .map_or(0, String::len);
+        if commands.len() >= 4 || bytes > 512 * 1024 {
+            self.state.mentions.error =
+                Some("每条消息最多引用 4 次执行、合计 512 KiB 输出；可以只引用选中的部分。".into());
+            cx.notify();
+            return;
+        }
+        let at = self.input.read(cx).selected_range();
+        reference.range = at.clone();
+        if self
+            .input
+            .update(cx, |i, cx| {
+                i.replace_range_with_token(at, inline_references::token(&reference), w, cx)
+            })
+            .is_err()
+        {
+            self.state.mentions.error = Some("无法插入执行引用，请重试".into());
+        } else {
+            self.state.mentions.error = None;
+        }
+        self.dismiss_mentions();
+        self.popup.escape();
+        self.input.focus_handle(cx).focus(w, cx);
+        cx.notify();
+    }
+    pub(super) fn execution_reference_cards(
+        &self,
+        references: &[TerminalReference],
+        removable: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
+        let p = cx.palette().clone();
+        references
+            .iter()
+            .filter_map(|reference| {
+                let command = reference.command.as_ref()?;
+                let snapshot = reference.clone();
+                let target = reference.clone();
+                let ws = self.workspace.clone();
+                let remove = reference.clone();
+                Some(
+                    div()
+                        .id(SharedString::from(format!(
+                            "execution-card-{}-{}-{}",
+                            command.instance, command.block_id, reference.range.start
+                        )))
+                        .w_full()
+                        .min_w_0()
+                        .p(px(8.))
+                        .rounded(px(10.))
+                        .bg(p.card2)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(
+                            div()
+                                .flex()
+                                .gap(px(6.))
+                                .items_center()
+                                .child(crate::icons::AppIcon::Commands.icon().text_color(p.acc))
+                                .child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(p.tx2)
+                                        .child(reference.target.label.clone()),
+                                )
+                                .child(div().flex_1())
+                                .when(removable, |d| {
+                                    d.child(
+                                        div()
+                                            .id("remove-execution-reference")
+                                            .text_size(px(12.))
+                                            .text_color(p.tx3)
+                                            .cursor_pointer()
+                                            .child("×")
+                                            .tooltip(|w, cx| {
+                                                Tooltip::new("移除执行引用").build(w, cx)
+                                            })
+                                            .on_click(cx.listener(move |s, _, w, cx| {
+                                                if let Some(current) = s
+                                                    .composer_references(cx)
+                                                    .into_iter()
+                                                    .find(|r| {
+                                                        r.range == remove.range
+                                                            && r.command == remove.command
+                                                    })
+                                                {
+                                                    s.input.update(cx, |i, cx| {
+                                                        i.set_selected_range(current.range, cx);
+                                                        i.replace_text_in_range(None, "", w, cx);
+                                                    });
+                                                }
+                                            })),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .id("snapshot-open")
+                                        .cursor_pointer()
+                                        .text_size(px(11.))
+                                        .text_color(p.acc)
+                                        .child("查看快照")
+                                        .on_click(move |_, w, cx| {
+                                            crate::command_output::open_snapshot(
+                                                snapshot.clone(),
+                                                ws.clone(),
+                                                w,
+                                                cx,
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id("execution-locate")
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .text_color(p.acc)
+                                .whitespace_normal()
+                                .child(command.command.chars().take(160).collect::<String>())
+                                .on_click(cx.listener(move |s, _, w, cx| {
+                                    s.locate_reference(&target, w, cx)
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10.))
+                                .text_color(p.tx3)
+                                .child(command.summary()),
+                        )
+                        .into_any_element(),
+                )
+            })
+            .collect()
+    }
+    pub(super) fn composer_execution_cards(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let refs = self.composer_references(cx);
+        let cards = self.execution_reference_cards(&refs, true, cx);
+        (!cards.is_empty()).then(|| {
+            div()
+                .id("composer-execution-references")
+                .max_h(px(156.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .children(cards)
+        })
     }
 }
 
@@ -181,6 +379,7 @@ impl Drawer {
         let prefix = "帮我看一下 ";
         let text = format!("{prefix}{label} 中运行了什么。");
         let reference = TerminalReference {
+            command: None,
             range: prefix.len()..prefix.len() + label.len(),
             text: label,
             target: endpoint.target,

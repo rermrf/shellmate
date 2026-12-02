@@ -18,12 +18,52 @@ pub struct Destination {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(crate = "rig_core::serde")]
 pub struct TerminalReference {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub command:Option<CommandSnapshot>,
     pub range: std::ops::Range<usize>,
     pub text: String,
     pub target: Destination,
     pub resource_id: Option<String>,
     #[serde(default)]
     pub resource_key: Option<String>,
+}
+/// Immutable execution evidence carried with a user-selected reference.
+#[derive(Clone,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(crate="rig_core::serde")]
+pub struct CommandSnapshot{
+    pub instance:String,
+    pub block_id:u64,
+    pub command:String,
+    pub cwd:Option<String>,
+    pub status:String,
+    pub started_at:i64,
+    pub elapsed_ms:u64,
+    pub output:Option<String>,
+    pub truncated:bool,
+    pub interactive:bool,
+    pub selection:Option<std::ops::Range<usize>>,
+}
+impl CommandSnapshot{
+    pub fn summary(&self)->String{
+        match &self.output{
+            Some(text)=>format!("{} · {} 行{}{}",self.status,text.lines().count(),if self.selection.is_some(){"选段"}else{"输出"},if self.truncated{" · 已截取"}else{""}),
+            None=>format!("{} · {}",self.status,if self.interactive{"交互程序"}else{"无输出快照"}),
+        }
+    }
+}
+#[cfg(test)]
+mod command_snapshot_tests{
+    use super::*;
+    #[test]
+    fn snapshots_reach_wire_only_when_the_reference_still_matches_the_question(){
+        let text="分析 @执行";
+        let snapshot=CommandSnapshot{instance:"PRIVATE-INSTANCE".into(),block_id:5,command:"cargo test".into(),cwd:Some("/project".into()),status:"退出 1".into(),started_at:1,elapsed_ms:100,output:Some("选中错误\nline 2".into()),truncated:true,interactive:false,selection:Some(10..30)};
+        let reference=TerminalReference{command:Some(snapshot),range:"分析 ".len()..text.len(),text:"@执行".into(),target:Destination{session_id:"old-connection".into(),label:"SSH 1".into(),protocol:"SSH".into(),host_id:None,cwd:None},resource_id:None,resource_key:None};
+        let context=crate::ContextSnapshot{terminal_references:vec![reference],..Default::default()};
+        let wire=crate::UserTurn::new(text,context.clone()).wire_text();assert!(wire.contains("选中错误"));assert!(wire.contains("selection_bytes"));assert!(!wire.contains("PRIVATE-INSTANCE"));
+        assert!(!crate::UserTurn::new("已删除引用",context).wire_text().contains("选中错误"));
+        let legacy:TerminalReference=serde_json::from_value(serde_json::json!({"range":{"start":0,"end":2},"text":"@x","target":{"session_id":"s","label":"x","protocol":"SSH","host_id":null,"cwd":null},"resource_id":null})).unwrap();assert!(legacy.command.is_none());
+    }
 }
 impl TerminalReference {
     pub fn matches_text(&self,text:&str)->bool {

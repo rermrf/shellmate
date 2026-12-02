@@ -479,7 +479,7 @@ fn retired_comparison_results_and_output_references_survive_history_reopen() {
 fn inline_terminal_references_survive_database_reopen_and_queue_edit(){
     let dir=tempfile::tempdir().unwrap();let path=dir.path().join("references.db");let mut db=HostStore::open(&path).unwrap();
     let text="检查 @终端1 中运行的程序";let start="检查 ".len();
-    let reference=shellmate_ai::session_tools::TerminalReference{range:start..start+"@终端1".len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"connection-1".into(),label:"终端1".into(),protocol:"本机终端".into(),cwd:Some("/project".into()),host_id:None},resource_id:Some("tab-1".into()),resource_key:None};
+    let reference=shellmate_ai::session_tools::TerminalReference{command:Some(shellmate_ai::session_tools::CommandSnapshot{instance:"PRIVATE-SNAPSHOT-INSTANCE".into(),block_id:42,command:"cargo test".into(),cwd:Some("/project".into()),status:"退出 1".into(),started_at:1,elapsed_ms:123,output:Some("SELECTED-EXECUTION-OUTPUT\n错误行".into()),truncated:true,interactive:false,selection:Some(20..52)}),range:start..start+"@终端1".len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"connection-1".into(),label:"终端1".into(),protocol:"本机终端".into(),cwd:Some("/project".into()),host_id:None},resource_id:Some("tab-1".into()),resource_key:None};
     let context=ContextSnapshot{terminal_references:vec![reference.clone()],..Default::default()};
     let mut log=Conversation::default();log.push_user(UserTurn::new(text,context.clone()).sent_now());
     let saved=SavedConversation{id:"inline".into(),host_id:None,label:"local".into(),title:"引用".into(),provider:"openai".into(),model:"fixture".into(),created_at:1,updated_at:2,conversation:log};

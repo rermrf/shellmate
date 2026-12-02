@@ -95,7 +95,7 @@ impl Drawer {
     pub(super) fn message_context(&self,mut context:shellmate_ai::ContextSnapshot,cx:&App)->shellmate_ai::ContextSnapshot {
         if let Some((head,_))=context.text.rsplit_once("\n本条消息明确选择的终端引用："){context.text=head.into();}
         context.terminal_references=self.composer_references(cx);
-        if let Some(runtime)=&self.runtime {for reference in &context.terminal_references {let _=runtime.router.add(&reference.target.session_id,false);}}
+        if let Some(runtime)=&self.runtime {for reference in context.terminal_references.iter().filter(|r|r.command.is_none()) {let _=runtime.router.add(&reference.target.session_id,false);}}
         context
     }
     pub(super) fn reference_error(&self,cx:&App)->Option<Div>{

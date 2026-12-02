@@ -176,7 +176,14 @@ impl Popup {
 pub(super) fn context_targets(
     context: &shellmate_ai::ContextSnapshot,
 ) -> std::collections::BTreeSet<String> {
-    if !context.terminal_references.is_empty(){return context.terminal_references.iter().map(|r|r.target.session_id.clone()).collect();}
+    if !context.terminal_references.is_empty() {
+        return context
+            .terminal_references
+            .iter()
+            .filter(|r| r.command.is_none())
+            .map(|r| r.target.session_id.clone())
+            .collect();
+    }
     context
         .text
         .rsplit_once("本条消息明确选择的终端引用：")
@@ -193,6 +200,34 @@ pub(super) fn context_targets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restored_execution_evidence_does_not_enroll_its_terminal() {
+        use shellmate_ai::session_tools::{CommandSnapshot, Destination, TerminalReference};
+        let live = TerminalReference {
+            range: 0..5,
+            text: "@live".into(),
+            target: Destination {
+                session_id: "live-session".into(), label: "live".into(),
+                protocol: "SSH".into(), host_id: None, cwd: None,
+            },
+            command: None, resource_id: None, resource_key: None,
+        };
+        let mut historical = live.clone();
+        historical.target.session_id = "closed-session".into();
+        historical.command = Some(CommandSnapshot {
+            instance: "previous-app".into(), block_id: 1, command: "ls".into(),
+            cwd: None, status: "成功".into(), started_at: 0, elapsed_ms: 1,
+            output: Some("file.txt".into()), truncated: false, interactive: false,
+            selection: None,
+        });
+        let mut context = shellmate_ai::ContextSnapshot {
+            text: "本条消息明确选择的终端引用：[\"closed-session\"]".into(),
+            terminal_references: vec![historical, live], ..Default::default()
+        };
+        assert_eq!(context_targets(&context), ["live-session".into()].into());
+        context.terminal_references.pop();
+        assert!(context_targets(&context).is_empty());
+    }
     #[test]
     fn trigger_uses_caret_and_ignores_addresses_code_and_selection() {
         for s in [

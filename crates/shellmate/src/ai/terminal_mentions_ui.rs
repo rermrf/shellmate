@@ -119,6 +119,7 @@ impl Drawer {
             .filter(|c| !c.is_control() && !matches!(c, '\u{2028}' | '\u{2029}'))
             .collect::<String>();
         let reference = shellmate_ai::session_tools::TerminalReference {
+            command:None,
             range: range.clone(),
             text: format!("@{label}"),
             target: endpoint.target,
@@ -190,10 +191,15 @@ impl Drawer {
     }
     pub(super) fn validate_composer_targets(&mut self, cx: &mut Context<Self>) -> bool {
         let catalog = self.mention_catalog(cx);
+        let references=self.composer_references(cx);
+        let snapshots:Vec<_>=references.iter().filter_map(|r|r.command.as_ref()).collect();
+        if snapshots.len()>4||snapshots.iter().map(|s|s.output.as_ref().map_or(0,String::len)).sum::<usize>()>512*1024{
+            self.state.mentions.error=Some("执行引用超出范围：每条消息最多 4 个、合计 512 KiB。".into());cx.notify();return false;
+        }
         if self
             .composer_references(cx)
             .iter()
-            .any(|r| catalog.resolve(&r.target.session_id).is_err())
+            .any(|r| r.command.is_none()&&catalog.resolve(&r.target.session_id).is_err())
         {
             self.state.mentions.error = Some("引用的终端已不可用，请删除或重新选择该引用".into());
             cx.notify();

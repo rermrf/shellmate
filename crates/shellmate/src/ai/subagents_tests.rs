@@ -1614,7 +1614,7 @@ async fn user_terminal_references_reach_child_context_without_polluting_visible_
     let(root,service,ui,http)=fixture(vec![response(true,"checking"),response(false,"done")]);
     service.start(request(true),"initial").await;let(_,approve)=approval(&ui).await;
     let text="检查 @终端1";
-    let reference=shellmate_ai::session_tools::TerminalReference{range:"检查 ".len()..text.len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"stable-terminal-reference".into(),label:"终端1".into(),protocol:"SSH".into(),cwd:None,host_id:None},resource_id:Some("persistent-tab".into()),resource_key:None};
+    let reference=shellmate_ai::session_tools::TerminalReference{command:None,range:"检查 ".len()..text.len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"stable-terminal-reference".into(),label:"终端1".into(),protocol:"SSH".into(),cwd:None,host_id:None},resource_id:Some("persistent-tab".into()),resource_key:None};
     let context=shellmate_ai::ContextSnapshot{terminal_references:vec![reference],label:"chosen terminal".into(),protocol:"SSH".into(),text:String::new()};
     let out=service.message_images_context("agent-1",text,false,false,"with-terminal",vec![],shellmate_ai::MessageOrigin::User,Some(context.clone())).await;assert!(!out.is_error);
     let checkpoint=crate::ai::subagent_files::read_checkpoint(root.path(),"conversation","agent-1").unwrap();

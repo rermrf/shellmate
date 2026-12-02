@@ -900,7 +900,7 @@ impl Drawer {
         }
         let stop = view.id.clone();
         let focused = self.input.focus_handle(cx).is_focused(w);
-        footer = footer.children(self.reference_error(cx)).children(self.media_composer(cx)).child(actions).child(
+        footer = footer.children(self.reference_error(cx)).children(self.composer_execution_cards(cx)).children(self.media_composer(cx)).child(actions).child(
             div()
                 .relative()
                 .children(self.mention_popover(w,cx))

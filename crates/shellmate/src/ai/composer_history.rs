@@ -213,7 +213,7 @@ mod tests {
             ..draft("")
         };
         let text="截图 @终端1\n第二行";
-        let reference=TerminalReference{range:"截图 ".len().."截图 @终端1".len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"connection".into(),label:"终端1".into(),protocol:"本机终端".into(),cwd:None,host_id:None},resource_id:Some("logical-tab".into()),resource_key:None};
+        let reference=TerminalReference{command:None,range:"截图 ".len().."截图 @终端1".len(),text:"@终端1".into(),target:shellmate_ai::session_tools::Destination{session_id:"connection".into(),label:"终端1".into(),protocol:"本机终端".into(),cwd:None,host_id:None},resource_id:Some("logical-tab".into()),resource_key:None};
         let historical = Draft {
             images: vec![image],
             references:vec![reference.clone()],

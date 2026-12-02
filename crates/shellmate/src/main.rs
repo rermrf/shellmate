@@ -32,6 +32,7 @@ mod ui;
 mod workspace;
 mod settings;
 mod records;
+mod command_output;
 mod menus;
 mod update;
 mod updater;

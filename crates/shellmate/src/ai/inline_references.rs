@@ -47,6 +47,7 @@ mod tests {
     fn reference(text: &str, label: &str, id: &str) -> TerminalReference {
         let start = text.find(label).unwrap();
         TerminalReference {
+            command:None,
             range: start..start + label.len(),
             text: label.into(),
             target: shellmate_ai::session_tools::Destination {
@@ -82,5 +83,13 @@ mod tests {
         assert_eq!(decoded.target, r.target);
         assert_eq!(decoded.resource_id, r.resource_id);
         assert!(references(&InputContent::new(text)).is_empty());
+    }
+    #[test]
+    fn execution_snapshot_survives_editor_tokens_without_live_terminal(){
+        let text="分析 @执行";let mut r=reference(text,"@执行","closed-session");
+        r.command=Some(shellmate_ai::session_tools::CommandSnapshot{instance:"previous-app".into(),block_id:9,command:"false".into(),cwd:None,status:"退出 1".into(),started_at:1,elapsed_ms:2,output:Some("only selected output".into()),truncated:false,interactive:false,selection:Some(4..24)});
+        assert_eq!(references(&content(text,std::slice::from_ref(&r))),vec![r.clone()]);
+        assert_eq!(decode(&token(&r)).unwrap().command,r.command);
+        assert!(references(&content("删除引用",&[r])).is_empty());
     }
 }

@@ -2037,6 +2037,7 @@ impl Render for Drawer {
             .children(self.interaction_bar(window,cx))
             .children(self.btw_card(window,cx))
             .children(self.reference_error(cx))
+            .children(self.composer_execution_cards(cx))
             .children(self.media_composer(cx))
             .child(
                 div()
