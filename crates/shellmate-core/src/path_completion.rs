@@ -151,15 +151,28 @@ impl Request {
             && (!name.starts_with('.') || self.fragment.starts_with('.'))
     }
     pub fn suffix(&self, entries: &[Entry]) -> Option<String> {
-        let candidate = entries
+        self.suffixes(entries).into_iter().next()
+    }
+    pub fn suffixes(&self, entries: &[Entry]) -> Vec<String> {
+        let mut candidates: Vec<_> = entries
             .iter()
             .filter(|e| self.matches(&e.name) && (!self.directories_only || e.directory))
             .filter(|e| e.name.len() > self.fragment.len() || e.directory)
-            .min_by(|a, b| {
-                b.directory
-                    .cmp(&a.directory)
-                    .then_with(|| a.name.cmp(&b.name))
-            })?;
+            .collect();
+        candidates.sort_by(|a, b| {
+            b.directory
+                .cmp(&a.directory)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        let mut suffixes: Vec<_> = candidates
+            .into_iter()
+            .filter_map(|e| self.entry_suffix(e))
+            .collect();
+        suffixes.dedup();
+        suffixes.truncate(20);
+        suffixes
+    }
+    fn entry_suffix(&self, candidate: &Entry) -> Option<String> {
         let mut suffix = String::new();
         for c in candidate.name[self.fragment.len()..].chars() {
             match self.quote {

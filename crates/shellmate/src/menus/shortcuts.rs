@@ -62,6 +62,7 @@ pub(crate) const MANUAL: &[(&str, Handler)] = &[
     ("cmd-left", Handler::TerminalInput), ("cmd-right", Handler::TerminalInput),
     ("cmd-backspace", Handler::TerminalInput),
     ("alt-left", Handler::TerminalInput), ("alt-right", Handler::TerminalInput),
+    ("alt-up", Handler::TerminalInput), ("alt-down", Handler::TerminalInput),
 ];
 
 fn bound(label: &'static str, action: &'static dyn Action) -> Row {
@@ -123,9 +124,10 @@ pub(crate) fn sections() -> Vec<Section> {
             bound("滚动到顶部", &terminal::ScrollToTop),
             bound("滚动到底部", &terminal::ScrollToBottom),
             bound("暂停／恢复当前终端命令续写", &terminal::ToggleSuggestions),
+            manual("有续写建议时：上一个／下一个候选", &["⌥↑", "⌥↓"], &["alt-up", "alt-down"]),
             manual("光标移到行首、行尾", &["⌘←", "⌘→"], &["cmd-left", "cmd-right"]),
             manual("删除整行", &["⌘⌫"], &["cmd-backspace"]),
-            manual("按词移动光标", &["⌥←", "⌥→"], &["alt-left", "alt-right"]),
+            manual("按词移动；有续写建议时 ⌥→ 接受下一参数", &["⌥←", "⌥→"], &["alt-left", "alt-right"]),
         ] },
         Section { title: "工具", rows: vec![
             bound("命令面板", &OpenPalette),
@@ -280,7 +282,7 @@ mod tests {
             .map(|row| chips(&row.keys, &keymap));
         assert_eq!(first("会话与标签", "切换到第 1–8 个会话").unwrap(), ["⌘1–⌘8"]);
         assert_eq!(first("会话与标签", "切换到最后一个会话").unwrap(), ["⌘9"]);
-        assert_eq!(first("编辑与终端", "按词移动光标").unwrap(), ["⌥←", "⌥→"]);
+        assert_eq!(first("编辑与终端", "按词移动；有续写建议时 ⌥→ 接受下一参数").unwrap(), ["⌥←", "⌥→"]);
     }
 
     #[test]

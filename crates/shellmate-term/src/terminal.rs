@@ -882,6 +882,10 @@ impl Terminal {
     pub fn debug_type(&mut self,bytes:&[u8]){self.typed_input(bytes);}
     #[cfg(debug_assertions)]
     pub fn debug_accept_suggestion(&mut self)->bool{self.accept_suggestion()}
+    #[cfg(debug_assertions)]
+    pub fn debug_accept_word(&mut self)->bool{self.accept_suggestion_word()}
+    #[cfg(debug_assertions)]
+    pub fn debug_cycle_suggestion(&mut self,direction:isize)->bool{self.cycle_suggestion(direction)}
     pub(crate) fn typed_input(&mut self,bytes:&[u8]){
         if self.replay{return;}
         self.cancel_ai_completion();
@@ -911,18 +915,33 @@ impl Terminal {
         let mut suggestions=self.suggestions.lock();let preview=suggestions.preview(&*term,cwd.as_deref(),allowed,Instant::now());suggestions.visible=preview.clone();preview
     }
     pub(crate) fn accept_suggestion(&mut self)->bool{
-        let Some(shown)=self.suggestions.lock().visible.clone()else{return false};
+        self.accept_suggestion_part(false)
+    }
+    pub(crate) fn accept_suggestion_word(&mut self)->bool{self.accept_suggestion_part(true)}
+    pub(crate) fn cycle_suggestion(&mut self,direction:isize)->bool{
+        let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
+        let term=self.term.lock();let capture=self.capture.lock();let cwd=self.suggestion_cwd(local_shell);
+        self.suggestions.lock().cycle(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),direction)
+    }
+    fn accept_suggestion_part(&mut self,word:bool)->bool{
+        let shown=self.suggestions.lock().visible.clone();
         let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
         let term=self.term.lock();let capture=self.capture.lock();
         let allowed=self.suggestion_allowed(&term,&capture,local_shell);
         let cwd=self.suggestion_cwd(local_shell);
         let mut suggestions=self.suggestions.lock();
+        // Fast key repeats can arrive before the accepted argument has echoed
+        // and the remainder has repainted. Keep it armed without inserting twice.
+        let Some(shown)=shown else{return suggestions.continuation_pending(cwd.as_deref(),allowed)};
         if suggestions.preview(&*term,cwd.as_deref(),allowed,Instant::now()).as_ref()!=Some(&shown){suggestions.cancel();return false;}
-        suggestions.cancel();drop(suggestions);drop(capture);
+        let bytes=if word{shellmate_core::completion_edit::next_word_len(&shown.command,&shown.suffix)}else{shown.suffix.len()};
+        suggestions.accepted(&shown,bytes,cwd.as_deref());drop(suggestions);drop(capture);
         // Keep the grid lock through write: output cannot invalidate this observation
         // between validation and inserting the suffix. It never includes Enter.
-        let written=self.backend.as_mut().is_some_and(|b|b.write(shown.suffix.as_bytes()).is_ok());
-        drop(term);self.interaction_watch=None;self.interaction.human_input();written
+        let written=self.backend.as_mut().is_some_and(|b|b.write(&shown.suffix.as_bytes()[..bytes]).is_ok());
+        drop(term);self.cancel_ai_completion();self.completion_job=None;self.completion_query=None;
+        if !written{self.dismiss_suggestion();}
+        self.interaction_watch=None;self.interaction.human_input();written
     }
 
     fn try_input(&mut self, bytes: &[u8]) -> std::io::Result<()> {

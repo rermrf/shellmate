@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 fn allowed(db: &SharedStore, expected: &Settings) -> bool {
     let db = db.borrow();
-    db.ai_settings().ok().is_some_and(|current| {
+    db.ai_completion_settings().ok().is_some_and(|current| {
         current.provider == expected.provider && current.model == expected.model
     }) && db
         .preferences()
@@ -79,7 +79,7 @@ impl Workspace {
             return;
         }
         let db = self.hub.store.clone();
-        let Ok(settings) = db.borrow().ai_settings() else {
+        let Ok(settings) = db.borrow().ai_completion_settings() else {
             return;
         };
         if !allowed(&db, &settings) {
@@ -150,6 +150,10 @@ mod tests {
         assert!(!allowed(&db, &settings));
         db.borrow_mut().set_ai_completion(true).unwrap();
         assert!(allowed(&db, &settings));
+        db.borrow_mut().set_ai_completion_model(&settings.provider,Some("quick-model")).unwrap();
+        assert!(!allowed(&db,&settings),"pending main-model response is obsolete");
+        let inline=db.borrow().ai_completion_settings().unwrap();assert!(allowed(&db,&inline));assert_eq!(inline.model,"quick-model");
+        db.borrow_mut().set_ai_completion_model(&settings.provider,None).unwrap();
         let mut other = settings.clone();
         other.model = "other".into();
         db.borrow_mut().save_ai_settings(&other).unwrap();

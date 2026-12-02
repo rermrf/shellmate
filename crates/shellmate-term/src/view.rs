@@ -390,6 +390,15 @@ impl TerminalView {
             return;
         }
         let keystroke = &event.keystroke;
+        if keystroke.modifiers.alt&&!keystroke.modifiers.control&&!keystroke.modifiers.platform&&!keystroke.modifiers.shift&&self.search.is_none(){
+            let handled=match keystroke.key.as_str(){
+                "up"=>self.terminal.update(cx,|t,_|t.cycle_suggestion(-1)),
+                "down"=>self.terminal.update(cx,|t,_|t.cycle_suggestion(1)),
+                "right"=>self.terminal.update(cx,|t,_|t.accept_suggestion_word()),
+                _=>false,
+            };
+            if handled{self.refresh_suggestion_later(cx);cx.stop_propagation();cx.notify();return;}
+        }
         if keystroke.key=="right"&&!keystroke.modifiers.modified()&&self.search.is_none()
             &&self.terminal.update(cx,|t,_|t.accept_suggestion()){cx.stop_propagation();cx.notify();return;}
         if self.terminal.read(cx).is_exited() {

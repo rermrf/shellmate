@@ -4,6 +4,8 @@ mod memory;
 mod limits;
 #[path="settings_web.rs"]
 mod web;
+#[path="settings_inline.rs"]
+mod inline;
 use crate::{security::password::PasswordInput, theme::ActivePalette};
 use crate::ui::{Surface, field_input};
 use futures::StreamExt;
@@ -16,6 +18,7 @@ use shellmate_ai::{ApiProtocol, Event, ReasoningLevel, RigClient};
 use shellmate_store::{CredentialStore, SecretKey, SecretStore, SharedStore, ai::Settings};
 use std::sync::Arc;
 pub struct AiSettings {
+    inline:inline::Fields,
     web:web::Fields,
     limits: limits::Fields,
     _subscriptions: Vec<Subscription>,
@@ -47,13 +50,18 @@ impl AiSettings {
         let protocol = s.provider.protocol();
         let model = cx.new(|cx| InputState::new(w, cx).default_value(s.model.clone()).placeholder("gpt-4o-mini / deepseek-chat / qwen…"));
         let limits = limits::Fields::new(&s, w, cx);
+        let base=cx.new(|cx|InputState::new(w,cx).default_value(s.provider.base_url()).placeholder(protocol.default_url()));
         let mut subscriptions = vec![cx.subscribe_in(&model, w, |s: &mut Self, _, event: &gpui::component::input::InputEvent, w, cx| {
             if matches!(event, gpui::component::input::InputEvent::Change) {
                 s.reload_model_limits(w, cx);
             }
         })];
+        subscriptions.push(cx.subscribe_in(&base,w,|s:&mut Self,_,event:&gpui::component::input::InputEvent,w,cx|{
+            if matches!(event,gpui::component::input::InputEvent::Change){s.reload_inline_model(w,cx);}
+        }));
         for input in &limits.inputs { subscriptions.push(cx.subscribe(input, |_: &mut Self, _, _: &gpui::component::input::InputEvent, cx| cx.notify())); }
         Self {
+            inline:inline::Fields::new(&db,&s.provider,w,cx),
             web:web::Fields::new(w,cx),
             limits,
             _subscriptions: subscriptions,
@@ -61,11 +69,7 @@ impl AiSettings {
             db,
             credentials,
             provider: protocol,
-            base: cx.new(|cx| {
-                InputState::new(w, cx)
-                    .default_value(s.provider.base_url())
-                    .placeholder(protocol.default_url())
-            }),
+            base,
             model,
             reasoning: s.reasoning,
             key: cx.new(|cx| PasswordInput::new("输入 API Key", Surface::Card, w, cx)),
@@ -105,6 +109,7 @@ impl AiSettings {
         self.replace = false;
         self.model.update(cx, |i, cx| i.set_value(model, w, cx));
         self.reload_model_limits(w, cx);
+        self.reload_inline_model(w,cx);
         self.refresh_key(cx);
     }
     fn reload_model_limits(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -469,6 +474,7 @@ impl Render for AiSettings {
                     .child(form),
             )
             .child(self.limit_fields(cx))
+            .child(self.inline_card(cx))
             .child(self.web_card(cx))
             .child(
                 div()

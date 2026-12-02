@@ -16,6 +16,9 @@ pub struct Candidate {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Preview {
     pub suffix: String,
+    pub command: String,
+    pub index: usize,
+    pub total: usize,
     pub prefix: String,
     pub cursor: Point,
     pub revision: u64,
@@ -34,7 +37,13 @@ pub struct AiCompletionQuery {
 }
 struct PathResult {
     query: CompletionQuery,
+    suffixes: Vec<String>,
+}
+struct Continuation {
+    line: String,
+    command: String,
     suffix: String,
+    cwd: Option<String>,
 }
 struct AiResult {
     query: AiCompletionQuery,
@@ -62,6 +71,8 @@ pub(crate) struct Suggestions {
     pub visible: Option<Preview>,
     path: Option<PathResult>,
     ai: Option<AiResult>,
+    selection: usize,
+    continuation: Option<Continuation>,
 }
 fn row_text<T>(term: &Term<T>, row: Line, end: usize) -> String {
     let mut text = String::new();
@@ -133,9 +144,12 @@ impl Suggestions {
         self.enabled && !self.paused
     }
     pub fn needs_refresh(&self) -> bool {
-        self.enabled() && (self.editing.is_some() || self.semantic.is_some())
+        self.enabled()
+            && (self.editing.is_some() || self.semantic.is_some() || self.continuation.is_some())
     }
     pub fn cancel(&mut self) {
+        self.selection = 0;
+        self.continuation = None;
         self.revision = self.revision.wrapping_add(1);
         self.path = None;
         self.ai = None;
@@ -145,6 +159,7 @@ impl Suggestions {
         self.last_input = None;
     }
     pub fn output(&mut self) {
+        self.selection = 0;
         self.path = None;
         self.ai = None;
         self.revision = self.revision.wrapping_add(1);
@@ -167,6 +182,15 @@ impl Suggestions {
         }
     }
     pub fn observe_input<T>(&mut self, term: &Term<T>, prompt: Option<&str>) {
+        if self.continuation.is_some() {
+            if term
+                .mode()
+                .intersects(TermMode::ALT_SCREEN | TermMode::MOUSE_MODE)
+            {
+                self.cancel();
+            }
+            return;
+        }
         if let Some(edit) = &mut self.semantic {
             if term
                 .mode()
@@ -187,6 +211,8 @@ impl Suggestions {
     /// Recompute from the real input region after shell edits, never from an
     /// assumed key-to-character mapping (readline/ZLE keymaps belong to the shell).
     fn semantic_input<T>(&mut self, term: &Term<T>, prompt: &str) {
+        self.selection = 0;
+        self.continuation = None;
         self.revision = self.revision.wrapping_add(1);
         self.path = None;
         self.ai = None;
@@ -219,6 +245,18 @@ impl Suggestions {
         semantic_prompt: Option<&str>,
         local_shell: bool,
     ) {
+        self.selection = 0;
+        if let Some(carry) = self.continuation.take() {
+            if crate::history::input_line(term).as_deref() == Some(carry.line.as_str()) {
+                self.editing = Some(Editing {
+                    prompt: carry.line.strip_suffix(&carry.command).unwrap_or("").into(),
+                    row: term.grid().cursor.point.line,
+                    expected: carry.command,
+                });
+            } else {
+                self.cancel();
+            }
+        }
         self.revision = self.revision.wrapping_add(1);
         self.path = None;
         self.ai = None;
@@ -303,7 +341,13 @@ impl Suggestions {
             return None;
         }
         let cursor = term.grid().cursor.point;
-        let (line, prefix) = if let Some(edit) = &self.semantic {
+        let (line, prefix) = if let Some(carry) = &self.continuation {
+            let line = crate::history::input_line(term)?;
+            if line != carry.line {
+                return None;
+            }
+            (line, carry.command.clone())
+        } else if let Some(edit) = &self.semantic {
             if self.revision == edit.after_revision {
                 return None;
             }
@@ -327,6 +371,9 @@ impl Suggestions {
         Some((
             Preview {
                 suffix: String::new(),
+                command: prefix.clone(),
+                index: 0,
+                total: 0,
                 prefix: line,
                 cursor,
                 revision: self.revision,
@@ -335,12 +382,24 @@ impl Suggestions {
         ))
     }
     fn history(&self, prefix: &str, cwd: Option<&str>) -> Option<String> {
-        let candidate = self
+        self.histories(prefix, cwd).into_iter().next()
+    }
+    fn histories(&self, prefix: &str, cwd: Option<&str>) -> Vec<String> {
+        let mut candidates: Vec<_> = self
             .candidates
             .iter()
             .filter(|c| c.command.len() > prefix.len() && c.command.starts_with(prefix))
-            .max_by_key(|c| (cwd.is_some() && c.cwd.as_deref() == cwd, c.time, c.uses))?;
-        Some(candidate.command[prefix.len()..].into())
+            .collect();
+        candidates.sort_by_key(|c| {
+            std::cmp::Reverse((cwd.is_some() && c.cwd.as_deref() == cwd, c.time, c.uses))
+        });
+        let mut seen = std::collections::HashSet::new();
+        candidates
+            .into_iter()
+            .filter(|c| seen.insert(c.command.as_str()))
+            .map(|c| c.command[prefix.len()..].to_owned())
+            .take(20)
+            .collect()
     }
     pub fn preview<T>(
         &self,
@@ -350,21 +409,77 @@ impl Suggestions {
         now: Instant,
     ) -> Option<Preview> {
         let (mut snapshot, prefix) = self.input(term, allowed, now)?;
-        snapshot.suffix = self
-            .history(&prefix, cwd)
-            .or_else(|| {
+        let suffixes = if let Some(carry) = &self.continuation {
+            if carry.cwd.as_deref() != cwd {
+                return None;
+            }
+            vec![carry.suffix.clone()]
+        } else {
+            let history = self.histories(&prefix, cwd);
+            if !history.is_empty() {
+                history
+            } else {
                 self.path
                     .as_ref()
                     .filter(|p| p.query.snapshot == snapshot && p.query.cwd.as_deref() == cwd)
-                    .map(|p| p.suffix.clone())
-            })
-            .or_else(|| {
-                self.ai
-                    .as_ref()
-                    .filter(|a| a.query.snapshot == snapshot && a.query.cwd.as_deref() == cwd)
-                    .map(|a| a.suffix.clone())
-            })?;
+                    .map(|p| p.suffixes.clone())
+                    .or_else(|| {
+                        self.ai
+                            .as_ref()
+                            .filter(|a| {
+                                a.query.snapshot == snapshot && a.query.cwd.as_deref() == cwd
+                            })
+                            .map(|a| vec![a.suffix.clone()])
+                    })?
+            }
+        };
+        snapshot.total = suffixes.len();
+        snapshot.index = self.selection % snapshot.total;
+        snapshot.suffix = suffixes[snapshot.index].clone();
         Some(snapshot)
+    }
+    pub fn cycle<T>(
+        &mut self,
+        term: &Term<T>,
+        cwd: Option<&str>,
+        allowed: bool,
+        direction: isize,
+    ) -> bool {
+        let Some(shown) = self.visible.clone() else {
+            return false;
+        };
+        if self.preview(term, cwd, allowed, Instant::now()).as_ref() != Some(&shown)
+            || shown.total < 2
+        {
+            return false;
+        }
+        self.selection =
+            (shown.index as isize + direction).rem_euclid(shown.total as isize) as usize;
+        self.visible = self.preview(term, cwd, allowed, Instant::now());
+        true
+    }
+    pub fn continuation_pending(&self, cwd: Option<&str>, allowed: bool) -> bool {
+        self.enabled()
+            && allowed
+            && self
+                .continuation
+                .as_ref()
+                .is_some_and(|c| c.cwd.as_deref() == cwd)
+            && self
+                .last_input
+                .is_some_and(|at| at.elapsed() < Duration::from_secs(1))
+    }
+    pub fn accepted(&mut self, shown: &Preview, bytes: usize, cwd: Option<&str>) {
+        self.cancel();
+        if bytes < shown.suffix.len() {
+            self.continuation = Some(Continuation {
+                line: format!("{}{}", shown.prefix, &shown.suffix[..bytes]),
+                command: format!("{}{}", shown.command, &shown.suffix[..bytes]),
+                suffix: shown.suffix[bytes..].into(),
+                cwd: cwd.map(str::to_owned),
+            });
+            self.last_input = Some(Instant::now());
+        }
     }
     pub fn query<T>(
         &self,
@@ -374,6 +489,9 @@ impl Suggestions {
         now: Instant,
     ) -> Option<CompletionQuery> {
         let (snapshot, prefix) = self.input(term, allowed, now)?;
+        if self.continuation.is_some() {
+            return None;
+        }
         if self.history(&prefix, cwd).is_some() {
             return None;
         }
@@ -395,10 +513,11 @@ impl Suggestions {
         if self.query(term, cwd, allowed, now).as_ref() != Some(&query) {
             return false;
         }
-        let Some(suffix) = query.request.suffix(entries) else {
+        let suffixes = query.request.suffixes(entries);
+        if suffixes.is_empty() {
             return false;
-        };
-        self.path = Some(PathResult { query, suffix });
+        }
+        self.path = Some(PathResult { query, suffixes });
         true
     }
     pub fn ai_query<T>(
@@ -409,6 +528,9 @@ impl Suggestions {
         now: Instant,
     ) -> Option<AiCompletionQuery> {
         let (snapshot, prefix) = self.input(term, allowed, now)?;
+        if self.continuation.is_some() {
+            return None;
+        }
         if self.history(&prefix, cwd).is_some()
             || self
                 .path
@@ -905,5 +1027,96 @@ mod tests {
                 .is_none(),
             "history wins without filesystem query"
         );
+    }
+    #[test]
+    fn cycle_history_then_accept_one_argument_keeps_the_selected_remainder() {
+        let (mut t, mut p, mut s) = fixture();
+        s.typed(&t, b"git st", None, true);
+        p.advance(&mut t, b"git st");
+        s.output();
+        quiet(&mut s);
+        s.visible = s.preview(&t, Some("/project"), true, Instant::now());
+        assert_eq!(s.visible.as_ref().unwrap().total, 2);
+        assert!(s.cycle(&t, Some("/project"), true, 1));
+        let chosen = s.visible.clone().unwrap();
+        assert_eq!(chosen.suffix, "ash list");
+        assert!(tail_blank(&t), "cycling never changes the grid");
+        s.accepted(
+            &chosen,
+            shellmate_core::completion_edit::next_word_len(&chosen.command, &chosen.suffix),
+            Some("/project"),
+        );
+        assert!(s.continuation_pending(Some("/project"), true));
+        assert!(!s.continuation_pending(Some("/different"), true));
+        quiet(&mut s);
+        assert!(
+            s.preview(&t, Some("/project"), true, Instant::now())
+                .is_none(),
+            "wait for real echo"
+        );
+        p.advance(&mut t, b"ash");
+        s.output();
+        s.observe_input(&t, None);
+        quiet(&mut s);
+        assert!(
+            s.preview(&t, Some("/different"), true, Instant::now())
+                .is_none()
+        );
+        assert_eq!(
+            s.preview(&t, Some("/project"), true, Instant::now())
+                .unwrap()
+                .suffix,
+            " list"
+        );
+        assert!(
+            s.query(&t, Some("/project"), true, Instant::now())
+                .is_none()
+        );
+        assert!(
+            s.ai_query(&t, Some("/project"), true, Instant::now())
+                .is_none()
+        );
+        s.typed(&t, b" ", None, true);
+        p.advance(&mut t, b" ");
+        s.output();
+        s.observe_input(&t, None);
+        quiet(&mut s);
+        assert_eq!(
+            s.preview(&t, Some("/project"), true, Instant::now())
+                .unwrap()
+                .suffix,
+            "list"
+        );
+    }
+    #[test]
+    fn path_choices_cycle_backwards_and_expire_on_new_output() {
+        let (mut t, mut p, mut s) = fixture();
+        s.typed(&t, b"cd pro", None, true);
+        p.advance(&mut t, b"cd pro");
+        s.output();
+        quiet(&mut s);
+        let q = s.query(&t, None, true, Instant::now()).unwrap();
+        s.complete(
+            &t,
+            None,
+            true,
+            q,
+            &[
+                shellmate_core::path_completion::Entry {
+                    name: "projects".into(),
+                    directory: true,
+                },
+                shellmate_core::path_completion::Entry {
+                    name: "programs".into(),
+                    directory: true,
+                },
+            ],
+        );
+        s.visible = s.preview(&t, None, true, Instant::now());
+        assert_eq!(s.visible.as_ref().unwrap().suffix, "grams/");
+        assert!(s.cycle(&t, None, true, -1));
+        assert_eq!(s.visible.as_ref().unwrap().suffix, "jects/");
+        s.output();
+        assert!(!s.cycle(&t, None, true, 1));
     }
 }

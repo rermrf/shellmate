@@ -68,10 +68,31 @@ impl Settings {
     }
 }
 impl HostStore {
+    /// An optional model override uses the same protocol, destination and key.
+    /// Scope it to the exact endpoint so changing services cannot select a model
+    /// that only existed on the previous service.
+    pub fn ai_completion_model(&self,provider:&shellmate_ai::Provider)->Result<Option<String>>{
+        let key=format!("terminal.ai_completion_model:{}:{}",provider.id(),provider.base_url().trim_end_matches('/'));
+        Ok(self.setting(&key)?.filter(|s|!s.trim().is_empty()))
+    }
+    pub fn set_ai_completion_model(&mut self,provider:&shellmate_ai::Provider,model:Option<&str>)->Result<()>{
+        provider.validate_endpoint().map_err(|_|crate::StoreError::Corrupt("AI 服务地址无效".into()))?;
+        let model=model.map(str::trim);
+        if model.is_some_and(|s|s.is_empty()||s.len()>256||s.chars().any(char::is_control)){
+            return Err(crate::StoreError::Corrupt("请输入有效的续写模型名称（最多 256 字节）".into()));
+        }
+        let key=format!("terminal.ai_completion_model:{}:{}",provider.id(),provider.base_url().trim_end_matches('/'));
+        self.set_setting(&key,model.unwrap_or(""))
+    }
+    pub fn ai_completion_settings(&self)->Result<Settings>{
+        let mut settings=self.ai_settings()?;
+        if let Some(model)=self.ai_completion_model(&settings.provider)?{settings.model=model;}
+        Ok(settings)
+    }
     /// This opt-in only covers inline command context, separately from chat disclosure.
     pub fn set_ai_completion(&mut self,enabled:bool)->Result<()>{
         let destination=if enabled{
-            let settings=self.ai_settings()?;
+            let settings=self.ai_completion_settings()?;
             if !settings.configured(){return Err(crate::StoreError::Corrupt("请先配置 AI 服务商和模型".into()));}
             Some(settings.provider.destination().map_err(|_|crate::StoreError::Corrupt("AI 服务地址无效".into()))?)
         }else{None};
@@ -176,6 +197,19 @@ pub(super) fn save_limits(tx: &Transaction<'_>, s: &Settings) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn inline_model_override_is_scoped_and_does_not_change_main_configuration(){
+        let mut db=HostStore::open_in_memory().unwrap();let mut main=Settings{model:"main-model".into(),..Default::default()};
+        db.save_ai_settings(&main).unwrap();assert_eq!(db.ai_completion_settings().unwrap().model,"main-model");
+        db.set_ai_completion_model(&main.provider,Some(" fast-model ")).unwrap();
+        assert_eq!(db.ai_completion_settings().unwrap().model,"fast-model");assert_eq!(db.ai_settings().unwrap().model,"main-model");
+        main.model="new-main".into();db.save_ai_settings(&main).unwrap();assert_eq!(db.ai_completion_settings().unwrap().model,"fast-model");
+        let original=main.provider.clone();main.provider=shellmate_ai::Provider::OpenAiCompatible{base_url:"https://other.example/v1".into()};db.save_ai_settings(&main).unwrap();
+        assert!(db.ai_completion_model(&main.provider).unwrap().is_none());assert_eq!(db.ai_completion_settings().unwrap().model,"new-main");
+        main.provider=original;db.save_ai_settings(&main).unwrap();assert_eq!(db.ai_completion_settings().unwrap().model,"fast-model");
+        for model in ["", "   ", "bad\nmodel"]{assert!(db.set_ai_completion_model(&main.provider,Some(model)).is_err());}
+        db.set_ai_completion_model(&main.provider,None).unwrap();assert_eq!(db.ai_completion_settings().unwrap().model,"new-main");
+    }
     #[test]
     fn inline_completion_requires_explicit_opt_in_for_current_destination(){
         let mut db=HostStore::open_in_memory().unwrap();

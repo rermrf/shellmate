@@ -436,11 +436,18 @@ async fn ai_ghost_suggestions(cx:&mut AsyncApp,harness:Harness){
     terminal.update(cx,|t,_|t.debug_type(b"o"));sink.output(b"o");
     cx.background_executor().timer(Duration::from_millis(1000)).await;
     let query=harness.take_events().into_iter().find_map(|e|if let TerminalEvent::CompleteAi(q)=e{Some(q)}else{None}).expect("automatic AI fallback");
-    terminal.update(cx,|t,cx|t.complete_ai(query.clone(),"neline".into(),cx));
-    assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()).as_deref(),Some("neline"));
+    terminal.update(cx,|t,cx|t.complete_ai(query.clone(),"neline -5".into(),cx));
+    assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()).as_deref(),Some("neline -5"));
     assert!(!harness.shows(cx,"oneline"));
+    assert!(terminal.update(cx,|t,_|t.debug_accept_word()));
+    assert!(calls.lock().unwrap().writes.ends_with(b"neline"));
+    let before=calls.lock().unwrap().writes.len();
+    assert!(terminal.update(cx,|t,_|t.debug_accept_word()),"repeat while awaiting echo is consumed");
+    assert_eq!(calls.lock().unwrap().writes.len(),before,"no duplicate insertion before echo");
+    sink.output(b"neline");cx.background_executor().timer(Duration::from_millis(220)).await;
+    assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()).as_deref(),Some(" -5"));
     assert!(terminal.update(cx,|t,_|t.debug_accept_suggestion()));
-    assert!(calls.lock().unwrap().writes.ends_with(b"neline"));assert!(!calls.lock().unwrap().writes.contains(&b'\r'));
+    assert!(calls.lock().unwrap().writes.ends_with(b"neline -5"));assert!(!calls.lock().unwrap().writes.contains(&b'\r'));
     terminal.update(cx,|t,cx|t.complete_ai(query,"obsolete".into(),cx));assert!(terminal.read_with(cx,|t,_|t.debug_suggestion()).is_none());
     // A pending network task is dropped immediately when typing resumes.
     struct Dropped(Arc<std::sync::atomic::AtomicBool>);
@@ -543,10 +550,13 @@ async fn integrated_editing(cx:&mut AsyncApp,harness:Harness){
         cx.background_executor().timer(Duration::from_millis(180)).await;
         assert!(files.as_ref().is_none_or(|f|!f.path().exists()),"bootstrap cleaned: {shell}");
         assert!(std::fs::read_dir(home.path()).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with("shellmate-shell.")),"remote bootstrap cleaned");
-        terminal.update(cx,|t,cx|t.set_suggestions(true,vec![shellmate_term::suggestion::Candidate{command:"echo RECALL suffix".into(),cwd:None,time:1,uses:1}],cx));
+        terminal.update(cx,|t,cx|t.set_suggestions(true,vec![shellmate_term::suggestion::Candidate{command:"echo RECALL suffix".into(),cwd:None,time:1,uses:1},shellmate_term::suggestion::Candidate{command:"echo RECENT other".into(),cwd:None,time:0,uses:1}],cx));
         terminal.update(cx,|t,_|t.paste("echo REC"));
         cx.background_executor().timer(Duration::from_millis(220)).await;
         assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()),Some("ALL suffix".into()),"paste {shell}");
+        assert!(terminal.update(cx,|t,_|t.debug_cycle_suggestion(1)));
+        assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()),Some("ENT other".into()),"cycle {shell}");
+        assert!(terminal.update(cx,|t,_|t.debug_cycle_suggestion(-1)));
         terminal.update(cx,|t,_|t.debug_type(b"\x1b[D"));
         cx.background_executor().timer(Duration::from_millis(220)).await;
         assert!(terminal.read_with(cx,|t,_|t.debug_suggestion()).is_none(),"middle cursor {shell}");
@@ -560,6 +570,10 @@ async fn integrated_editing(cx:&mut AsyncApp,harness:Harness){
         cx.background_executor().timer(Duration::from_millis(220)).await;
         assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()),Some("ALL suffix".into()),"history {shell}");
         let before=terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().filter(|l|l.trim()=="RECALL suffix").count());
+        assert!(terminal.update(cx,|t,_|t.debug_accept_word()));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()),Some(" suffix".into()),"selected remainder after word {shell}");
+        assert!(terminal.update(cx,|t,_|t.interaction_snapshot(None).unwrap()).text.lines().rfind(|l|!l.trim().is_empty()).is_some_and(|l|l.trim_end().ends_with("echo RECALL")),"remainder is only a ghost");
         assert!(terminal.update(cx,|t,_|t.debug_accept_suggestion()));
         cx.background_executor().timer(Duration::from_millis(100)).await;
         assert_eq!(terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().filter(|l|l.trim()=="RECALL suffix").count()),before,"accepting must not execute: {shell}");
