@@ -1210,7 +1210,6 @@ impl Terminal {
     }
     pub fn command_blocks(&self)->Vec<crate::command_blocks::CommandBlock>{let term=self.term.lock();self.capture.lock().blocks.records(&*term)}
     pub fn command_blocks_supported(&self)->bool{self.capture.lock().semantic()}
-    pub(crate) fn command_markers(&self,term:&Term<Listener>)->Vec<(Point,crate::command_blocks::Status)>{self.capture.lock().blocks.markers(term)}
     pub fn locate_command(&mut self,id:u64,cx:&mut Context<Self>)->bool{
         let mut term=self.term.lock();let capture=self.capture.lock();
         let Some(point)=capture.blocks.locate(id,&*term)else{return false};

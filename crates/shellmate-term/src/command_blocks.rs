@@ -290,12 +290,6 @@ impl Blocks {
             })
             .collect()
     }
-    pub fn markers<T>(&self, term: &Term<T>) -> Vec<(Point, Status)> {
-        self.records
-            .iter()
-            .filter_map(|r| Some((self.locate(r.id, term)?, r.status)))
-            .collect()
-    }
 }
 
 #[cfg(test)]

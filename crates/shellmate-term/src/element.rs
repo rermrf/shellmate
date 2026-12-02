@@ -290,15 +290,6 @@ impl Element for TerminalElement {
         let background = to_hsla(default_bg);
 
         let mut rects: Vec<(Bounds<Pixels>, Hsla)> = Vec::new();
-        if !replay&&!mode.contains(TermMode::ALT_SCREEN){
-            for (anchor,status) in terminal.command_markers(&term){
-                if let Some(vp)=point_to_viewport(display_offset,anchor).filter(|p|p.line<rows as usize){
-                    use crate::command_blocks::Status;
-                    let color=match status{Status::Running=>palette.ansi[4],Status::Exited(0)=>palette.ansi[2],Status::Exited(_)=>palette.ansi[1],_=>palette.dim};
-                    rects.push((Bounds::new(point(origin.x-px(6.),origin.y+line_height*vp.line as f32+line_height*0.35),size(px(2.),line_height*0.3)),to_hsla(color)));
-                }
-            }
-        }
         let mut open_rect: Option<(usize, usize, usize, Hsla)> = None; // line, col, cells, color
         let mut batches: Vec<Batch> = Vec::new();
         let mut current: Option<Batch> = None;
