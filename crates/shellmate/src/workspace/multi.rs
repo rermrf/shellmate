@@ -103,6 +103,7 @@ impl Workspace {
         let rows = self.session_rows(cx);
         self.broadcast
             .enable(enabled, self.focused_session().map(|s| s.id), &rows);
+        self.refresh_all_terminal_suggestions(cx);
         self.commands_open = true;
         self.close_ai(cx);
         self.sync_productivity(cx);

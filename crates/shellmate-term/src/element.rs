@@ -117,6 +117,7 @@ struct CursorLayout {
     color: Hsla,
     /// Character under a block cursor, re-drawn in the background color.
     text: Option<ShapedText>,
+    clip_text: bool,
 }
 
 pub struct LayoutState {
@@ -126,6 +127,7 @@ pub struct LayoutState {
     texts: Vec<ShapedText>,
     cursor: Option<CursorLayout>,
     marked: Option<(ShapedText, Bounds<Pixels>)>,
+    suggestion: Option<(ShapedText,Bounds<Pixels>)>,
     line_height: Pixels,
 }
 
@@ -275,8 +277,10 @@ impl Element for TerminalElement {
         };
 
         let terminal = self.terminal.read(cx);
+        let suggestion=if self.focused&&self.marked_text.is_none()&&!replay {terminal.suggestion()}else{terminal.dismiss_suggestion();None};
         let term_arc = terminal.term().clone();
         let term = term_arc.lock();
+        let suggestion=suggestion.filter(|s|s.revision==terminal.suggestion_revision());
         let content = term.renderable_content();
         let display_offset = if replay { term.history_size() } else { content.display_offset };
         let overrides = content.colors;
@@ -435,7 +439,8 @@ impl Element for TerminalElement {
                 ),
                 _ => full,
             };
-            let text = (cursor_shape == CursorShape::Block && !cursor_char.is_whitespace()).then(|| {
+            let ghost = suggestion.as_ref().filter(|s|s.cursor==cursor_point).map(|s|s.suffix.as_str());
+            let text = (cursor_shape == CursorShape::Block && (ghost.is_some() || !cursor_char.is_whitespace())).then(|| {
                 let style = CellStyle {
                     fg: background,
                     bold: false,
@@ -444,17 +449,27 @@ impl Element for TerminalElement {
                     undercurl: false,
                     strike: false,
                 };
-                let shaped = self.shape(cursor_char.to_string(), style, window);
+                // Paint the ghost through the block cursor with its inverse color,
+                // clipped to that cell. Otherwise the first suggested glyph is hidden.
+                let shaped = self.shape(ghost.map_or_else(||cursor_char.to_string(),str::to_owned), style, window);
                 let mut origin = full.origin;
-                if shaped.width < full.size.width {
+                if ghost.is_none() && shaped.width < full.size.width {
                     origin.x += (full.size.width - shaped.width) / 2.;
                 }
                 ShapedText { origin, line: shaped }
             });
-            CursorLayout { bounds, shape: cursor_shape, color, text }
+            CursorLayout { bounds, shape: cursor_shape, color, text,clip_text:ghost.is_some() }
         });
 
-        LayoutState { background, rects, highlights, texts, cursor, marked, line_height }
+        let suggestion=suggestion.and_then(|s|{
+            let vp=cursor_vp?;
+            if vp.column.0>=cols as usize || s.cursor!=cursor_point{return None;}
+            let origin=cell_origin(vp.line,vp.column.0);
+            let mut fg=to_hsla(palette.foreground);fg.a=0.4;
+            let style=CellStyle{fg,bold:false,italic:false,underline:false,undercurl:false,strike:false};
+            Some((ShapedText{origin,line:self.shape(s.suffix,style,window)},Bounds::new(origin,size(cell_width*(cols as usize-vp.column.0) as f32,line_height))))
+        });
+        LayoutState { background, rects, highlights, texts, cursor, marked, suggestion, line_height }
     }
 
     fn paint(
@@ -481,6 +496,9 @@ impl Element for TerminalElement {
             for text in &layout.texts {
                 text.line.paint(text.origin, layout.line_height, TextAlign::Left, None, window, cx).ok();
             }
+            if let Some((text,bounds))=&layout.suggestion {
+                window.with_content_mask(Some(ContentMask{bounds:*bounds}),|w|{text.line.paint(text.origin,layout.line_height,TextAlign::Left,None,w,cx).ok();});
+            }
             if let Some(cursor) = &layout.cursor {
                 if cursor.shape == CursorShape::HollowBlock {
                     window.paint_quad(outline(cursor.bounds, cursor.color, gpui::BorderStyle::Solid));
@@ -488,7 +506,11 @@ impl Element for TerminalElement {
                     window.paint_quad(fill(cursor.bounds, cursor.color));
                 }
                 if let Some(text) = &cursor.text {
-                    text.line.paint(text.origin, layout.line_height, TextAlign::Left, None, window, cx).ok();
+                    if cursor.clip_text {
+                        window.with_content_mask(Some(ContentMask{bounds:cursor.bounds}),|w|{text.line.paint(text.origin,layout.line_height,TextAlign::Left,None,w,cx).ok();});
+                    } else {
+                        text.line.paint(text.origin, layout.line_height, TextAlign::Left, None, window, cx).ok();
+                    }
                 }
             }
             if let Some((text, bg)) = &layout.marked {

@@ -245,12 +245,14 @@ impl Workspace {
             host,
             label,
             command: command.to_string(),
-            cwd,
+            cwd:cwd.or_else(||{let t=session.terminal.read(cx);crate::ai::exec::session_cwd(matches!(session.kind,SessionKind::Local),t.child_pid(),t.cwd())}),
             time,
         };
         if self.hub.store.borrow_mut().add_history(&entry).is_err() {
             log::warn!("could not save command history");
         }
+        self.refresh_all_terminal_suggestions(cx);
+        for window in self.peers(super::Route::All,cx){cx.defer(move|cx|{window.update(cx,|w,_,cx|w.refresh_all_terminal_suggestions(cx));});}
         if self.broadcast.enabled {
             self.refresh_suggestions(cx);
         }

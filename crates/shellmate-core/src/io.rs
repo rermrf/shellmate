@@ -74,6 +74,9 @@ pub trait TerminalBackend: Send {
     }
 
     fn close_activity(&self) -> CloseActivity { CloseActivity::Unknown }
+    /// True only when the original local interactive shell owns the foreground.
+    /// Remote/embedded transports require explicit shell integration instead.
+    fn shell_in_foreground(&self)->bool{false}
 }
 
 /// Receiver of everything a backend produces. Implemented by the terminal model.

@@ -34,6 +34,10 @@ struct Start {
 }
 
 impl Capture {
+    pub(crate) fn suggestion_prompt(&self)->Option<&str>{
+        if self.semantic&&self.input_phase&&!self.running&&self.pending.is_none(){self.start.as_ref().map(|s|s.prefix.as_str())}else{None}
+    }
+    pub(crate) fn semantic(&self)->bool{self.semantic}
     pub fn running(&self) -> bool { self.running }
     pub fn advance<T: EventListener>(
         &mut self,

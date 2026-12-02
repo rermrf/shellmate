@@ -175,6 +175,7 @@ struct GridSink {
     term: Arc<FairMutex<Term<Listener>>>,
     parser: Arc<Mutex<Processor>>,
     capture: Arc<Mutex<Capture>>,
+    suggestions: Arc<Mutex<crate::suggestion::Suggestions>>,
     raw_grid: Arc<Mutex<Option<RawGrid>>>,
     output_capture: Arc<Mutex<crate::capture_output::OutputCapture>>,
     agent: Arc<Mutex<crate::agent::AgentState>>,
@@ -217,6 +218,7 @@ impl OutputHandler for GridSink {
             // Attach advances the generation under this lock. An old reader may
             // have passed the first check before waiting for it.
             if self.current.load(Ordering::Acquire) != self.generation { return; }
+            self.suggestions.lock().output();
             self.output_capture.lock().output(bytes);
             let mut capture = self.capture.lock();
             let mut parser = self.parser.lock();
@@ -232,6 +234,7 @@ impl OutputHandler for GridSink {
                 let _ = self.tx.try_send(Msg::Cwd { generation: self.generation, path });
             }
             emit(capture.advance(&mut *term, &mut parser, &bytes[at..]));
+            self.suggestions.lock().observe(&*term);
             self.output_capture.lock().sync_logger(&*term);
         }
         if !self.pending.swap(true, Ordering::AcqRel) {
@@ -247,6 +250,7 @@ impl OutputHandler for GridSink {
         let source=source.get_or_insert_with(||{
             let term=self.term.lock();let size=TerminalSize{cols:term.columns() as u16,rows:term.screen_lines() as u16,..Default::default()};RawGrid::new(size)
         });
+        self.suggestions.lock().output();
         self.output_capture.lock().output(raw);
         for command in self.capture.lock().advance(&mut source.term,&mut source.parser,raw) {
             let _=self.tx.try_send(Msg::Command{generation:self.generation,command,time:unix_time()});
@@ -279,6 +283,7 @@ pub struct Terminal {
     term: Arc<FairMutex<Term<Listener>>>,
     parser: Arc<Mutex<Processor>>,
     capture: Arc<Mutex<Capture>>,
+    suggestions: Arc<Mutex<crate::suggestion::Suggestions>>,
     raw_grid: Arc<Mutex<Option<RawGrid>>>,
     output_capture: Arc<Mutex<crate::capture_output::OutputCapture>>,
     agent: Arc<Mutex<crate::agent::AgentState>>,
@@ -357,6 +362,7 @@ impl Terminal {
             term: Arc::new(FairMutex::new(term)),
             parser: Arc::new(Mutex::new(Processor::new())),
             capture: Arc::new(Mutex::new(Capture::default())),
+            suggestions: Default::default(),
             raw_grid:Arc::new(Mutex::new(None)),
             output_capture: Arc::new(Mutex::new(crate::capture_output::OutputCapture::default())),
             agent: Arc::new(Mutex::new(crate::agent::AgentState::default())),
@@ -421,6 +427,7 @@ impl Terminal {
         self.close_backend();
         self.interaction=Default::default();
         self.prompt_idle = None;
+        self.suggestions.lock().cancel();
         self.prompt_highlighter.reset();
         let generation = {
             // Match the serial-output lock order, preserving screen and scrollback.
@@ -448,6 +455,7 @@ impl Terminal {
             term: self.term.clone(),
             parser: self.parser.clone(),
             capture: self.capture.clone(),
+            suggestions:self.suggestions.clone(),
             raw_grid:self.raw_grid.clone(),
             output_capture: self.output_capture.clone(),
             agent: self.agent.clone(),
@@ -719,6 +727,7 @@ impl Terminal {
         nonce: &str,
         spool: Option<shellmate_core::ai_output::Spool>,
     ) -> Result<crate::agent::CaptureHandle, &'static str> {
+        self.suggestions.lock().cancel();
         if !self.agent_connected() {
             return Err("disconnected");
         }
@@ -764,6 +773,7 @@ impl Terminal {
         if self.focus.focused() == focused {
             return;
         }
+        if !focused { self.dismiss_suggestion(); }
         self.focus.set_focused(focused);
         self.send_focus_report(cx);
     }
@@ -787,6 +797,58 @@ impl Terminal {
             log::warn!("terminal input write failed");
         }
     }
+    pub fn set_suggestions(&mut self,enabled:bool,candidates:Vec<crate::suggestion::Candidate>,cx:&mut Context<Self>){self.suggestions.lock().configure(enabled,candidates);cx.notify();}
+    pub fn toggle_suggestions(&mut self,cx:&mut Context<Self>){self.suggestions.lock().toggle();cx.notify();}
+    pub fn suggestions_paused(&self)->bool{self.suggestions.lock().paused()}
+    pub(crate) fn suggestion_pending(&self)->bool{self.suggestions.lock().needs_refresh()}
+    pub fn dismiss_suggestion(&self){self.suggestions.lock().cancel();}
+    pub(crate) fn suggestion_revision(&self)->u64{self.suggestions.lock().revision}
+    #[cfg(debug_assertions)]
+    pub fn debug_suggestion(&self)->Option<String>{self.suggestion().map(|s|s.suffix)}
+    #[cfg(debug_assertions)]
+    pub fn debug_type(&mut self,bytes:&[u8]){self.typed_input(bytes);}
+    #[cfg(debug_assertions)]
+    pub fn debug_accept_suggestion(&mut self)->bool{self.accept_suggestion()}
+    pub(crate) fn typed_input(&mut self,bytes:&[u8]){
+        if self.replay{return;}
+        let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
+        {
+            let term=self.term.lock();let capture=self.capture.lock();
+            let allowed=self.suggestion_allowed(&term,&capture,local_shell);
+            let mut suggestions=self.suggestions.lock();
+            if allowed{suggestions.typed(&*term,bytes,capture.suggestion_prompt(),local_shell)}else{suggestions.cancel();}
+        }
+        self.interaction_watch=None;self.interaction.human_input();
+        if self.try_input(bytes).is_err(){self.suggestions.lock().cancel();}
+    }
+    fn suggestion_allowed(&self,term:&Term<Listener>,capture:&Capture,local_shell:bool)->bool{
+        !self.replay&&!self.display_paused&&!self.managed_program&&self.agent_connected()&&self.interaction.owner().is_none()
+            &&self.agent.lock().active.is_none()&&!capture.running()
+            &&(if capture.semantic(){capture.suggestion_prompt().is_some()}else{local_shell})
+            &&!term.mode().contains(TermMode::ALT_SCREEN)
+    }
+    pub(crate) fn suggestion(&self)->Option<crate::suggestion::Preview>{
+        if !self.suggestion_pending(){return None;}
+        let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
+        let term=self.term.lock();let capture=self.capture.lock();
+        let allowed=self.suggestion_allowed(&term,&capture,local_shell);
+        let cwd=if local_shell{self.backend.as_ref().and_then(|b|b.foreground_process()).and_then(|p|p.cwd).and_then(|p|p.into_os_string().into_string().ok())}else{self.cwd.clone()};
+        let mut suggestions=self.suggestions.lock();let preview=suggestions.preview(&*term,cwd.as_deref(),allowed,Instant::now());suggestions.visible=preview.clone();preview
+    }
+    pub(crate) fn accept_suggestion(&mut self)->bool{
+        let Some(shown)=self.suggestions.lock().visible.clone()else{return false};
+        let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
+        let term=self.term.lock();let capture=self.capture.lock();
+        let allowed=self.suggestion_allowed(&term,&capture,local_shell);
+        let cwd=if local_shell{self.backend.as_ref().and_then(|b|b.foreground_process()).and_then(|p|p.cwd).and_then(|p|p.into_os_string().into_string().ok())}else{self.cwd.clone()};
+        let mut suggestions=self.suggestions.lock();
+        if suggestions.preview(&*term,cwd.as_deref(),allowed,Instant::now()).as_ref()!=Some(&shown){suggestions.cancel();return false;}
+        suggestions.cancel();drop(suggestions);drop(capture);
+        // Keep the grid lock through write: output cannot invalidate this observation
+        // between validation and inserting the suffix. It never includes Enter.
+        let written=self.backend.as_mut().is_some_and(|b|b.write(shown.suffix.as_bytes()).is_ok());
+        drop(term);self.interaction_watch=None;self.interaction.human_input();written
+    }
 
     fn try_input(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         if self.backend.is_none() {
@@ -800,12 +862,12 @@ impl Terminal {
         {
             let source=self.raw_grid.lock();
             if let Some(source)=source.as_ref(){self.capture.lock().input(&source.term,bytes);}
-            else {self.capture.lock().input(&*self.term.lock(),bytes);}
+            else {let term=self.term.lock();self.capture.lock().input(&*term,bytes);}
         }
         self.backend.as_mut().ok_or(std::io::ErrorKind::NotConnected)?.write(bytes)
     }
 
-    fn human_interaction(&mut self){self.interaction_watch=None;self.interaction.human_input();}
+    fn human_interaction(&mut self){self.suggestions.lock().cancel();self.interaction_watch=None;self.interaction.human_input();}
     pub fn user_write_raw(&mut self,bytes:&[u8]){self.human_interaction();self.write_raw(bytes);}
     pub fn interaction_snapshot(&mut self,region:Option<&shellmate_core::terminal_interaction::Region>)->Result<shellmate_core::terminal_interaction::Screen,String>{
         if !self.agent_connected()&&self.ended.is_none(){return Err("终端未连接".into());}
@@ -997,6 +1059,7 @@ impl Terminal {
     pub(crate) fn resize_pending(&self) -> bool { self.resize_throttle.pending() }
 
     pub fn set_size(&mut self, size: TerminalSize) {
+        if self.size.cols!=size.cols||self.size.rows!=size.rows{self.suggestions.lock().cancel();}
         if self.size()!=size{self.interaction.signal();}
         let grid_changed = (size.cols, size.rows) != (self.size.cols, self.size.rows);
         self.size = size;
@@ -1255,6 +1318,7 @@ mod sink_tests {
             term: term.clone(),
             parser: Arc::new(Mutex::new(Processor::new())),
             capture:capture.clone(),
+            suggestions:Default::default(),
             raw_grid:raw_grid.clone(),
             output_capture:output_capture.clone(),
             agent: agent.clone(),

@@ -122,6 +122,7 @@ pub(crate) fn sections() -> Vec<Section> {
             bound("向下翻页", &terminal::ScrollPageDown),
             bound("滚动到顶部", &terminal::ScrollToTop),
             bound("滚动到底部", &terminal::ScrollToBottom),
+            bound("暂停／恢复当前终端命令续写", &terminal::ToggleSuggestions),
             manual("光标移到行首、行尾", &["⌘←", "⌘→"], &["cmd-left", "cmd-right"]),
             manual("删除整行", &["⌘⌫"], &["cmd-backspace"]),
             manual("按词移动光标", &["⌥←", "⌥→"], &["alt-left", "alt-right"]),

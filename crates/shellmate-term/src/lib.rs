@@ -3,6 +3,7 @@
 pub mod colors;
 mod element;
 mod prompt;
+pub mod suggestion;
 mod resize;
 mod keys;
 pub mod history;

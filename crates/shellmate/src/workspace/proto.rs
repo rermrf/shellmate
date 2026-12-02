@@ -5,6 +5,27 @@ use crate::proto::{self, DATA};
 use shellmate_core::{AuthMethod, Group, GroupId, GroupTone, Host, Protocol};
 use shellmate_term::{OutputSink, TerminalBackend};
 struct Inert;
+struct GhostEcho(Option<std::sync::mpsc::Sender<Vec<u8>>>);
+impl GhostEcho {
+    fn new(sink:OutputSink)->Self{
+        let(tx,rx)=std::sync::mpsc::channel::<Vec<u8>>();
+        std::thread::spawn(move||{
+            sink.output(b"\x1b]133;A\x07deploy@demo:~$ \x1b]133;B\x07\x1b]7;file://demo/srv/app\x07");
+            while let Ok(bytes)=rx.recv(){
+                if bytes==b"\r"{sink.output(b"\x1b]133;C\x07\r\n[demo: command accepted]\r\n\x1b]133;D;0\x07\x1b]133;A\x07deploy@demo:~$ \x1b]133;B\x07");}
+                else if bytes==b"\x03"{sink.output(b"^C\r\n\x1b]133;A\x07deploy@demo:~$ \x1b]133;B\x07");}
+                else if bytes==b"\x7f"{sink.output(b"\x08 \x08");}
+                else if !bytes.contains(&b'\x1b'){sink.output(&bytes);}
+            }
+        });
+        Self(Some(tx))
+    }
+}
+impl TerminalBackend for GhostEcho {
+    fn write(&mut self,bytes:&[u8])->std::io::Result<()>{self.0.as_ref().ok_or(std::io::ErrorKind::NotConnected)?.send(bytes.to_vec()).map_err(|_|std::io::ErrorKind::BrokenPipe.into())}
+    fn resize(&mut self,_:u16,_:u16,_:u16,_:u16)->std::io::Result<()>{Ok(())}
+    fn close(&mut self){self.0=None;}
+}
 impl TerminalBackend for Inert {
     fn write(&mut self, _: &[u8]) -> std::io::Result<()> {
         Ok(())
@@ -170,6 +191,7 @@ impl Workspace {
                 size.cols = 160;
                 size.rows = 40;
                 t.set_size(size);
+                if scene=="terminal-ghost"&&i==0{t.attach(|sink,_|Ok(Box::new(GhostEcho::new(sink))),cx);return;}
                 if scene == "prompt-plain" && i == 0 {
                     let mut output = None;
                     t.attach(|sink, _| {
@@ -245,6 +267,12 @@ impl Workspace {
                 restore_dir: None,
                 _subscription: Some(subscription),
             });
+        }
+        if scene=="terminal-ghost" {
+            for (command,cwd,time) in [("docker compose logs -f api","/srv/app",3),("docker compose ps","/other",4),("git status --short","/srv/app",2)]{
+                self.hub.store.borrow_mut().add_history(&shellmate_store::HistoryEntry{id:0,host:"h1".into(),label:"demo".into(),command:command.into(),cwd:Some(cwd.into()),time}).unwrap();
+            }
+            self.refresh_all_terminal_suggestions(cx);
         }
 
         self.activate(if matches!(scene,"serial"|"serial-hex"){2}else if matches!(scene,"telnet"|"mosh"){4}else if scene=="tab-list-scroll"{11}else{0}, window, cx);

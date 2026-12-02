@@ -214,6 +214,12 @@ fn pty_size(dims: PtyDims) -> PtySize {
 }
 
 impl TerminalBackend for LocalPty {
+    fn shell_in_foreground(&self)->bool{
+        #[cfg(target_os="macos")]
+        {self.running.load(std::sync::atomic::Ordering::Acquire)&&!self.owned_program&&matches!(self.initial_program.as_str(),"zsh"|"bash"|"sh")&&self.pid.is_some_and(|pid|self.master.process_group_leader()==Some(pid as i32)&&process_info(pid as i32).is_some_and(|p|p.name==self.initial_program))}
+        #[cfg(not(target_os="macos"))]
+        {false}
+    }
     fn child_pid(&self) -> Option<u32> { self.pid }
 
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {

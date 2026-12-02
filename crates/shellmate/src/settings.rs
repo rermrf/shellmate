@@ -697,6 +697,7 @@ impl Render for SettingsWindow {
                     P::RightPaste,
                     P::BracketedPaste,
                     P::PromptHighlight,
+                    P::GhostSuggestions,
                     P::History,
                     P::SessionLog,
                     P::AutoRecord,

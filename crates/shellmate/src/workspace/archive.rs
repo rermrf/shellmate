@@ -69,8 +69,18 @@ impl Workspace {
                 t.set_bracketed_paste(self.hub.preferences.borrow().get(P::BracketedPaste));
                 t.set_prompt_highlighting(self.hub.preferences.borrow().get(P::PromptHighlight), cx);
             });
+            self.refresh_terminal_suggestions(id,cx);
         }
     }
+    pub(super) fn refresh_terminal_suggestions(&self,id:usize,cx:&mut Context<Self>){
+        let Some(session)=self.sessions.iter().find(|s|s.id==id)else{return};
+        let supported=matches!(&session.kind,SessionKind::Local)||session.host().is_some_and(|h|h.protocol==shellmate_core::Protocol::Ssh);
+        let on=supported&&self.hub.preferences.borrow().get(P::GhostSuggestions)&&self.hub.preferences.borrow().get(P::History)&&!self.broadcast.enabled;
+        let host=session.host().map_or("local",|h|h.id.as_str());
+        let rows=if on{self.hub.store.borrow().suggestion_history(host).unwrap_or_default()}else{vec![]};
+        session.terminal.update(cx,|t,cx|t.set_suggestions(on,rows.into_iter().map(|r|shellmate_term::suggestion::Candidate{command:r.command,cwd:r.cwd,time:r.time,uses:r.uses}).collect(),cx));
+    }
+    pub(super) fn refresh_all_terminal_suggestions(&self,cx:&mut Context<Self>){for s in &self.sessions{self.refresh_terminal_suggestions(s.id,cx);}}
     fn set_session_logging(&self, id: usize, on: bool, cx: &mut Context<Self>) {
         if let Some(s) = self.sessions.iter().find(|s| s.id == id) {
             let label = s.host().map_or("本机", |h| h.name.as_str());
@@ -302,6 +312,8 @@ impl Workspace {
             .map_err(|e| e.to_string())?;
         self.picker = None;
         self.refresh_suggestions(cx);
+        self.refresh_all_terminal_suggestions(cx);
+        for entry in self.peers(Route::All,cx){cx.defer(move|cx|{entry.update(cx,|w,_,cx|w.refresh_all_terminal_suggestions(cx));});}
         cx.notify();
         Ok(())
     }

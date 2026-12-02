@@ -13,7 +13,7 @@ pub use error::{Result, StoreError};
 pub use hosts::HostStore;
 pub use secrets::{KEYCHAIN_SERVICE, KeychainStore, MemoryStore, SecretError, SecretKey, SecretStore};
 
-pub use productivity::{Snippet, SnippetGroup, HistoryEntry, HISTORY_ENABLED, HISTORY_SHORTCUT, HISTORY_LIMIT};
+pub use productivity::{Snippet, SnippetGroup, HistoryEntry, HistorySuggestion, HISTORY_ENABLED, HISTORY_SHORTCUT, HISTORY_LIMIT};
 
 mod recordings;
 pub use recordings::{Recording,Preference,Preferences,CloseWindowWithSessions,TerminalFontSize};

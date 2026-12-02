@@ -399,6 +399,51 @@ async fn real_tui(cx:&mut AsyncApp,harness:Harness) {
     terminal.update(cx,|t,cx|t.interaction_input(&screen.screen_id,&[Action::Text{text:"/line 080".into()},Action::Key{key:"enter".into(),repeat:1}],owner.clone(),cx).unwrap());harness.wait_for_text(cx,"line 080").await;harness.settle(cx).await;
     let screen=terminal.update(cx,|t,_|t.interaction_snapshot(None).unwrap());terminal.update(cx,|t,cx|t.interaction_input(&screen.screen_id,&[Action::Text{text:"q".into()}],owner,cx).unwrap());harness.settle(cx).await;assert_eq!(std::fs::read_to_string(&file).unwrap(),lines);
 }
+async fn ghost_suggestions(cx:&mut AsyncApp,harness:Harness){
+    let terminal=harness.terminal.clone();let(calls,sink)=attach(&terminal,cx);
+    let candidates=vec![shellmate_term::suggestion::Candidate{command:"git status --short".into(),cwd:None,time:1,uses:1}];
+    terminal.update(cx,|t,cx|t.set_suggestions(true,candidates.clone(),cx));
+    sink.output(b"\x1b]133;A\x07user@host:~$ \x1b]133;B\x07");harness.wait_for_text(cx,"user@host:~$").await;
+    terminal.update(cx,|t,_|t.debug_type(b"git st"));
+    cx.background_executor().timer(Duration::from_millis(220)).await;
+    assert!(terminal.read_with(cx,|t,_|t.debug_suggestion()).is_none());
+    sink.output(b"git st");harness.wait_for_text(cx,"git st").await;
+    cx.background_executor().timer(Duration::from_millis(220)).await;
+    assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()),Some("atus --short".into()));
+    assert!(!harness.shows(cx,"status"),"ghost must not enter grid or agent reads");
+    sink.output(b"a");assert!(!terminal.update(cx,|t,_|t.debug_accept_suggestion()),"new output invalidates accepted preview");
+    terminal.update(cx,|t,cx|t.set_suggestions(true,candidates,cx));
+    sink.output(b"\r\x1b[K\x1b]133;B\x07");
+    terminal.update(cx,|t,_|t.debug_type(b"git st"));sink.output(b"git st");
+    cx.background_executor().timer(Duration::from_millis(220)).await;
+    assert!(terminal.read_with(cx,|t,_|t.debug_suggestion()).is_some());
+    assert!(terminal.update(cx,|t,_|t.debug_accept_suggestion()));
+    assert!(calls.lock().unwrap().writes.ends_with(b"atus --short"));
+    assert!(!calls.lock().unwrap().writes.contains(&b'\r'),"accepting never executes");
+    assert!(!harness.shows(cx,"status"),"only real backend echo enters grid");
+    println!("ghost suggestions: exact echo, stale output and non-executing acceptance ok");
+}
+
+async fn ghost_real_shell(cx:&mut AsyncApp,harness:Harness){
+    let temp=tempfile::tempdir().unwrap();let terminal=harness.terminal.clone();
+    let program=shellmate_core::Program{executable:"/bin/zsh".into(),args:vec!["-f".into()],cwd:Some(temp.path().into()),env:[("ZDOTDIR".into(),shellmate_core::Secret::new(temp.path().to_string_lossy().to_string()))].into()};
+    terminal.update(cx,|t,cx|{t.attach(|sink,dims|{let exit=sink.clone();Ok(Box::new(shellmate_term::LocalPty::spawn_program(&program,dims,move|bytes|sink.output(bytes),move|code|exit.exited(code))?))},cx);});
+    cx.background_executor().timer(Duration::from_millis(150)).await;
+    terminal.update(cx,|t,_|t.input(b"PS1='user@host:~$ '; unset RPS1\r"));harness.wait_for_text(cx,"user@host:~$").await;
+    cx.background_executor().timer(Duration::from_millis(200)).await;
+    terminal.update(cx,|t,cx|{t.set_suggestions(true,vec![shellmate_term::suggestion::Candidate{command:"echo GHOST_ACCEPTED".into(),cwd:None,time:1,uses:1}],cx);t.debug_type(b"echo GH");});
+    harness.wait_for_text(cx,"echo GH").await;cx.background_executor().timer(Duration::from_millis(220)).await;
+    assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()),Some("OST_ACCEPTED".into()));
+    assert!(terminal.update(cx,|t,_|t.debug_accept_suggestion()));harness.wait_for_text(cx,"echo GHOST_ACCEPTED").await;
+    terminal.update(cx,|t,_|t.input(b"\r"));
+    let deadline=Instant::now()+Duration::from_secs(3);
+    while !terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().any(|line|line.trim()=="GHOST_ACCEPTED")){
+        assert!(Instant::now()<deadline,"accepted command was not executed after explicit Enter");cx.background_executor().timer(Duration::from_millis(10)).await;
+    }
+    terminal.update(cx,|t,cx|t.disconnect("test complete",cx));
+    println!("ghost suggestions: real zsh append and explicit Enter ok");
+}
+
 fn main() {
     if std::env::var_os("SHELLMATE_GUI_TESTS").is_none() {
         println!("terminal_session: skipped (set SHELLMATE_GUI_TESTS=1 to run; needs a macOS login session)");
@@ -420,8 +465,10 @@ fn main() {
         let title = Harness::new(cx);
         let closing = Harness::new(cx);
         let focusing = Harness::new(cx);
+        let ghost=Harness::new(cx);let ghost_real=Harness::new(cx);
         let interacting=Harness::new(cx);let real=Harness::new(cx);let managed=Harness::new(cx);
         cx.spawn(async move |cx| {
+            ghost_suggestions(cx,ghost).await;ghost_real_shell(cx,ghost_real).await;
             run(cx, lifecycle).await;
             connecting(cx, progress).await;
             titles(cx, title).await;

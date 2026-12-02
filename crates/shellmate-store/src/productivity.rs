@@ -31,6 +31,14 @@ pub struct HistoryEntry {
     pub time: i64,
 }
 
+/// A host-scoped command and directory, aggregated from recorded history.
+pub struct HistorySuggestion {
+    pub command: String,
+    pub cwd: Option<String>,
+    pub time: i64,
+    pub uses: u64,
+}
+
 fn identity(id: &str) -> String { if id.is_empty() { uuid::Uuid::new_v4().to_string() } else { id.to_owned() } }
 
 impl HostStore {
@@ -131,6 +139,13 @@ impl HostStore {
     pub fn clear_history(&mut self) -> Result<()> {
         self.conn.execute("DELETE FROM history", [])?;
         Ok(())
+    }
+    /// Bounded host-local cache for terminal suggestions; directory ordering is
+    /// applied at display time, since a local shell can cd without reporting OSC 7.
+    pub fn suggestion_history(&self,host:&str)->Result<Vec<HistorySuggestion>>{
+        if !self.history_enabled()?{return Ok(vec![]);}
+        Ok(self.conn.prepare("SELECT command,cwd,MAX(time),COUNT(*) FROM history WHERE host=?1 GROUP BY command,cwd ORDER BY MAX(time) DESC LIMIT 2000")?
+            .query_map([host],|r|Ok(HistorySuggestion{command:r.get(0)?,cwd:r.get(1)?,time:r.get(2)?,uses:r.get::<_,i64>(3)? as u64}))?.collect::<rusqlite::Result<_>>()?)
     }
 }
 
@@ -246,4 +261,14 @@ mod tests {
         );
         assert_eq!(store.history("", None, 1).unwrap()[0].command, "newest");
     }
+    #[test]
+    fn suggestion_cache_keeps_host_directory_and_frequency_and_obeys_privacy_toggle(){
+        let mut db=HostStore::open_in_memory().unwrap();
+        let mut a=entry("git status","local",1);a.cwd=Some("/first".into());db.add_history(&a).unwrap();a.time=2;db.add_history(&a).unwrap();
+        a.cwd=Some("/second".into());a.time=3;db.add_history(&a).unwrap();db.add_history(&entry("ssh production","remote",4)).unwrap();
+        let rows=db.suggestion_history("local").unwrap();assert_eq!(rows.len(),2);assert_eq!(rows[1].uses,2);assert_eq!(rows[1].cwd.as_deref(),Some("/first"));assert!(rows.iter().all(|r|r.command=="git status"));
+        db.set_setting(HISTORY_ENABLED,"0").unwrap();assert!(db.suggestion_history("local").unwrap().is_empty());
+        db.set_setting(HISTORY_ENABLED,"1").unwrap();db.clear_history().unwrap();assert!(db.suggestion_history("local").unwrap().is_empty());
+    }
+
 }

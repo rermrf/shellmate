@@ -42,6 +42,7 @@ actions!(
         ScrollPageDown,
         ScrollToTop,
         ScrollToBottom,
+        ToggleSuggestions,
     ]
 );
 
@@ -69,6 +70,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-pagedown", ScrollPageDown, Some(CONTEXT)),
         KeyBinding::new("cmd-home", ScrollToTop, Some(CONTEXT)),
         KeyBinding::new("cmd-end", ScrollToBottom, Some(CONTEXT)),
+        KeyBinding::new("cmd-shift-space",ToggleSuggestions,Some(CONTEXT)),
     ]
 }
 
@@ -109,6 +111,7 @@ pub struct TerminalView {
     pub replay_time_color: gpui::Hsla,
     search: Option<Search>,
     search_icon: Option<Icon>,
+    suggestion_timer:Option<gpui::Task<()>>,
     /// Copy the selection to the clipboard as soon as the mouse is released.
     pub copy_on_select: bool,
     /// Right click pastes the clipboard (prototype default).
@@ -139,6 +142,7 @@ impl TerminalView {
         let subscriptions = vec![
             cx.observe(&terminal, |_, _, cx| cx.notify()),
             cx.subscribe(&terminal, |this: &mut Self, _, event: &TerminalEvent, cx| {
+                if matches!(event,TerminalEvent::Output){this.refresh_suggestion_later(cx);}
                 if matches!(event, TerminalEvent::Output) && this.search.is_some() && !this.terminal.read(cx).display_paused {
                     this.refresh_search(false, cx);
                 }
@@ -158,6 +162,7 @@ impl TerminalView {
             replay_time_color: to_hsla(style.palette.dim),
             search: None,
             search_icon: None,
+            suggestion_timer:None,
             copy_on_select: true,
             right_click_paste: true,
             hold_grid_size: false,
@@ -171,6 +176,7 @@ impl TerminalView {
     /// Keep consuming output while the owning window is ordered out. Refresh any open
     /// search against the accumulated grid when that window returns.
     pub fn set_display_paused(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if paused { self.terminal.read(cx).dismiss_suggestion();self.suggestion_timer=None; }
         self.terminal.update(cx, |t, _| t.display_paused = paused);
         if !paused {
             self.refresh_search(false, cx);
@@ -299,6 +305,8 @@ impl TerminalView {
     }
 
     pub fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal.read(cx).dismiss_suggestion();
+        self.suggestion_timer=None;
         self.focus_handle = cx.focus_handle();
         self.geometry = None;
         self.marked_text = None;
@@ -361,12 +369,28 @@ impl TerminalView {
     }
 
     // ---- keyboard ------------------------------------------------------
+    fn refresh_suggestion_later(&mut self,cx:&mut Context<Self>){
+        if !self.terminal.read(cx).suggestion_pending(){self.suggestion_timer=None;return;}
+        self.suggestion_timer=Some(cx.spawn(async move|this,cx|{
+            cx.background_executor().timer(crate::suggestion::QUIET).await;
+            this.update(cx,|_,cx|cx.notify()).ok();
+        }));
+    }
+    fn toggle_suggestions(&mut self,_:&ToggleSuggestions,w:&mut Window,cx:&mut Context<Self>){
+        use gpui::component::WindowExt as _;
+        if !self.focus_handle.is_focused(w)||self.marked_text.is_some(){cx.propagate();return;}
+        self.terminal.update(cx,|t,cx|t.toggle_suggestions(cx));
+        let message=if self.terminal.read(cx).suggestions_paused(){"当前终端已暂停命令续写"}else{"当前终端命令续写已跟随全局设置"};
+        w.push_notification(gpui::component::notification::Notification::info(message),cx);cx.notify();
+    }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if !self.focus_handle.is_focused(window) || self.marked_text.is_some() {
             return;
         }
         let keystroke = &event.keystroke;
+        if keystroke.key=="right"&&!keystroke.modifiers.modified()&&self.search.is_none()
+            &&self.terminal.update(cx,|t,_|t.accept_suggestion()){cx.stop_propagation();cx.notify();return;}
         if self.terminal.read(cx).is_exited() {
             if keystroke.key == "enter" && !keystroke.modifiers.modified() {
                 self.terminal.update(cx, |t, cx| t.restart(cx));
@@ -376,7 +400,8 @@ impl TerminalView {
         }
         let mode = self.terminal.read(cx).mode();
         if let Some(seq) = keys::to_esc_str(keystroke, &mode) {
-            self.terminal.update(cx, |t, _| t.input(seq.as_bytes()));
+            self.terminal.update(cx, |t, _| t.typed_input(seq.as_bytes()));
+            self.refresh_suggestion_later(cx);
             cx.stop_propagation();
         }
     }
@@ -394,6 +419,7 @@ impl TerminalView {
     }
 
     fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal.read(cx).dismiss_suggestion();
         window.focus(&self.focus_handle, cx);
         self.terminal.update(cx,|_,cx|cx.emit(TerminalEvent::Focused));
         self.left_press = LeftPress::Idle;
@@ -588,6 +614,7 @@ impl Focusable for TerminalView {
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focused = self.focus_handle.is_focused(window);
+        if self.search.is_some(){self.terminal.read(cx).dismiss_suggestion();}
         let (matches, active) = self
             .search
             .as_ref()
@@ -619,6 +646,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::select_all))
             .on_action(cx.listener(Self::clear))
             .on_action(cx.listener(Self::send_tab))
+            .on_action(cx.listener(Self::toggle_suggestions))
             .on_action(cx.listener(Self::send_back_tab))
             .on_action(cx.listener(Self::toggle_search))
             .on_action(cx.listener(Self::close_search))
@@ -685,7 +713,8 @@ impl EntityInputHandler for TerminalView {
     ) {
         self.marked_text = None;
         if !text.is_empty() {
-            self.terminal.update(cx, |t, _| t.input(text.as_bytes()));
+            self.terminal.update(cx, |t, _| t.typed_input(text.as_bytes()));
+            self.refresh_suggestion_later(cx);
         }
         cx.notify();
     }
@@ -699,6 +728,7 @@ impl EntityInputHandler for TerminalView {
         cx: &mut Context<Self>,
     ) {
         if self.terminal.read(cx).is_replay(){return;}
+        self.terminal.read(cx).dismiss_suggestion();
         self.marked_text = (!new_text.is_empty()).then(|| new_text.to_string());
         cx.notify();
     }

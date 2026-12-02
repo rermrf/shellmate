@@ -74,6 +74,7 @@ pub enum Preference {
     LoginShell,
     FollowDirectory,
     PromptHighlight,
+    GhostSuggestions,
     ReplayTimestamps,
     PreloadPanels,
     QuitOnWindowClose,
@@ -90,7 +91,7 @@ pub enum Preference {
     RestoreOnLaunch,
 }
 impl Preference {
-    pub const ALL: [Self; 19] = [
+    pub const ALL: [Self; 20] = [
         Self::CopySelection,
         Self::RightPaste,
         Self::BracketedPaste,
@@ -101,6 +102,7 @@ impl Preference {
         Self::LoginShell,
         Self::FollowDirectory,
         Self::PromptHighlight,
+        Self::GhostSuggestions,
         Self::ReplayTimestamps,
         Self::PreloadPanels,
         Self::QuitOnWindowClose,
@@ -123,6 +125,7 @@ impl Preference {
             Self::LoginShell => "login_shell",
             Self::FollowDirectory => "follow_directory",
             Self::PromptHighlight => "prompt_highlight",
+            Self::GhostSuggestions => "terminal.ghost_suggestions",
             Self::ReplayTimestamps => "replay_timestamps",
             Self::PreloadPanels => "preload_panels",
             Self::QuitOnWindowClose => "quit_on_window_close",
@@ -146,6 +149,7 @@ impl Preference {
             Self::LoginShell => "作为登录 shell 启动（-l）",
             Self::FollowDirectory => "文件面板跟随终端目录",
             Self::PromptHighlight => "提示符高亮",
+            Self::GhostSuggestions => "命令续写",
             Self::ReplayTimestamps => "回放时间",
             Self::PreloadPanels => "连接后预加载文件与监控",
             Self::QuitOnWindowClose => "关闭窗口时",
@@ -159,6 +163,7 @@ impl Preference {
     }
     pub fn description(self) -> &'static str {
         match self {
+            Self::GhostSuggestions => "根据本机保存的同主机命令历史显示淡色建议，→ 接受但不执行；⌘⇧空格暂停当前终端",
             Self::BracketedPaste => "多行粘贴不会被逐行执行",
             Self::History => "历史保存在本机，可随时清空",
             Self::HistoryShortcut => "关闭后 ⌃R 交给 shell 的反向搜索",
@@ -232,7 +237,7 @@ impl Default for Preferences {
         Self {
             close_window_with_sessions: CloseWindowWithSessions::Ask,
             terminal_font_size: TerminalFontSize::DEFAULT,
-            values: [true, true, true, true, true, false, false, true, true, true, true, true, false, true, true, true, true, true, true],
+            values: [true, true, true, true, true, false, false, true, true, true, true, true, true, false, true, true, true, true, true, true],
         }
     }
 }
@@ -283,8 +288,8 @@ mod tests {
         assert!(!prefs.get(Preference::SystemNotifications));
         // The new settings did not shift any other preference's slot or default.
         let others = Preference::ALL.iter().filter(|key| !alerts.contains(key)).count();
-        assert_eq!(others, 16);
-        assert_eq!(Preference::ALL.iter().map(|key| *key as usize).collect::<Vec<_>>(), (0..19).collect::<Vec<_>>());
+        assert_eq!(others, 17);
+        assert_eq!(Preference::ALL.iter().map(|key| *key as usize).collect::<Vec<_>>(), (0..20).collect::<Vec<_>>());
         let keys: std::collections::HashSet<_> = Preference::ALL.iter().map(|key| key.key()).collect();
         assert_eq!(keys.len(), Preference::ALL.len(), "keys are unique");
     }

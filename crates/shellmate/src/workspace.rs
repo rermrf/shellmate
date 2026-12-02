@@ -535,7 +535,7 @@ impl Workspace {
                 this.save_command_history(id, command, cwd.clone(), *time, cx);
                 return;
             }
-            if matches!(event, TerminalEvent::Focused) {this.note_terminal_focus(id,cx);return;}
+            if matches!(event, TerminalEvent::Focused) {this.refresh_terminal_suggestions(id,cx);this.note_terminal_focus(id,cx);return;}
             // Background alerts: a bell, or a program asking for a notification.
             match event {
                 TerminalEvent::Bell => return this.raise_alert(id, attention::AlertKind::Bell, window, cx),

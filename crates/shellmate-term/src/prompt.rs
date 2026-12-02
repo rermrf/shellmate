@@ -128,6 +128,7 @@ fn parse(text: &str) -> Option<Parsed> {
         end,
     })
 }
+pub(crate) fn is_input_prompt(text:&str)->bool{parse(text).is_some_and(|p|p.end==text.len())}
 
 /// Preserve all server SGR attributes, including background/underline colours.
 fn plain(cell: &Cell) -> bool {
