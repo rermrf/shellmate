@@ -400,4 +400,57 @@ mod tests {
         s.typed(&t, b"git", None, true);
         assert!(s.needs_refresh());
     }
+
+    #[test]
+    fn colored_multiline_symbol_prompts_require_a_local_shell_and_exact_echo() {
+        for glyph in ["❯", "➜", "$", "%", "#"] {
+            let (mut t, mut p, mut s) = fixture();
+            p.advance(&mut t, format!("\r\x1b[K\x1b[36mshellmate\x1b[0m on \x1b[35mmain\x1b[0m via 🦀 v1.99.1\r\n\x1b[31m{glyph}\x1b[0m ").as_bytes());
+            s.configure(
+                true,
+                vec![Candidate {
+                    command: "codex --yolo".into(),
+                    cwd: None,
+                    time: 1,
+                    uses: 1,
+                }],
+            );
+            s.typed(&t, b"codex", None, false);
+            assert!(
+                !s.needs_refresh(),
+                "remote prompts still require shell markers"
+            );
+            s.typed(&t, b"codex", None, true);
+            quiet(&mut s);
+            assert!(s.preview(&t, None, true, Instant::now()).is_none());
+            p.advance(&mut t, b"codex");
+            s.output();
+            s.observe(&t);
+            quiet(&mut s);
+            assert_eq!(
+                s.preview(&t, None, true, Instant::now()).unwrap().suffix,
+                " --yolo",
+                "{glyph}"
+            );
+            assert!(tail_blank(&t));
+        }
+    }
+
+    #[test]
+    fn continuation_questions_and_commands_ending_in_symbols_cannot_arm_suggestions() {
+        for prompt in [
+            "> ",
+            "quote> ",
+            "Password: ",
+            "Proceed? ❯ ",
+            "echo ❯ ",
+            "echo $ ",
+            "❯ codex ",
+        ] {
+            let (mut t, mut p, mut s) = fixture();
+            p.advance(&mut t, format!("\r\x1b[K{prompt}").as_bytes());
+            s.typed(&t, b"codex", None, true);
+            assert!(!s.needs_refresh(), "{prompt}");
+        }
+    }
 }

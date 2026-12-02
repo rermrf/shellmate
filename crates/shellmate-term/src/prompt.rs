@@ -128,7 +128,15 @@ fn parse(text: &str) -> Option<Parsed> {
         end,
     })
 }
-pub(crate) fn is_input_prompt(text:&str)->bool{parse(text).is_some_and(|p|p.end==text.len())}
+/// Conservative fallback for an original local shell confirmed in the foreground.
+/// Themes may place context on earlier lines and leave only a primary prompt glyph
+/// on the input row. Do not accept `>` (a continuation prompt) or arbitrary text
+/// ending in a prompt glyph; those can be an edited command or a builtin's question.
+/// This is independent of the user@host-only render highlighting below.
+pub(crate) fn is_input_prompt(text:&str)->bool{
+    parse(text).is_some_and(|p|p.end==text.len())
+        || (text.ends_with(' ') && matches!(text.trim_matches(' '), "❯" | "❱" | "➜" | "➤" | "$" | "%" | "#"))
+}
 
 /// Preserve all server SGR attributes, including background/underline colours.
 fn plain(cell: &Cell) -> bool {

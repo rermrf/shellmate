@@ -440,8 +440,43 @@ async fn ghost_real_shell(cx:&mut AsyncApp,harness:Harness){
     while !terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().any(|line|line.trim()=="GHOST_ACCEPTED")){
         assert!(Instant::now()<deadline,"accepted command was not executed after explicit Enter");cx.background_executor().timer(Duration::from_millis(10)).await;
     }
+    // Reproduce a themed, two-line prompt without sourcing any user config or
+    // invoking the actual Codex program. A shell-local stub records execution.
+    for glyph in ["➜", "❯"] {
+        let setup=format!("PS1=$'%F{{6}}shellmate%f on %F{{5}}main%f via 🦀 v1.99.1\\n%F{{1}}{glyph}%f '; unset RPS1; function codex {{ print -r -- \"$*\" > ghost-executed; }}\r");
+        terminal.update(cx,|t,_|t.input(setup.as_bytes()));
+        let deadline=Instant::now()+Duration::from_secs(3);
+        while !terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().rfind(|l|!l.trim().is_empty()).is_some_and(|l|l.trim()==glyph)) {
+            assert!(Instant::now()<deadline,"themed prompt was not ready: {glyph}");
+            cx.background_executor().timer(Duration::from_millis(10)).await;
+        }
+        terminal.update(cx,|t,cx|t.set_suggestions(true,vec![shellmate_term::suggestion::Candidate{command:"codex --yolo".into(),cwd:None,time:1,uses:1}],cx));
+        for byte in b"codex " {
+            terminal.update(cx,|t,_|t.debug_type(&[*byte]));
+            cx.background_executor().timer(Duration::from_millis(15)).await;
+        }
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        assert_eq!(terminal.read_with(cx,|t,_|t.debug_suggestion()),Some("--yolo".into()),"{glyph}");
+        let screen=terminal.update(cx,|t,_|t.interaction_snapshot(None).unwrap());
+        assert!(!screen.text.lines().any(|l|l.trim()==format!("{glyph} codex --yolo")),"ghost leaked into agent screen");
+        assert!(terminal.update(cx,|t,_|t.debug_accept_suggestion()));
+        harness.wait_for_text(cx,"codex --yolo").await;
+        let executed=temp.path().join("ghost-executed");
+        assert!(!executed.exists(),"Right must only insert text");
+        terminal.update(cx,|t,_|t.input(b"\r"));
+        let deadline=Instant::now()+Duration::from_secs(3);
+        while !std::fs::read_to_string(&executed).is_ok_and(|text|text=="--yolo\n") {
+            assert!(Instant::now()<deadline,"stub did not execute after explicit Enter");
+            cx.background_executor().timer(Duration::from_millis(10)).await;
+        }
+        assert_eq!(std::fs::read_to_string(&executed).unwrap(),"--yolo\n");
+        std::fs::remove_file(executed).unwrap();
+        // Returning from an interrupt must still allow the next primary prompt.
+        terminal.update(cx,|t,_|t.input(b"\x03"));
+        cx.background_executor().timer(Duration::from_millis(100)).await;
+    }
     terminal.update(cx,|t,cx|t.disconnect("test complete",cx));
-    println!("ghost suggestions: real zsh append and explicit Enter ok");
+    println!("ghost suggestions: real zsh standard and colored symbol prompts; append and explicit Enter ok");
 }
 
 fn main() {
