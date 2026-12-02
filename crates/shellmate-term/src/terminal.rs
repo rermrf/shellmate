@@ -235,6 +235,7 @@ impl OutputHandler for GridSink {
             for (end, path) in reported {
                 emit(capture.advance(&mut *term, &mut parser, &bytes[at..end]));
                 at = end;
+                capture.blocks.set_cwd(path.clone());
                 let _ = self.tx.try_send(Msg::Cwd { generation: self.generation, path });
             }
             emit(capture.advance(&mut *term, &mut parser, &bytes[at..]));
@@ -539,6 +540,7 @@ impl Terminal {
     }
 
     fn close_backend(&mut self) {
+        self.capture.lock().blocks.finish(crate::command_blocks::Status::Disconnected,Instant::now());
         self.cancel_ai_completion();
         self.completion_job=None;self.completion_query=None;
         self.interaction.signal();
@@ -700,6 +702,7 @@ impl Terminal {
     fn inject(&self, text: &str) {
         self.output_capture.lock().log_output(text.as_bytes());
         let mut term = self.term.lock();
+        self.capture.lock().blocks.invalidate();
         self.parser.lock().advance(&mut *term, text.as_bytes());
     }
 
@@ -948,6 +951,10 @@ impl Terminal {
         if self.backend.is_none() {
             return Err(std::io::ErrorKind::NotConnected.into());
         }
+        if bytes==b"\r"&&self.local.is_some()
+            &&let Some(cwd)=self.backend.as_ref().and_then(|b|b.foreground_process()).and_then(|p|p.cwd).and_then(|p|p.into_os_string().into_string().ok()){
+            self.capture.lock().blocks.set_cwd(cwd);
+        }
         {
             let mut term = self.term.lock();
             term.scroll_display(Scroll::Bottom);
@@ -1163,6 +1170,7 @@ impl Terminal {
     pub(crate) fn resize_pending(&self) -> bool { self.resize_throttle.pending() }
 
     pub fn set_size(&mut self, size: TerminalSize) {
+        if self.size.cols!=size.cols||self.size.rows!=size.rows{self.capture.lock().blocks.resize();}
         if self.size.cols!=size.cols||self.size.rows!=size.rows{self.cancel_ai_completion();}
         if self.size.cols!=size.cols||self.size.rows!=size.rows{self.suggestions.lock().cancel();}
         if self.size()!=size{self.interaction.signal();}
@@ -1199,6 +1207,14 @@ impl Terminal {
 
     pub fn scroll_to_point(&mut self, point: Point) {
         self.term.lock().scroll_to_point(point);
+    }
+    pub fn command_blocks(&self)->Vec<crate::command_blocks::CommandBlock>{let term=self.term.lock();self.capture.lock().blocks.records(&*term)}
+    pub fn command_blocks_supported(&self)->bool{self.capture.lock().semantic()}
+    pub(crate) fn command_markers(&self,term:&Term<Listener>)->Vec<(Point,crate::command_blocks::Status)>{self.capture.lock().blocks.markers(term)}
+    pub fn locate_command(&mut self,id:u64,cx:&mut Context<Self>)->bool{
+        let mut term=self.term.lock();let capture=self.capture.lock();
+        let Some(point)=capture.blocks.locate(id,&*term)else{return false};
+        term.scroll_to_point(point);cx.notify();true
     }
 
     pub fn selection_text(&self) -> Option<String> {

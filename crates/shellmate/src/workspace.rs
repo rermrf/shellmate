@@ -47,6 +47,7 @@ mod monitor;
 mod productivity;
 mod multi;
 mod archive;
+mod command_records;
 mod path_completion;
 mod ai_completion;
 #[cfg(debug_assertions)]
@@ -1310,6 +1311,7 @@ impl Workspace {
                         .line_height(px(15.)).font_weight(FontWeight::NORMAL).bg(if recording_seconds.is_some(){to_hsla(cx.terminal_style().palette.ansi[1])}else{gpui::rgba(0x7f7f7f29).into()}).text_color(if recording_seconds.is_some(){gpui::white()}else{term_fg}).child(recording_label)
                         .on_click(cx.listener(|this,_,w,cx|this.toggle_recording(w,cx))))
                     .child(pill("logs", "记录", "会话记录与回放", true).on_click(cx.listener(|this,_,w,cx|this.open_records(None,false,w,cx))))
+                    .child(pill("command-records","本次执行","当前终端的命令、状态与用时",true).on_click(cx.listener(|this,_,w,cx|this.open_command_records(w,cx))))
                     .child(
                         pill("history", "历史 ⌘Y", "跨主机命令历史", true)
                             .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),

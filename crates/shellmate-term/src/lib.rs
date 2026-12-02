@@ -7,6 +7,7 @@ pub mod suggestion;
 mod resize;
 mod keys;
 pub mod history;
+pub mod command_blocks;
 mod focus;
 mod notify;
 mod osc7;

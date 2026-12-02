@@ -7,9 +7,18 @@ use shellmate_term::{OutputSink, TerminalBackend};
 struct Inert;
 struct GhostEcho(Option<std::sync::mpsc::Sender<Vec<u8>>>);
 impl GhostEcho {
-    fn new(sink:OutputSink)->Self{
+    fn new(sink:OutputSink,records:bool)->Self{
         let(tx,rx)=std::sync::mpsc::channel::<Vec<u8>>();
         std::thread::spawn(move||{
+            if records{
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                sink.output(b"\x1b]7;file://demo/srv/app\x07");
+                for(command,output,code)in [("cargo check","Finished dev profile in 1.42s",0),("cat missing.txt","cat: missing.txt: No such file or directory",1),("printf 'hello'","hello",0)]{
+                    sink.output(format!("\x1b]133;A\x07deploy@demo:~$ \x1b]133;B\x07{command}\x1b]133;C\x07\r\n").as_bytes());
+                    std::thread::sleep(std::time::Duration::from_millis(35));
+                    sink.output(format!("{output}\r\n\x1b]133;D;{code}\x07").as_bytes());
+                }
+            }
             sink.output(b"\x1b]133;A\x07deploy@demo:~$ \x1b]133;B\x07\x1b]7;file://demo/srv/app\x07");
             while let Ok(bytes)=rx.recv(){
                 if bytes==b"\r"{sink.output(b"\x1b]133;C\x07\r\n[demo: command accepted]\r\n\x1b]133;D;0\x07\x1b]133;A\x07deploy@demo:~$ \x1b]133;B\x07");}
@@ -191,7 +200,7 @@ impl Workspace {
                 size.cols = 160;
                 size.rows = 40;
                 t.set_size(size);
-                if scene=="terminal-ghost"&&i==0{t.attach(|sink,_|Ok(Box::new(GhostEcho::new(sink))),cx);return;}
+                if matches!(scene,"terminal-ghost"|"terminal-commands")&&i==0{t.attach(|sink,_|Ok(Box::new(GhostEcho::new(sink,scene=="terminal-commands"))),cx);return;}
                 if scene == "prompt-plain" && i == 0 {
                     let mut output = None;
                     t.attach(|sink, _| {

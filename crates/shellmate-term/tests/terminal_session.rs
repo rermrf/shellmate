@@ -548,8 +548,11 @@ async fn integrated_editing(cx:&mut AsyncApp,harness:Harness){
         terminal.update(cx,|t,cx|{t.attach(|sink,dims|{let exit=sink.clone();Ok(Box::new(shellmate_term::LocalPty::spawn_program(&program,dims,move|b|sink.output(b),move|c|exit.exited(c))?))},cx);});
         harness.wait_for_text(cx,"custom prompt ❯").await;
         cx.background_executor().timer(Duration::from_millis(180)).await;
-        assert!(files.as_ref().is_none_or(|f|!f.path().exists()),"bootstrap cleaned: {shell}");
-        assert!(std::fs::read_dir(home.path()).unwrap().all(|e|!e.unwrap().file_name().to_string_lossy().starts_with("shellmate-shell.")),"remote bootstrap cleaned");
+        let ready=Instant::now()+Duration::from_secs(3);
+        while files.as_ref().is_some_and(|f|f.path().exists())||std::fs::read_dir(home.path()).unwrap().any(|e|e.unwrap().file_name().to_string_lossy().starts_with("shellmate-shell.")){
+            assert!(Instant::now()<ready,"bootstrap cleanup did not complete: {shell}, remote={remote}");
+            cx.background_executor().timer(Duration::from_millis(10)).await;
+        }
         terminal.update(cx,|t,cx|t.set_suggestions(true,vec![shellmate_term::suggestion::Candidate{command:"echo RECALL suffix".into(),cwd:None,time:1,uses:1},shellmate_term::suggestion::Candidate{command:"echo RECENT other".into(),cwd:None,time:0,uses:1}],cx));
         terminal.update(cx,|t,_|t.paste("echo REC"));
         cx.background_executor().timer(Duration::from_millis(220)).await;
@@ -600,6 +603,16 @@ async fn integrated_editing(cx:&mut AsyncApp,harness:Harness){
         cx.background_executor().timer(Duration::from_millis(220)).await;
         assert!(terminal.read_with(cx,|t,_|t.recent_displayed_text(40).lines().filter(|l|l.trim()=="PATH_COMPLETED").count())>before,"literal filename executed {shell}");
         assert!(!home.path().join("INJECTED").exists());
+        let records=terminal.read_with(cx,|t,_|t.command_blocks());
+        let output_record=records.iter().find(|r|r.command.starts_with("cat ")).expect("semantic command recorded");
+        assert_eq!(output_record.status,shellmate_term::command_blocks::Status::Exited(0));
+        assert_eq!(output_record.output.as_deref(),Some("PATH_COMPLETED"),"output has no echoed command or next prompt: {shell}");
+        assert!(output_record.cwd.is_some());assert!(output_record.ended_at.is_some());assert!(output_record.located);
+        let id=output_record.id;assert!(terminal.update(cx,|t,cx|t.locate_command(id,cx)));
+        terminal.update(cx,|t,_|t.input(b"false\r"));
+        cx.background_executor().timer(Duration::from_millis(220)).await;
+        let records=terminal.read_with(cx,|t,_|t.command_blocks());
+        assert_eq!(records[0].command.as_ref(),"false");assert_eq!(records[0].status,shellmate_term::command_blocks::Status::Exited(1),"failed command status: {shell}");
         // Continuation and builtin read prompts are not primary command input.
         terminal.update(cx,|t,_|t.debug_type(b"echo '\r"));
         cx.background_executor().timer(Duration::from_millis(120)).await;

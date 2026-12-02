@@ -13,6 +13,7 @@ const SUBMIT_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Default)]
 pub(crate) struct Capture {
+    pub(crate) blocks:crate::command_blocks::Blocks,
     start: Option<Start>,
     pending: Option<Pending>,
     semantic: bool,
@@ -31,6 +32,8 @@ struct Pending {
 struct Start {
     offset: usize,
     prefix: String,
+    row:i64,
+    epoch:u64,
 }
 
 impl Capture {
@@ -59,7 +62,7 @@ impl Capture {
         let marks = self.osc.feed(bytes);
         let mut at = 0;
         let mut found = Vec::new();
-        for (end, mark) in marks {
+        for (end, mark, status) in marks {
             self.advance_segment(term, parser, &bytes[at..end], &mut found);
             at = end;
             if term.mode().contains(TermMode::ALT_SCREEN) {
@@ -69,15 +72,17 @@ impl Capture {
             self.semantic = true;
             match mark {
                 b'A' | b'D' => {
+                    self.blocks.finish(if mark==b'D'{status.map_or(crate::command_blocks::Status::Unknown,crate::command_blocks::Status::Exited)}else{crate::command_blocks::Status::Unknown},now);
                     self.running = false;
                     self.cancel();
                     self.input_phase = false;
                 }
                 b'B' => {
+                    self.blocks.finish(crate::command_blocks::Status::Unknown,now);
                     self.running = false;
                     self.cancel();
                     self.input_phase = true;
-                    self.start = Some(start(term));
+                    self.start = Some(start(term,self.blocks.epoch));
                 }
                 b'C' => {
                     self.running = true;
@@ -86,6 +91,14 @@ impl Capture {
                         .as_mut()
                         .and_then(|p| p.line.take())
                         .unwrap_or_else(|| logical_line(term));
+                    let block=self.start.as_ref().and_then(|start|{
+                        let raw=line.strip_prefix(&start.prefix)?;
+                        if !recordable(raw)||raw.len()>8192{return None;}
+                        let anchor=(start.epoch==self.blocks.epoch&&term.history_size()<10000).then(||crate::command_blocks::Anchor{row:start.row,text:line.clone(),epoch:start.epoch});
+                        Some((raw.trim().to_owned(),anchor))
+                    });
+                    self.blocks.finish(crate::command_blocks::Status::Unknown,now);
+                    if let Some((command,anchor))=block{self.blocks.start(command,anchor,term,now);}
                     if let Some(command) = self.finish(line) {
                         found.push(command);
                     }
@@ -105,6 +118,7 @@ impl Capture {
         bytes: &[u8],
         found: &mut Vec<String>,
     ) {
+        self.blocks.feed(bytes);
         let mut at = 0;
         while at < bytes.len() {
             if self.pending.is_none() {
@@ -145,6 +159,7 @@ impl Capture {
         if term.mode().contains(TermMode::ALT_SCREEN) {
             self.cancel();
         }
+        self.blocks.check_grid(term);
     }
 
     /// Enter only arms a deadline. The shell must finish echoing/erasing/redrawing its input
@@ -163,7 +178,9 @@ impl Capture {
             self.cancel();
             return;
         }
-        if bytes == b"\r" {
+        let submitted=bytes.last()==Some(&b'\r')&&bytes[..bytes.len()-1].iter().all(|b|!b.is_ascii_control());
+        if submitted {
+            if self.start.is_none()&&bytes.len()>1{self.start=Some(start(term,self.blocks.epoch));}
             if self.start.is_some() && self.pending.is_none() {
                 self.pending = Some(Pending {
                     since: now,
@@ -173,7 +190,7 @@ impl Capture {
             return;
         }
         if self.start.is_none() {
-            self.start = Some(start(term));
+            self.start = Some(start(term,self.blocks.epoch));
         }
     }
 
@@ -258,7 +275,7 @@ pub(crate) fn input_line<T>(term:&Term<T>)->Option<String>{
     Some(text_until(term,point))
 }
 
-fn start<T>(term: &Term<T>) -> Start {
+fn start<T>(term: &Term<T>,epoch:u64) -> Start {
     let mut point = term.grid().cursor.point;
     if term.grid().cursor.input_needs_wrap {
         point.column.0 += 1;
@@ -267,6 +284,8 @@ fn start<T>(term: &Term<T>) -> Start {
     Start {
         offset: prefix.chars().count(),
         prefix,
+        row:first_row(term).0 as i64+term.history_size()as i64,
+        epoch,
     }
 }
 
@@ -390,7 +409,7 @@ struct Osc133 {
     body: Vec<u8>,
 }
 impl Osc133 {
-    fn feed(&mut self, bytes: &[u8]) -> Vec<(usize, u8)> {
+    fn feed(&mut self, bytes: &[u8]) -> Vec<(usize, u8,Option<i32>)> {
         let mut marks = Vec::new();
         for (i, &b) in bytes.iter().enumerate() {
             match (self.state, b) {
@@ -406,7 +425,8 @@ impl Osc133 {
                         && (self.body.len() == 5 || self.body[5] == b';')
                         && b"ABCD".contains(&self.body[4])
                     {
-                        marks.push((i + 1, self.body[4]));
+                        let status=if self.body[4]==b'D'{self.body.get(6..).and_then(|v|v.split(|b|*b==b';').next()).and_then(|v|std::str::from_utf8(v).ok()).and_then(|v|v.parse().ok())}else{None};
+                        marks.push((i + 1, self.body[4],status));
                     }
                     self.state = 0;
                 }
@@ -463,6 +483,61 @@ mod tests {
         fn key(&mut self, text: &str) {
             self.capture.input(&self.term, text.as_bytes());
         }
+    }
+    #[test]
+    fn command_blocks_keep_repeated_runs_status_output_and_exact_locations(){
+        use crate::command_blocks::Status;
+        let mut s=Shell::new(40,4);
+        s.capture.blocks.set_cwd("/before".into());
+        for code in [0,7]{
+            s.output("\x1b]133;A\x07custom ❯ \x1b]133;B\x07");s.key("echo hi");s.output("echo hi");s.key("\r");
+            s.output("\r\n\x1b]133;C\x07\x1b[31mhi\x1b[0m\r\n");
+            // End markers may arrive fragmented, followed by another cwd/prompt.
+            s.output("\x1b]133;D;");s.output(&format!("{code}\x07"));
+        }
+        let records=s.capture.blocks.records(&s.term);
+        assert_eq!(records.len(),2);assert_ne!(records[0].id,records[1].id);
+        assert_eq!(records[0].status,Status::Exited(7));assert_eq!(records[1].status,Status::Exited(0));
+        for record in &records{assert_eq!(&*record.command,"echo hi");assert_eq!(record.cwd.as_deref(),Some("/before"));assert_eq!(record.output.as_deref(),Some("hi"));assert!(record.ended_at.is_some());assert!(record.located);}
+        assert_ne!(s.capture.blocks.locate(records[0].id,&s.term),s.capture.blocks.locate(records[1].id,&s.term));
+        s.output("\x1b[2J\x1b[Hcustom ❯ echo hi");
+        assert!(s.capture.blocks.records(&s.term).iter().all(|r|!r.located));
+    }
+    #[test]
+    fn command_blocks_preserve_unknown_and_disconnect_without_inventing_exit_codes(){
+        use crate::command_blocks::Status;
+        let mut s=Shell::new(80,10);
+        s.output("\x1b]133;A\x07$ \x1b]133;B\x07");s.key("sleep 10");s.output("sleep 10");s.key("\r");s.output("\r\n\x1b]133;C\x07");
+        assert_eq!(s.capture.blocks.records(&s.term)[0].status,Status::Running);
+        s.output("\x1b]133;A\x07$ \x1b]133;B\x07");
+        assert_eq!(s.capture.blocks.records(&s.term)[0].status,Status::Unknown);
+        s.key("sleep 20");s.output("sleep 20");s.key("\r");s.output("\r\n\x1b]133;C\x07");
+        s.capture.blocks.finish(Status::Disconnected,Instant::now());
+        assert_eq!(s.capture.blocks.records(&s.term)[0].status,Status::Disconnected);
+    }
+    #[test]
+    fn command_blocks_do_not_capture_tui_or_filtered_credentials(){
+        let mut s=Shell::new(80,10);
+        s.output("\x1b]133;A\x07$ \x1b]133;B\x07");s.key("vim file");s.output("vim file");s.key("\r");s.output("\r\n\x1b]133;C\x07\x1b[?1049hSECRET_TUI\x1b[?1049l\x1b]133;D;0\x07");
+        let records=s.capture.blocks.records(&s.term);assert!(records[0].interactive);assert!(records[0].output.is_none());
+        s.output("\x1b]133;A\x07$ \x1b]133;B\x07");s.key("TOKEN=secret command");s.output("TOKEN=secret command");s.key("\r");s.output("\r\n\x1b]133;C\x07sensitive output\r\n\x1b]133;D;0\x07");
+        assert_eq!(s.capture.blocks.records(&s.term).len(),1);
+    }
+    #[test]
+    fn command_blocks_measure_monotonic_duration_and_handle_progress_rewrites(){
+        let mut s=Shell::new(80,10);let began=Instant::now();
+        s.output("\x1b]133;A\x07$ \x1b]133;B\x07");s.key("job");s.output("job");s.key("\r");
+        s.capture.advance_at(&mut s.term,&mut s.parser,b"\r\n\x1b]133;C\x07",began);
+        s.output("10%\r\x1b[K100%\r\n");
+        s.capture.advance_at(&mut s.term,&mut s.parser,b"\x1b]133;D;130\x1b\\",began+Duration::from_millis(1234));
+        let record=s.capture.blocks.records(&s.term).pop().unwrap();
+        assert_eq!(record.elapsed,Duration::from_millis(1234));assert_eq!(record.status,crate::command_blocks::Status::Exited(130));assert_eq!(record.output.as_deref(),Some("100%"));
+    }
+    #[test]
+    fn command_with_enter_in_one_write_uses_final_echo(){
+        let mut s=Shell::new(80,10);s.output("\x1b]133;A\x07$ \x1b]133;B\x07");
+        s.key("false\r");s.output("false\r\n\x1b]133;C\x07\x1b]133;D;1\x07");
+        let rows=s.capture.blocks.records(&s.term);assert_eq!(rows.len(),1);assert_eq!(rows[0].command.as_ref(),"false");assert_eq!(rows[0].status,crate::command_blocks::Status::Exited(1));
     }
     #[test]
     fn shell_editing_table() {
