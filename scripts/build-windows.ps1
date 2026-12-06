@@ -4,7 +4,9 @@ $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
     $env:CARGO_INCREMENTAL='0'
-    $cargoArgs=@('build','--locked','-p','shellmate','--target','x86_64-pc-windows-msvc')
+    # A portable package must not require a separately installed MSVC runtime.
+    $cargoArgs=@('build','--locked','-p','shellmate','--target','x86_64-pc-windows-msvc',
+        '--config','target.x86_64-pc-windows-msvc.rustflags=["-C","target-feature=+crt-static"]')
     if ($Profile -eq 'release') { $cargoArgs+='--release' }
     & cargo @cargoArgs
     if ($LASTEXITCODE -ne 0) { throw 'Windows build failed' }

@@ -29,4 +29,4 @@
 - Windows 工作流运行共享库测试，以及 ConPTY / PowerShell 目录与完成标记、后台输出退出码、取消与路径测试，生成带项目图标的便携包。
 - 使用真实 Windows 桌面完成最终视觉验收：浅/深主题，100%/150%/200% DPI，最大化/恢复/Snap，多窗口标签拖动，中文 IME，SSH 与本机并用，后台服务停止，重启恢复。交叉检查不能替代这部分验收。
 
-构建命令见 `scripts/build-windows.ps1`，Windows 常规检查见 `.github/workflows/windows.yml`，后续标签发版会同时包含 Windows zip 与 macOS dmg。
+便携包构建静态链接 MSVC 运行库，避免要求用户额外安装 VC++ Redistributable。构建命令见 `scripts/build-windows.ps1`，Windows 常规检查见 `.github/workflows/windows.yml`，后续标签发版会同时包含 Windows zip 与 macOS dmg。
