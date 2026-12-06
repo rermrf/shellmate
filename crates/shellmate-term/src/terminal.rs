@@ -1540,7 +1540,7 @@ mod sink_tests {
         let shell = shellmate_core::platform::default_shell();
         pty.write(&crate::agent::command_line_for_shell("Write-Output 'windows-pty-ok'", "windowsNonce", Some(&shell))).unwrap();
         wait(&mut pty, &|| handle.snapshot().exit_code.is_some(), "agent marker missing");
-        assert_eq!(handle.snapshot().exit_code, Some(0));
+        assert_eq!(handle.snapshot().exit_code, Some(0), "PowerShell output: {:?}", String::from_utf8_lossy(&output.lock()));
         assert!(String::from_utf8_lossy(&handle.snapshot().bytes).contains("windows-pty-ok"));
         let cwd = crate::osc7::Osc7Scanner::new().feed(&output.lock()).pop().unwrap();
         assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(), temp.path().canonicalize().unwrap());

@@ -31,6 +31,7 @@ jobs:
       - name: Platform tests
         run: cargo test -p shellmate-core -p shellmate-store -p shellmate-term -p shellmate-ai -p shellmate-sftp -p shellmate-monitor --lib --locked --no-fail-fast
       - name: Windows process and filesystem tests
+        if: ${{ !cancelled() }}
         run: |
           cargo test -p shellmate --locked local_process::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -43,9 +44,12 @@ jobs:
           cargo test -p shellmate --locked monitor::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build portable application
+        id: portable
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: ./scripts/build-windows.ps1
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && steps.portable.outcome == 'success' }}
         with:
           name: Shellmate-windows-x64
           path: |
