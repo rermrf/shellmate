@@ -406,8 +406,11 @@ mod tests {
         std::fs::write(root.path().join(".private"), "").unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink("projects", root.path().join("project-link")).unwrap();
-        let r = Request::parse("cd pro").unwrap();
+        let r = if cfg!(windows) { Request::parse_powershell("cd pro") } else { Request::parse("cd pro") }.unwrap();
         let entries = local_entries(&r, root.path().to_str(), None).unwrap();
+        assert!(entries.iter().any(|e| e.name == "projects"));
+        #[cfg(unix)]
+        assert!(entries.iter().any(|e| e.name == "project-link"));
         assert!(entries.iter().all(|e| e.directory));
         assert!(!r.matches(".private"));
         assert!(Request::parse("cat .p").unwrap().matches(".private"));

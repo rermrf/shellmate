@@ -25,10 +25,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: windows-x64
+          cache-on-failure: true
       - name: Check
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Platform tests
-        run: cargo test -p shellmate-core -p shellmate-store -p shellmate-term -p shellmate-ai -p shellmate-sftp --lib --locked
+        run: cargo test -p shellmate-core -p shellmate-store -p shellmate-term -p shellmate-ai -p shellmate-sftp --lib --locked --no-fail-fast
       - name: Windows process and filesystem tests
         run: |
           cargo test -p shellmate --locked local_process::tests
