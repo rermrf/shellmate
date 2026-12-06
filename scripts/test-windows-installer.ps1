@@ -48,7 +48,8 @@ try {
     Assert-True (Test-Path $registration) 'Missing per-user uninstall registration'
     $shell=New-Object -ComObject WScript.Shell
     foreach ($link in @($programLink,$desktopLink)) {
-        Assert-True ($shell.CreateShortcut($link).TargetPath -eq $exe) "Wrong shortcut: $link"
+        $actualTarget=$shell.CreateShortcut($link).TargetPath
+        Assert-True ($actualTarget -eq $exe) "Wrong shortcut: $link; target=[$actualTarget]; expected=[$exe]"
     }
     # Emulate the app enabling Explorer entries, then a portable copy taking one of them over.
     foreach ($verb in $verbs) {
@@ -95,6 +96,9 @@ try {
     Assert-True ((Get-ItemProperty $verbs[0]).ShellmateOwner -eq 'Foreign.Owner') 'Uninstaller removed foreign-owned menu'
     Check-Data
     Write-Host 'PASS: install, locked upgrade/uninstall refusal, upgrade, shortcuts, owned-menu cleanup and retained data'
+} catch {
+    Get-ChildItem $root -Filter '*.log' | ForEach-Object { Get-Content $_.FullName -Tail 60 }
+    throw
 } finally {
     if ($locked) { $locked.Dispose() }
     foreach ($path in @($programLink,$desktopLink,$data)+$verbs) {
