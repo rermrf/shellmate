@@ -1501,6 +1501,19 @@ mod sink_tests {
     #[cfg(windows)]
     #[test]
     fn conpty_powershell_reports_directory_and_accepts_agent_commands() {
+        check_powershell_conpty(shellmate_core::platform::default_shell());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conpty_windows_powershell_fallback_accepts_agent_commands() {
+        let system = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+        let shell = std::path::PathBuf::from(system).join("System32/WindowsPowerShell/v1.0/powershell.exe");
+        check_powershell_conpty(shell.to_string_lossy().into_owned());
+    }
+
+    #[cfg(windows)]
+    fn check_powershell_conpty(shell: String) {
         let f = fixture(1);
         let temp = tempfile::tempdir().unwrap();
         let output = Arc::new(Mutex::new(Vec::new()));
@@ -1508,7 +1521,7 @@ mod sink_tests {
         let sink = f.sink.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let mut pty = LocalPty::spawn(
-            &PtyOptions { cwd: Some(temp.path().into()), ..Default::default() },
+            &PtyOptions { shell: Some(shell.clone()), cwd: Some(temp.path().into()), ..Default::default() },
             TerminalSize::default().dims(),
             move |bytes| { copy.lock().extend_from_slice(bytes); sink.output(bytes); },
             move |code| { let _ = tx.send(code); },
@@ -1540,7 +1553,6 @@ mod sink_tests {
         wait(&mut pty, &|| output.lock().windows(10).any(|b| b == b"-execution"), "draft input was not echoed");
         let (scanner, handle) = crate::agent::MarkerScanner::new("windowsNonce");
         f.agent.lock().active = Some(("windowsNonce".into(), scanner));
-        let shell = shellmate_core::platform::default_shell();
         pty.write(&crate::agent::command_line_for_shell("Write-Output 'windows-pty-ok'", "windowsNonce", Some(&shell))).unwrap();
         wait(&mut pty, &|| handle.snapshot().exit_code.is_some(), "agent marker missing");
         assert_eq!(handle.snapshot().exit_code, Some(0), "PowerShell output: {:?}", String::from_utf8_lossy(&output.lock()));
