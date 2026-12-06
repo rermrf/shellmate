@@ -153,14 +153,18 @@ begin
 end;
 
 function ShortcutTargetsThisInstall(const Filename: String): Boolean;
-var Shell, Link: Variant;
+var Shell, Folder, Item, Link: Variant;
 begin
   Result := False;
   if not FileExists(Filename) then exit;
   try
-    Shell := CreateOleObject('WScript.Shell');
-    Link := Shell.CreateShortcut(Filename);
-    Result := CompareText(Link.TargetPath, Executable) = 0;
+    // WScript.Shell.TargetPath loses characters outside the system ANSI code page.
+    // Explorer's ShellLinkObject preserves Unicode paths, including Chinese user names.
+    Shell := CreateOleObject('Shell.Application');
+    Folder := Shell.NameSpace(ExtractFileDir(Filename));
+    Item := Folder.ParseName(ExtractFileName(Filename));
+    Link := Item.GetLink;
+    Result := CompareText(Link.Path, Executable) = 0;
   except
     Log('Could not read shortcut; preserving: ' + Filename);
   end;

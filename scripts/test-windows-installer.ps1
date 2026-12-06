@@ -39,6 +39,10 @@ function Run-Setup([string]$Program,[string[]]$Extra=@(),[bool]$Success=$true) {
         throw "Unexpected installer exit $($process.ExitCode); expected success=$Success"
     }
 }
+function Get-Shortcut([string]$Path) {
+    $folder=$shell.NameSpace((Split-Path $Path))
+    return $folder.ParseName((Split-Path $Path -Leaf)).GetLink
+}
 function Check-Data { Assert-True ((Get-Content $data -Raw).Trim() -eq 'user data must survive') 'User data changed' }
 try {
     Run-Setup $package.FullName @("/DIR=`"$install`"",'/TASKS=desktopicon')
@@ -46,9 +50,9 @@ try {
     $expectedHash=(Get-FileHash (Join-Path $package.DirectoryName 'shellmate.exe')).Hash
     Assert-True ((Get-FileHash $exe).Hash -eq $expectedHash) 'Installed binary differs'
     Assert-True (Test-Path $registration) 'Missing per-user uninstall registration'
-    $shell=New-Object -ComObject WScript.Shell
+    $shell=New-Object -ComObject Shell.Application
     foreach ($link in @($programLink,$desktopLink)) {
-        $actualTarget=$shell.CreateShortcut($link).TargetPath
+        $actualTarget=(Get-Shortcut $link).Path
         Assert-True ($actualTarget -eq $exe) "Wrong shortcut: $link; target=[$actualTarget]; expected=[$exe]"
     }
     # Emulate the app enabling Explorer entries, then a portable copy taking one of them over.
@@ -58,7 +62,7 @@ try {
         New-ItemProperty $verb -Name ShellmateExecutable -Value $exe -PropertyType String | Out-Null
     }
     Set-ItemProperty $verbs[2] -Name ShellmateExecutable -Value $foreign
-    $link=$shell.CreateShortcut($programLink); $link.TargetPath=$foreign; $link.Save()
+    $link=Get-Shortcut $programLink; $link.Path=$foreign; $link.Save()
     # A running image or other process holding this file must stop silent maintenance, not be killed.
     $locked=[IO.File]::Open($exe,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
     Run-Setup $package.FullName @("/DIR=`"$install`"") $false
@@ -70,7 +74,7 @@ try {
     # Upgrade keeps registration, previous tasks and foreign shortcuts; no duplicate product entry.
     Run-Setup $package.FullName
     Assert-True ((Get-FileHash $exe).Hash -eq $expectedHash) 'Upgrade failed'
-    Assert-True ($shell.CreateShortcut($programLink).TargetPath -eq $foreign) 'Upgrade overwrote foreign shortcut'
+    Assert-True ((Get-Shortcut $programLink).Path -eq $foreign) 'Upgrade overwrote foreign shortcut'
     Assert-True (Test-Path $desktopLink) 'Upgrade forgot previous desktop choice'
     foreach ($verb in $verbs) { Assert-True (Test-Path $verb) 'Upgrade removed Explorer registration' }
     Check-Data
@@ -78,7 +82,7 @@ try {
     Assert-True (-not (Test-Path $exe)) 'Uninstall left application binary'
     Assert-True (-not (Test-Path $registration)) 'Uninstall registration remains'
     Assert-True (-not (Test-Path $desktopLink)) 'Owned desktop shortcut remains'
-    Assert-True ($shell.CreateShortcut($programLink).TargetPath -eq $foreign) 'Uninstall removed foreign shortcut'
+    Assert-True ((Get-Shortcut $programLink).Path -eq $foreign) 'Uninstall removed foreign shortcut'
     Assert-True (-not (Test-Path $verbs[0])) 'Owned folder menu remains'
     Assert-True (-not (Test-Path $verbs[1])) 'Owned background menu remains'
     Assert-True ((Get-ItemProperty $verbs[2]).ShellmateExecutable -eq $foreign) 'Foreign Explorer entry changed'
