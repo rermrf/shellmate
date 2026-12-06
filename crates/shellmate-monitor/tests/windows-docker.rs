@@ -387,7 +387,9 @@ mod native {
         );
         std::fs::write(root.join("host"), HOST).unwrap();
         std::fs::write(root.join("offline"), b"yes").unwrap();
-        monitor.restart();
+        monitor.set_window_hidden(true);
+        monitor.set_window_hidden(false);
+        monitor.set_active(true);
         until(|| {
             monitor.probe().is_some_and(|p| {
                 p.containers
@@ -397,7 +399,9 @@ mod native {
         })
         .await;
         std::fs::remove_file(root.join("offline")).unwrap();
-        monitor.restart();
+        monitor.set_window_hidden(true);
+        monitor.set_window_hidden(false);
+        monitor.set_active(true);
         until(|| {
             monitor
                 .probe()
