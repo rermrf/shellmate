@@ -85,7 +85,12 @@ impl Buffer {
             .iter()
             .position(|c| *c == 0)
             .ok_or_else(|| io::Error::other("Windows 服务文本不完整"))?;
-        Ok(String::from_utf16_lossy(&units[..end]))
+        String::from_utf16(&units[..end]).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Windows 服务文本包含无效的 UTF-16，无法确认服务名称或配置",
+            )
+        })
     }
 }
 

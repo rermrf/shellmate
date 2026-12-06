@@ -129,6 +129,9 @@ fn native_inventory_and_bounded_strings() {
     let text = buffer.ptr().cast();
     assert_eq!(buffer.text(text).unwrap(), "");
     assert!(buffer.text(std::ptr::dangling::<u16>()).is_err());
+    // A lossy replacement could resolve a different service name or configuration.
+    buffer.0[0] = 0xd800;
+    assert!(buffer.text(text).is_err());
     buffer.0.fill(u64::MAX);
     assert!(buffer.text(buffer.0.as_ptr().cast()).is_err());
     assert!(wide("bad\0name").is_err());
