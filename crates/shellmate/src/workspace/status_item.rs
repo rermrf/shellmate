@@ -85,6 +85,12 @@ impl StatusBar {
         self.item.as_ref().is_some_and(|item| item.available())
     }
 
+    pub(super) fn prepare_hide(&self) -> bool {
+        #[cfg(windows)]
+        if let Some(item) = &self.item { item.refresh(); }
+        self.available()
+    }
+
     pub(super) fn shutdown(&mut self) {
         self.stopped = true;
         self.remove();

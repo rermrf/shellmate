@@ -78,7 +78,8 @@ impl State {
                 if (self.notify)(NIM_SETVERSION, &data) != 0 {
                     self.registered.set(true);
                     self.reported_failure.set(false);
-                    KillTimer(self.hwnd.get(), RETRY);
+                    // Explorer can disappear without a TaskbarCreated broadcast until it restarts.
+                    SetTimer(self.hwnd.get(), RETRY, 15000, None);
                     return;
                 }
                 (self.notify)(NIM_DELETE, &data);
@@ -176,6 +177,10 @@ impl NativeItem {
 
     pub(super) fn available(&self) -> bool {
         self.state.registered.get()
+    }
+
+    pub(super) fn refresh(&self) {
+        self.state.sync();
     }
 
     pub(super) fn update(&self, _old: Option<Icon>, icon: Icon) {
@@ -461,6 +466,35 @@ mod tests {
         SHELL.with_borrow_mut(|s| s.fail_add = true);
         unsafe {
             SendMessageW(item.state.hwnd.get(), item.state.taskbar_created, 0, 0);
+        }
+        assert!(!item.available());
+        assert!(matches!(receiver.try_recv(), Ok(Message::Unavailable)));
+    }
+
+    #[test]
+    fn missing_explorer_is_detected_before_hide_and_by_background_timer() {
+        let (item, receiver) = item();
+        item.update(None, Icon::Idle);
+        SHELL.with_borrow_mut(|s| {
+            s.fail_modify = true;
+            s.fail_add = true;
+        });
+        item.refresh();
+        assert!(!item.available());
+        assert!(matches!(receiver.try_recv(), Ok(Message::Unavailable)));
+        SHELL.with_borrow_mut(|s| {
+            s.fail_modify = false;
+            s.fail_add = false;
+        });
+        item.refresh();
+        assert!(item.available());
+        SHELL.with_borrow_mut(|s| {
+            s.fail_modify = true;
+            s.fail_add = true;
+        });
+        // SAFETY: model Explorer disappearing while a workspace is already hidden.
+        unsafe {
+            SendMessageW(item.state.hwnd.get(), WM_TIMER, RETRY, 0);
         }
         assert!(!item.available());
         assert!(matches!(receiver.try_recv(), Ok(Message::Unavailable)));

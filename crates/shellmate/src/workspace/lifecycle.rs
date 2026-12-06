@@ -207,7 +207,7 @@ impl Workspace {
             WindowClose::Last => {}
         }
         #[cfg(any(target_os = "macos", windows))]
-        let status_available = self.hub.status_bar.borrow().available();
+        let status_available = self.hub.status_bar.borrow().prepare_hide();
         #[cfg(not(any(target_os = "macos", windows)))]
         let status_available = false;
         let behavior = close_behavior(&self.hub.preferences.borrow(), status_available);
