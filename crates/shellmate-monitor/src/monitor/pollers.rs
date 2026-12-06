@@ -161,6 +161,14 @@ impl Task {
         result.map_err(|err| err.to_string())
     }
 
+    async fn exec_docker(&self, runtime: &ContainerRuntime, words: Command) -> Result<ExecOutput, String> {
+        #[cfg(windows)]
+        if self.local {
+            return crate::local_windows::docker::exec(runtime, &words, COMMAND_TIMEOUT, MAX_OUTPUT).await.map_err(|err| err.to_string());
+        }
+        self.exec(Self::docker_line(runtime, words)).await
+    }
+
     /// Starts the tasks that follow the services and the containers. They end when the guards are dropped.
     pub(super) fn start_pollers(&self, probe: &Arc<Probe>) -> Vec<AbortOnDrop> {
         let Some(inner) = self.inner.upgrade() else { return Vec::new() };
@@ -357,12 +365,12 @@ impl Task {
                 return None;
             }
             let (df, dangling) = tokio::join!(
-                self.exec(Self::docker_line(runtime, docker::system_df(tool))),
-                self.exec(Self::docker_line(runtime, docker::dangling_images(tool)))
+                self.exec_docker(runtime, docker::system_df(tool)),
+                self.exec_docker(runtime, docker::dangling_images(tool))
             );
             Some((
-                df.ok().filter(|out| out.status.success()).map(|out| docker::parse_system_df(&out.stdout_text())),
-                dangling.ok().filter(|out| out.status.success()).map(|out| docker::parse_dangling(&out.stdout_text())),
+                df.ok().filter(|out| out.status.success() && !out.truncated).map(|out| docker::parse_system_df(&out.stdout_text())),
+                dangling.ok().filter(|out| out.status.success() && !out.truncated).map(|out| docker::parse_dangling(&out.stdout_text())),
             ))
         };
         let (alive, usage) = tokio::join!(base, usage);
@@ -417,17 +425,20 @@ impl Task {
         };
         if !self.local { return Ok(parse_containers(&checked(self.exec(docker_script(runtime)).await?)?)); }
         let tool = self.tool(runtime);
-        let entries = docker::parse_ps(&checked(self.exec(docker::ps(tool).line()).await?)?);
+        let entries = docker::parse_ps(&checked(self.exec_docker(runtime, docker::ps(tool)).await?)?);
         let ids = entries.iter().map(|entry| entry.id.clone()).collect::<Vec<_>>();
         let mut details = Vec::new();
         for batch in ids.chunks(docker::INSPECT_BATCH) {
             let command = docker::inspect(tool, batch).map_err(|err| err.to_string())?;
-            if let Ok(text) = checked(self.exec(command.line()).await?) { details.extend(docker::parse_inspect(&text)); }
+            if let Ok(text) = checked(self.exec_docker(runtime, command).await?) { details.extend(docker::parse_inspect(&text)); }
         }
         Ok(docker::merge(&entries,&details))
     }
 
-    async fn stream(&self, line: String) -> Option<PollStream> {
+    async fn stream(&self, runtime: &ContainerRuntime, words: Command) -> Option<PollStream> {
+        #[cfg(windows)]
+        if self.local { return crate::local_windows::docker::Stream::open(runtime, &words, false).ok().map(|stream| PollStream::Windows(Box::new(stream))); }
+        let line = Self::docker_line(runtime, words);
         #[cfg(target_os = "macos")]
         if self.local { return crate::local::runner::Stream::open(&line).ok().map(|stream| PollStream::Local(Box::new(stream))); }
         self.connection()?.exec_stream(&crate::script::watched(&line)).await.ok().map(|stream| PollStream::Ssh(Box::new(stream)))
@@ -436,8 +447,8 @@ impl Task {
     /// The `events` stream: every container event asks for a new look.
     async fn watch_events(self, runtime: ContainerRuntime, wake: Arc<Notify>) {
         loop {
-            let line = Self::docker_line(&runtime, docker::events(self.tool(&runtime)));
-            if let Some(mut stream) = self.stream(line).await {
+            let words = docker::events(self.tool(&runtime));
+            if let Some(mut stream) = self.stream(&runtime, words).await {
                 while let Some(line) = stream.next_line().await {
                     if docker::is_container_event(&line) {
                         wake.notify_one();
@@ -459,8 +470,8 @@ impl Task {
                     return;
                 }
             }
-            let line = Self::docker_line(&runtime, docker::stats(self.tool(&runtime)));
-            let stream = self.stream(line).await;
+            let words = docker::stats(self.tool(&runtime));
+            let stream = self.stream(&runtime, words).await;
             if let Some(mut stream) = stream {
                 // `stats` writes all containers and then, a second later, moves the cursor home (`ESC [ H`) and writes
                 // them again: a batch ends where the next one begins (and every line ends with `ESC [ K`, which is
@@ -510,6 +521,8 @@ impl Task {
 }
 
 enum PollStream {
+    #[cfg(windows)]
+    Windows(Box<crate::local_windows::docker::Stream>),
     Ssh(Box<shellmate_ssh::ExecStream>),
     #[cfg(target_os = "macos")]
     Local(Box<crate::local::runner::Stream>),
@@ -519,6 +532,8 @@ impl PollStream {
     async fn next_line(&mut self) -> Option<String> {
         match self {
             Self::Ssh(stream) => stream.next_line().await,
+            #[cfg(windows)]
+            Self::Windows(stream) => stream.next_line().await,
             #[cfg(target_os = "macos")]
             Self::Local(stream) => stream.next_line().await,
         }
@@ -660,6 +675,7 @@ esac
         .unwrap();
         std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o700)).unwrap();
         let runtime = ContainerRuntime {
+            local: None,
             kind: crate::probe::RuntimeKind::Docker,
             access: ContainerAccess::User,
             path: "docker".into(),

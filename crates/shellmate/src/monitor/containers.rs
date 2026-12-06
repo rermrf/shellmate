@@ -417,13 +417,17 @@ pub fn plan(
     if action == ContainerAction::Remove && container.state.is_running() {
         return None;
     }
-    let command = commands::container(tool_for(runtime,probe), action, &container.name).ok()?;
-    let run = match commands::plan(&command, privilege(runtime), probe) {
+    let target = if probe.local_windows() { &container.id } else { &container.name };
+    let command = commands::container(tool_for(runtime,probe), action, target).ok()?;
+    let run = if probe.local_windows() {
+        docker::windows::command(runtime, &command).ok()?;
+        Run::WindowsDocker { runtime: runtime.clone(), words: command, done: done_text(action) }
+    } else { match commands::plan(&command, privilege(runtime), probe) {
         Plan::Exec { line } => Run::Exec { line, done: done_text(action) },
         Plan::Terminal { line } => {
             Run::Terminal { line, enter: false, title: format!("{} {}", action.verb(), container.name) }
         }
-    };
+    }};
     let confirm = match action {
         ContainerAction::Stop => Some(Confirm {
             title: format!("停止容器 {}？", container.name),
@@ -445,6 +449,9 @@ pub fn exec_plan(container: &Container, runtime: &ContainerRuntime, probe: &Prob
     if container.state != ContainerState::Running {
         return None;
     }
+    if probe.local_windows() {
+        return Some(Run::Terminal { line: docker::windows::terminal(runtime, &container.id)?, enter: true, title: format!("{} · 容器", container.name) });
+    }
     let command = docker::exec_shell(tool_for(runtime,probe), &container.name).ok()?;
     let line = commands::terminal_line(&command, privilege(runtime), probe);
     Some(Run::Terminal { line, enter: true, title: format!("{} · 容器", container.name) })
@@ -456,10 +463,13 @@ pub fn prune_plan(view: &DockerView, runtime: &ContainerRuntime, probe: &Probe) 
         return None;
     }
     let command = commands::prune_dangling_images(tool_for(runtime,probe)).ok()?;
-    let run = match commands::plan(&command, privilege(runtime), probe) {
+    let run = if probe.local_windows() {
+        docker::windows::command(runtime, &command).ok()?;
+        Run::WindowsDocker { runtime: runtime.clone(), words: command, done: "已清理" }
+    } else { match commands::plan(&command, privilege(runtime), probe) {
         Plan::Exec { line } => Run::Exec { line, done: "已清理" },
         Plan::Terminal { line } => Run::Terminal { line, enter: false, title: "image prune".into() },
-    };
+    }};
     Some(Planned {
         run,
         confirm: Some(Confirm {
@@ -485,9 +495,13 @@ pub fn log_source(container: &Container, runtime: &ContainerRuntime) -> LogSourc
 }
 
 pub fn log_with_tool(container: &Container, runtime: &ContainerRuntime, tool: &str) -> LogSource {
-    let Ok(command) = docker::logs(tool, &container.name, container.state.is_running()) else {
+    let target = if runtime.local.is_some() { &container.id } else { &container.name };
+    let Ok(command) = docker::logs(tool, target, container.state.is_running()) else {
         return LogSource::Denied("这个容器名不能用于查看日志");
     };
+    if runtime.local.is_some() {
+        return LogSource::WindowsDocker { runtime: runtime.clone(), words: command };
+    }
     LogSource::Follow(if runtime.access == ContainerAccess::Sudo {
         command.sudo_n().line_merged()
     } else {
@@ -510,8 +524,29 @@ mod tests {
     use shellmate_monitor::Sudo;
     use shellmate_monitor::docker::{ContainerNetwork, Dangling, Usage};
 
+    #[test]
+    fn windows_actions_and_logs_keep_literal_words_endpoint_and_container_id() {
+        let mut runtime = runtime(ContainerAccess::User);
+        runtime.path = r"C:\Program Files\Docker's 工具\docker.exe".into();
+        runtime.local = Some(shellmate_monitor::probe::LocalDocker { host: "npipe:////./pipe/docker_engine".into(), os: "linux".into(), error: None });
+        let probe = Probe { local_hardware: Some("CPU".into()), kernel: "Windows 11".into(), ..Probe::unknown() };
+        let mut container = container("web", None, ContainerState::Running, "Up 1 hour");
+        container.id = "abcdef1234".into();
+        let planned = plan(ContainerAction::Stop, &container, &runtime, &probe).unwrap();
+        assert!(planned.confirm.is_some());
+        let Run::WindowsDocker { words, runtime: captured, .. } = planned.run else { panic!("a Windows action must bypass the shell") };
+        assert_eq!(words.argv(), [runtime.path.as_str(), "stop", "abcdef1234"]);
+        assert_eq!(captured, runtime);
+        assert!(matches!(log_with_tool(&container, &runtime, &runtime.path), LogSource::WindowsDocker { words, .. } if words.argv().last().unwrap() == "abcdef1234"));
+        assert!(matches!(exec_plan(&container, &runtime, &probe), Some(Run::Terminal { line, enter: true, .. }) if line.contains("'--host'") && line.contains("'abcdef1234' 'sh'")));
+        let prune = prune_plan(&view(vec![container]), &runtime, &probe).unwrap();
+        assert!(prune.confirm.is_some());
+        assert!(matches!(prune.run, Run::WindowsDocker { .. }));
+    }
+
     fn runtime(access: ContainerAccess) -> ContainerRuntime {
         ContainerRuntime {
+            local: None,
             kind: RuntimeKind::Docker,
             path: "/usr/bin/docker".into(),
             access,
@@ -636,7 +671,7 @@ mod tests {
         let empty = DockerView { usage: Usage::default(), dangling: Dangling::default(), ..v };
         let h = header(&empty, &runtime(ContainerAccess::User));
         assert_eq!((h.images.as_str(), h.volumes.as_str(), h.prune_tooltip.as_str()), ("—", "—", "没有悬空镜像可清理"));
-        let podman = ContainerRuntime { kind: RuntimeKind::Podman, ..runtime(ContainerAccess::User) };
+        let podman = ContainerRuntime { local: None, kind: RuntimeKind::Podman, ..runtime(ContainerAccess::User) };
         assert_eq!(header(&empty, &podman).title, "Podman 27.3.1");
     }
 

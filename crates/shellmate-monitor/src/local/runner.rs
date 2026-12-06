@@ -45,6 +45,7 @@ pub(crate) async fn docker_probe(path: &Path) -> ContainerRuntime {
         .filter(|out| out.status.success())
         .map(|out| out.stdout_text().trim().to_owned());
     ContainerRuntime {
+        local: None,
         kind: RuntimeKind::Docker,
         path: path.to_string_lossy().into_owned(),
         access: if version.is_some() {

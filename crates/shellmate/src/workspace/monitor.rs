@@ -414,6 +414,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match run {
+            Run::WindowsDocker { runtime, words, done } => {
+                #[cfg(windows)]
+                if let Some((Owner::Local, monitor)) = self.monitor_of(session_id) {
+                    let id = monitor.run_windows_docker(runtime, words);
+                    if let Some(mut group) = self.backend_mut(Owner::Local) {
+                        group.pending.insert(id, PendingAction { done, topic, session_id });
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = (runtime, words, done);
+            }
             Run::WindowsService { key, action, expected, done } => {
                 #[cfg(windows)]
                 if let Some((Owner::Local, monitor)) = self.monitor_of(session_id) {

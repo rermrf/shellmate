@@ -14,3 +14,5 @@ Shellmate for Windows (x64)
 服务页支持 Windows 服务状态、启动类型、PID、搜索与筛选，以及按权限启动、停止、重启；启动类型只读。
 macOS 的 Finder、Touch ID 与菜单栏图标不适用于此版本；Windows 托盘暂未提供。
 远程 SSH、SFTP 和远程 Linux 监控不受此影响。
+
+本机 Docker：需安装并启动 Docker Desktop，支持容器列表、资源统计、日志、启停、删除、镜像清理与容器终端。使用当前 Docker context 指向的本机命名管道；远程 context 请在 Docker 中切回本机引擎。

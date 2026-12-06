@@ -29,6 +29,7 @@ pub fn probe(sudo: Sudo) -> Probe {
         sudo,
         systemd: Some(Systemd { version: Some(249), running: true }),
         containers: vec![ContainerRuntime {
+            local: None,
             kind: RuntimeKind::Docker,
             path: "/usr/bin/docker".into(),
             access: ContainerAccess::User,

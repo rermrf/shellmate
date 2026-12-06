@@ -7,6 +7,8 @@ use std::{
 use sysinfo::{Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind, Users};
 
 #[cfg(windows)]
+pub(crate) mod docker;
+#[cfg(windows)]
 pub(crate) mod ports;
 #[cfg(windows)]
 pub(crate) mod services;

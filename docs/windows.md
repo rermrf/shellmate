@@ -22,11 +22,17 @@
 | 本机服务 | 原生 SCM 服务列表，支持状态、启动类型、PID、搜索与筛选；按实际权限启动、停止、重启，重启等待停止完成；启动类型只读，不级联停止依赖服务 |
 | 自动更新 | 保留版本检查；便携版引导到下载页替换，暂不做运行中 exe 的自替换 |
 
-远程 SSH/SFTP/转发/监控等逻辑共用；Windows 托盘和 Explorer 上下文菜单未实现。本机监控首版包含概览、进程、端口与服务页；无法确认端口所属进程身份时保留端口显示并禁用进程操作。服务操作在执行前复核配置和状态；普通账户无法操作的服务显示具体原因，不自动提权。Windows 事件日志、服务启动类型修改和本机 Docker 管理暂未接入。Mosh 仍需要用户提供可运行的本机 mosh-client。Finder、Touch ID 和 macOS 菜单栏图标不在 Windows 中显示。
+远程 SSH/SFTP/转发/监控等逻辑共用；Windows 托盘和 Explorer 上下文菜单未实现。本机监控首版包含概览、进程、端口、服务与 Docker 页；无法确认端口所属进程身份时保留端口显示并禁用进程操作。服务操作在执行前复核配置和状态；普通账户无法操作的服务显示具体原因，不自动提权。Windows 事件日志和服务启动类型修改暂未接入。Mosh 仍需要用户提供可运行的本机 mosh-client。Finder、Touch ID 和 macOS 菜单栏图标不在 Windows 中显示。
+
+
+本机 Docker 使用 Docker Desktop / Docker CLI，支持容器列表、Compose 分组、CPU/内存统计、磁盘用量、日志、启动/停止/重启/删除，以及悬空镜像清理。后台命令直接传递参数，不经过 PowerShell 或 cmd，也不打开终端窗口；日志同时读取 stdout/stderr。统计流只在 Docker 页可见时运行，窗口隐藏、监控关闭或日志收起时会结束对应命令及其子进程。
+
+探测遵循 Docker CLI 当前 context，确认是本机命名管道后固定该连接地址；远程 TCP/SSH context 不作为本机 Docker 管理，页面会提示切回本机引擎。每次操作保留所选容器 ID，避免同名容器重建后误操作。点击容器的「终端」会新开本机终端：Linux 容器进入 sh/bash，Windows 容器进入 cmd.exe。此功能不安装或启动 Docker Desktop。
 
 ## 验证
 
 - 在 macOS 上运行工作区 Clippy 与测试，检查共享代码回归。
+- Windows 原生 Docker CLI 替身测试覆盖中文/空格/单引号路径、参数完整性、列表/统计/日志/操作、故障恢复、context 隔离、后台无控制台窗口、进程树退出及 PowerShell 5.1/7 交互命令；真实 Docker Desktop 与容器交互仍需 Windows 实机验收。
 - 对 `x86_64-pc-windows-msvc` 运行全工作区、全部 target 的交叉类型检查和 Clippy。
 - 本地交叉类型检查没有链接 Windows 可执行程序，GPUI 的资源编译步骤需要 Windows SDK 资源编译器；真实资源、HLSL 着色器编译与最终链接由 Windows 工作流执行。
 - Windows 工作流运行共享库测试，以及本机监控可见性与进程身份校验、真实 TCP/UDP 双栈端口采集、端口与服务页生命周期、临时 SCM 服务的启动／重启／停止及清理、ConPTY / PowerShell 目录与完成标记、后台输出退出码、取消与路径测试，生成带项目图标的便携包。

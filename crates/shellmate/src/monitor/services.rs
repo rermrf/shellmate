@@ -464,6 +464,8 @@ pub fn plan(action: ServiceAction, service: &Service, probe: &Probe) -> Option<P
 /// What the journal pane does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LogSource {
+    /// Follow both stdout/stderr of a Windows Docker CLI without a shell.
+    WindowsDocker { runtime: shellmate_monitor::ContainerRuntime, words: shellmate_monitor::commands::Command },
     /// Follow an explicitly selected local job's file.
     File { key: String, path: String },
     /// Follow this command line.

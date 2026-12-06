@@ -8,6 +8,8 @@
 
 mod pollers;
 #[cfg(any(target_os = "macos", windows))]
+mod local_docker;
+#[cfg(any(target_os = "macos", windows))]
 mod local_ports;
 #[cfg(any(target_os = "macos", windows))]
 mod local_services;

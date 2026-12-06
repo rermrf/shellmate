@@ -24,6 +24,7 @@ impl Task {
     pub(super) async fn run_local(self) {
         let mut sampler = Sampler::default();
         let mut first = true;
+        let mut _docker = None;
         loop {
             sampler = match tokio::task::spawn_blocking(move || {
                 sampler.sample();
@@ -42,7 +43,9 @@ impl Task {
                 .with(|inner, state| {
                     if let Some(probe) = probe {
                         state.probe = Some(probe.clone());
-                        inner.emit(state, MonitorEvent::Probe(probe));
+                        inner.emit(state, MonitorEvent::Probe(probe.clone()));
+                        state.docker = None;
+                        _docker = Some(AbortOnDrop(inner.runtime.spawn(self.clone().local_docker(probe))));
                     }
                     state.snapshot = Some(snapshot.clone());
                     inner.emit(state, MonitorEvent::Snapshot(snapshot));
@@ -170,6 +173,71 @@ fn process_action(pid: u32, expected: u64, lower_priority: bool) -> io::Result<(
             return Err(io::Error::last_os_error());
         }
         Ok(())
+    }
+}
+
+
+impl Monitor {
+    /// Execute container words against the same captured local endpoint as the displayed inventory.
+    pub fn run_windows_docker(
+        &self,
+        runtime: crate::ContainerRuntime,
+        words: crate::commands::Command,
+    ) -> ActionId {
+        let current = self.inner.local
+            && self
+                .probe()
+                .as_deref()
+                .and_then(Probe::usable_container_runtime)
+                == Some(&runtime);
+        let timeout = self.inner.options.action_timeout;
+        let wake = self.inner.wake_docker.clone();
+        self.spawn_action(words.line(), async move {
+            if !current {
+                return ActionOutcome::Error("Docker 连接已变化，请刷新后重试".into());
+            }
+            let result =
+                crate::local_windows::docker::exec(&runtime, &words, timeout, 64 << 10).await;
+            wake.notify_one();
+            outcome(result.map_err(|err| err.to_string()))
+        })
+    }
+
+    /// Follow both Docker log streams; dropping the guard closes the CLI and its child processes.
+    pub fn follow_windows_docker(
+        &self,
+        runtime: crate::ContainerRuntime,
+        words: crate::commands::Command,
+    ) -> Option<Follow> {
+        if !self.inner.local
+            || lock(&self.inner.state).closed
+            || self
+                .probe()
+                .as_deref()
+                .and_then(Probe::usable_container_runtime)
+                != Some(&runtime)
+        {
+            return None;
+        }
+        let (tx, events) = async_channel::bounded(1024);
+        let task = self.inner.runtime.spawn(async move {
+            let why = match crate::local_windows::docker::Stream::open(&runtime, &words, true) {
+                Ok(mut stream) => {
+                    while let Some(line) = stream.next_line().await {
+                        if tx.send(FollowEvent::Line(line)).await.is_err() {
+                            return;
+                        }
+                    }
+                    stream.finish().await
+                }
+                Err(err) => err.to_string(),
+            };
+            let _ = tx.send(FollowEvent::Ended(why)).await;
+        });
+        Some(Follow {
+            events,
+            _task: AbortOnDrop(task),
+        })
     }
 }
 

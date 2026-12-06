@@ -83,6 +83,10 @@ impl LogPane {
             (LogSource::Denied(why), _) => { pane.note = Some(why.to_string()); return pane; }
             (_, None) => { pane.note = Some("没有可用的监控连接".into()); return pane; }
             (LogSource::Follow(line), Some(monitor)) => Some(monitor.follow(line)),
+            #[cfg(windows)]
+            (LogSource::WindowsDocker { runtime, words }, Some(monitor)) => monitor.follow_windows_docker(runtime, words),
+            #[cfg(not(windows))]
+            (LogSource::WindowsDocker { .. }, Some(_)) => None,
             #[cfg(target_os = "macos")]
             (LogSource::File { key, path }, Some(monitor)) => monitor.follow_service_file(&key, &path),
             #[cfg(not(target_os = "macos"))]

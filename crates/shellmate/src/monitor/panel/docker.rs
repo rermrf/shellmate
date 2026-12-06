@@ -24,7 +24,7 @@ const CLOSED: &str = "closed";
 const LOG_LINES: usize = 5;
 
 fn log_key(container: &Container) -> String {
-    format!("container:{}:{}", container.name, container.state.is_running())
+    format!("container:{}:{}:{}", container.id, container.name, container.state.is_running())
 }
 
 /// What a button of a container row looks like.

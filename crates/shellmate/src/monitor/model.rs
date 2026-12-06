@@ -148,6 +148,7 @@ pub fn sudo_chip(sudo: Sudo) -> Chip {
 /// The chip about containers: the first tool that works, or why none does.
 pub fn docker_chip(probe: &Probe) -> Chip {
     if let Some(runtime) = probe.usable_container_runtime() {
+        if probe.local_windows() { return Chip { text: "Docker".into(), tone: Tone::Ok }; }
         return match (runtime.kind, runtime.access) {
             (RuntimeKind::Docker, ContainerAccess::User) => Chip { text: "docker 组".into(), tone: Tone::Ok },
             (RuntimeKind::Podman, ContainerAccess::User) => Chip { text: "podman".into(), tone: Tone::Ok },
@@ -230,7 +231,6 @@ pub fn header(data: &MonitorData, page: Page, host: &str) -> HeaderView {
         .iter()
         .filter(|page| **page != Page::Services || !data.local() || data.local_services)
         .filter(|page| **page != Page::Ports || data.ports.is_some())
-        .filter(|page| **page != Page::Docker || !data.probe.as_ref().is_some_and(|p| p.local_windows()))
         .map(|candidate| PageTab {
             page: *candidate,
             active: *candidate == page,
@@ -763,6 +763,19 @@ pub fn docker_page(probe: Option<&Probe>) -> Option<Placeholder> {
     if probe.usable_container_runtime().is_some() {
         return None;
     }
+    if probe.local_windows() {
+        return Some(match probe.containers.first() {
+            None => Placeholder { title: "未检测到 Docker".into(), detail: "安装并启动 Docker Desktop 后，重新进入此页会自动识别。".into() },
+            Some(runtime) => Placeholder {
+                title: match runtime.access {
+                    ContainerAccess::Denied => "没有权限使用 Docker",
+                    ContainerAccess::NoDaemon => "Docker 没有在运行",
+                    _ => "无法连接本机 Docker",
+                }.into(),
+                detail: runtime.local.as_ref().and_then(|local| local.error.clone()).unwrap_or_else(|| "请启动本机 Docker Engine 后重试。".into()),
+            },
+        });
+    }
     if probe.local_hardware.is_some() {
         return Some(Placeholder { title: "未检测到 Docker".into(), detail: "没有可用的 Docker 引擎。".into() });
     }
@@ -861,7 +874,7 @@ mod tests {
         assert_eq!(sudo_chip(Sudo::Unavailable), Chip { text: "无 sudo".into(), tone: Tone::Off });
 
         let runtime =
-            |kind, access| ContainerRuntime { kind, path: "/usr/bin/x".into(), access, version: Some("29.1.3".into()) };
+            |kind, access| ContainerRuntime { local: None, kind, path: "/usr/bin/x".into(), access, version: Some("29.1.3".into()) };
         let with = |containers| Probe { containers, ..probe(Sudo::Root) };
         assert_eq!(docker_chip(&with(vec![])), Chip { text: "无 Docker".into(), tone: Tone::Off });
         assert_eq!(docker_chip(&with(vec![runtime(RuntimeKind::Docker, ContainerAccess::User)])).text, "docker 组");
@@ -902,6 +915,7 @@ mod tests {
         let mut p = probe(Sudo::Passwordless);
         p.systemd = Some(Systemd { version: Some(255), running: true });
         p.containers = vec![ContainerRuntime {
+            local: None,
             kind: RuntimeKind::Docker,
             path: "/usr/bin/docker".into(),
             access: ContainerAccess::User,
@@ -976,6 +990,7 @@ mod tests {
 
         let mut denied = probe(Sudo::Unavailable);
         denied.containers = vec![ContainerRuntime {
+            local: None,
             kind: RuntimeKind::Docker,
             path: "/usr/bin/docker".into(),
             access: ContainerAccess::Denied,
@@ -1257,13 +1272,30 @@ mod tests {
         data.local_services = true;
         assert!(services_page(data.probe.as_deref()).is_none());
         let view = header(&data, Page::Overview, "本机");
-        assert_eq!(view.tabs.iter().map(|t| t.page).collect::<Vec<_>>(), [Page::Overview, Page::Processes, Page::Ports, Page::Services]);
+        assert_eq!(view.tabs.iter().map(|t| t.page).collect::<Vec<_>>(), [Page::Overview, Page::Processes, Page::Ports, Page::Services, Page::Docker]);
+    }
+
+    #[test]
+    fn windows_docker_explains_missing_daemon_and_context_without_posix_advice() {
+        let mut probe = Probe { local_hardware: Some("CPU".into()), kernel: "Windows 11".into(), ..Probe::unknown() };
+        assert!(docker_page(Some(&probe)).unwrap().detail.contains("Docker Desktop"));
+        probe.containers.push(ContainerRuntime {
+            local: Some(shellmate_monitor::probe::LocalDocker { host: "npipe:////./pipe/docker_engine".into(), os: "linux".into(), error: Some("测试错误".into()) }),
+            kind: RuntimeKind::Docker, path: "C:\\Docker\\docker.exe".into(), access: ContainerAccess::NoDaemon, version: None,
+        });
+        let page = docker_page(Some(&probe)).unwrap();
+        assert_eq!(page.title, "Docker 没有在运行");
+        assert_eq!(page.detail, "测试错误");
+        probe.containers[0].access = ContainerAccess::User;
+        assert!(docker_page(Some(&probe)).is_none());
+        assert_eq!(docker_chip(&probe).text, "Docker");
     }
 
     fn ubuntu_with_everything() -> Probe {
         let mut ubuntu = probe(Sudo::Passwordless);
         ubuntu.systemd = Some(Systemd { version: Some(255), running: true });
         ubuntu.containers = vec![ContainerRuntime {
+            local: None,
             kind: RuntimeKind::Docker,
             path: "/usr/bin/docker".into(),
             access: ContainerAccess::User,
@@ -1422,6 +1454,7 @@ mod tests {
         let mut ubuntu = probe(Sudo::Passwordless);
         ubuntu.systemd = Some(Systemd { version: Some(255), running: true });
         ubuntu.containers = vec![ContainerRuntime {
+            local: None,
             kind: RuntimeKind::Docker,
             path: "/usr/bin/docker".into(),
             access: ContainerAccess::User,
@@ -1441,6 +1474,7 @@ mod tests {
 
         let mut sudo_only = probe(Sudo::Passwordless);
         sudo_only.containers = vec![ContainerRuntime {
+            local: None,
             kind: RuntimeKind::Docker,
             path: "/usr/bin/docker".into(),
             access: ContainerAccess::Sudo,
@@ -1449,6 +1483,7 @@ mod tests {
         assert_eq!(docker_page(Some(&sudo_only)), None, "sudo -n gets through: the page lists the containers");
         let mut denied = probe(Sudo::Unavailable);
         denied.containers = vec![ContainerRuntime {
+            local: None,
             kind: RuntimeKind::Docker,
             path: "/usr/bin/docker".into(),
             access: ContainerAccess::Denied,

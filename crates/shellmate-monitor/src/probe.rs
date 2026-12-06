@@ -53,9 +53,22 @@ pub enum ContainerAccess {
     Error,
 }
 
+/// A Windows Docker endpoint captured from the selected CLI context.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalDocker {
+    /// The local named pipe; never implicitly follows later context changes.
+    pub host: String,
+    /// The daemon's container OS (`linux` or `windows`), when reachable.
+    pub os: String,
+    /// Why the selected endpoint is unavailable, if any.
+    pub error: Option<String>,
+}
+
 /// A container tool on the server.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContainerRuntime {
+    /// Captured Windows Docker connection; absent for SSH and macOS backends.
+    pub local: Option<LocalDocker>,
     /// Which one.
     pub kind: RuntimeKind,
     /// Where the command is.
@@ -263,6 +276,7 @@ pub fn parse_probe(token: &str, text: &str) -> Probe {
         match words.as_slice() {
             ["bin", name, path @ ..] if kind(name).is_some() && !path.is_empty() => {
                 probe.containers.push(ContainerRuntime {
+                    local: None,
                     kind: kind(name).expect("checked"),
                     path: path.join(" "),
                     access: ContainerAccess::Error,
@@ -339,6 +353,7 @@ mod tests {
         assert_eq!(
             probe.containers[0],
             ContainerRuntime {
+                local: None,
                 kind: RuntimeKind::Docker,
                 path: "/usr/bin/docker".into(),
                 access: ContainerAccess::Sudo,

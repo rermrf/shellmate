@@ -18,8 +18,10 @@ libc.workspace = true
 tokio = { workspace = true, features = ["process"] }
 
 [target.'cfg(windows)'.dependencies]
+shellmate-core.workspace = true
+tokio = { workspace = true, features = ["process"] }
 sysinfo = { version = "=0.31.4", default-features = false, features = ["system", "disk", "network", "user"] }
-windows-sys = { workspace = true, features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Services"] }
+windows-sys = { workspace = true, features = ["Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_System_Services", "Win32_System_Console"] }
 
 [dev-dependencies]
 sysinfo = { version = "=0.31.4", default-features = false, features = ["system", "disk", "network", "user"] }
@@ -33,4 +35,8 @@ libc.workspace = true
 
 [[test]]
 name = "windows-services"
+harness = false
+
+[[test]]
+name = "windows-docker"
 harness = false

@@ -14,6 +14,8 @@
 //! * `system df --format '{{json .}}'` and `images --filter dangling=true --format '{{json .}}'` for the
 //!   header and the clean-up.
 
+pub mod windows;
+
 use std::collections::HashMap;
 
 use serde_json::Value;

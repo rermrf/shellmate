@@ -439,6 +439,8 @@ pub struct Confirm {
 /// What to do for a button.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Run {
+    /// Windows Docker commands keep literal arguments and the endpoint that supplied the inventory.
+    WindowsDocker { runtime: shellmate_monitor::ContainerRuntime, words: Command, done: &'static str },
     /// Native SCM action, revalidated against the configuration shown when it was selected.
     WindowsService { key: String, action: shellmate_monitor::commands::ServiceAction, expected: shellmate_monitor::services::windows::Identity, done: &'static str },
     /// Execute this action only if the current launchd inventory still resolves these words.
