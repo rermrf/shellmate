@@ -98,6 +98,15 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     #[cfg(windows)]
+    if let Some(result) = startup_windows::maintenance::handle_cli() {
+        if let Err(error) = result {
+            log::error!("{error}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    #[cfg(windows)]
     let startup = match startup_windows::start() {
         Ok(Some(startup)) => startup,
         Ok(None) => return,

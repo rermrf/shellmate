@@ -69,3 +69,7 @@ embed-resource = "3.0.12"
 [[test]]
 name = "windows-launch"
 harness = false
+
+[[test]]
+name = "windows-maintenance"
+harness = false

@@ -36,6 +36,8 @@ jobs:
         run: cargo test -p shellmate-monitor --test windows-services --locked
       - name: Windows launch lifecycle
         run: cargo test -p shellmate --test windows-launch --locked
+      - name: Windows maintenance lifecycle
+        run: cargo test -p shellmate --test windows-maintenance --locked
       - name: Windows process and filesystem tests
         if: ${{ !cancelled() }}
         run: |
@@ -46,7 +48,7 @@ jobs:
           }
           if ($failed) { exit 1 }
   portable:
-    name: Windows portable package
+    name: Windows installer and portable package
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -60,9 +62,17 @@ jobs:
       - name: Build portable application
         shell: pwsh
         run: ./scripts/build-windows.ps1
+      - name: Build installer
+        shell: pwsh
+        run: ./scripts/build-windows-installer.ps1
+      - name: Installation, upgrade and uninstall lifecycle
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Shellmate-windows-x64
           path: |
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64.zip
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64.zip.sha256
+            target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64-setup.exe
+            target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64-setup.exe.sha256

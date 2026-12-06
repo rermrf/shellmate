@@ -1,12 +1,16 @@
 Shellmate for Windows (x64)
 
 要求：Windows 10 1809 或更新版本，支持 DirectX 11 的显卡。
-解压整个文件夹后双击 Shellmate.exe。无需安装，也无需管理员权限。
+便携版：解压整个文件夹后双击 Shellmate.exe，无需安装。
+安装版：运行 Shellmate-<版本>-windows-x64-setup.exe，默认安装到 %LOCALAPPDATA%\Programs\Shellmate。
+两种方式均无需管理员权限；安装版提供开始菜单入口和可选桌面快捷方式。
 默认使用 PowerShell 7（若安装并位于 PATH），否则使用系统 Windows PowerShell。
 主机、会话与设置：%LOCALAPPDATA%\Shellmate
 凭据：Windows 凭据管理器或应用内主密码凭据库。
 
-更新时退出 Shellmate，再解压替换程序文件夹。用户数据不在程序文件夹内。
+安装版更新：运行新版安装包，在 Shellmate 中确认退出后继续安装。取消退出会阻止升级。
+便携版更新：退出 Shellmate，再解压替换程序文件夹。用户数据不在程序文件夹内。
+卸载安装版默认保留配置、凭据、历史与 AI 会话，仅删除仍指向这次安装的快捷方式与右键入口。
 本地终端复制/粘贴：Ctrl+Shift+C / Ctrl+Shift+V；Ctrl+C 保留为中断命令。
 
 本机监控支持 CPU、内存、磁盘、网络与进程；进程操作包含结束与降低优先级。

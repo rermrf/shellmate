@@ -1,5 +1,5 @@
 //! One owner per user/profile/logon session; a dedicated Win32 thread accepts startup requests
-//! while GPUI is still initializing. Only bounded directory/reopen packets cross WM_COPYDATA.
+//! while GPUI is still initializing. Only bounded launch/quit packets cross WM_COPYDATA.
 use super::request::{self, Request};
 use async_channel::{Receiver, Sender};
 use std::{
@@ -7,7 +7,8 @@ use std::{
     collections::VecDeque,
     ffi::OsStr,
     io,
-    os::windows::ffi::OsStrExt,
+    os::windows::ffi::{OsStrExt, OsStringExt},
+    path::Path,
     ptr::{null, null_mut},
     sync::{
         Arc,
@@ -25,7 +26,10 @@ use windows_sys::{
         System::{
             DataExchange::COPYDATASTRUCT,
             LibraryLoader::GetModuleHandleW,
-            Threading::{CreateMutexW, ReleaseMutex, WaitForSingleObject},
+            Threading::{
+                CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+                QueryFullProcessImageNameW, ReleaseMutex, WaitForSingleObject,
+            },
         },
         UI::WindowsAndMessaging::*,
     },
@@ -145,6 +149,57 @@ fn forward(hwnd: HWND, bytes: &[u8]) -> Result<(), String> {
     } else {
         Err("已有 Shellmate 暂时无法接收请求，请稍后重试。".into())
     }
+}
+
+/// Ask every profile running this exact executable to use its normal quit confirmation.
+/// A portable installation at another path is never a target, even with the same database.
+pub(super) fn request_quit(executable: &Path) -> Result<(), String> {
+    let executable = executable.canonicalize().map_err(|e| e.to_string())?;
+    let packet = request::encode(
+        &Request::Quit,
+        shellmate_core::HostId::generate().to_string(),
+    )?;
+    let mut previous = null_mut();
+    let mut targets = Vec::new();
+    loop {
+        let hwnd = unsafe { FindWindowExW(HWND_MESSAGE, previous, CLASS, null()) };
+        if hwnd.is_null() {
+            break;
+        }
+        previous = hwnd;
+        let mut pid = 0;
+        unsafe {
+            GetWindowThreadProcessId(hwnd, &mut pid);
+        }
+        let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if process.is_null() {
+            continue;
+        }
+        let mut buffer = vec![0u16; 32768];
+        let mut size = buffer.len() as u32;
+        let queried =
+            unsafe { QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut size) };
+        unsafe {
+            CloseHandle(process);
+        }
+        if queried == 0 {
+            continue;
+        }
+        let path =
+            std::path::PathBuf::from(std::ffi::OsString::from_wide(&buffer[..size as usize]));
+        if path.canonicalize().is_ok_and(|path| path == executable) {
+            targets.push(hwnd);
+        }
+    }
+    // Gather before sending: a target may quit immediately and invalidate FindWindowEx's cursor.
+    for hwnd in targets {
+        if let Err(error) = forward(hwnd, &packet)
+            && unsafe { IsWindow(hwnd) } != 0
+        {
+            return Err(error);
+        }
+    }
+    Ok(())
 }
 
 struct State {

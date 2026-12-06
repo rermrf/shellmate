@@ -12,6 +12,7 @@ const MAX_PATH: usize = 32_760;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Request {
     Reopen,
+    Quit,
     Directory(PathBuf),
 }
 
@@ -52,7 +53,7 @@ impl Request {
 
     pub(super) fn resolve(self) -> Result<Option<PathBuf>, String> {
         match self {
-            Self::Reopen => Ok(None),
+            Self::Reopen | Self::Quit => Ok(None),
             Self::Directory(path) => {
                 validate_path(&path)?;
                 let resolved = path
@@ -74,20 +75,31 @@ struct Packet {
     version: u8,
     id: String,
     directory: Option<Vec<u16>>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    quit: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 pub(super) fn encode(request: &Request, id: String) -> Result<Vec<u8>, String> {
     let directory = match request {
-        Request::Reopen => None,
+        Request::Reopen | Request::Quit => None,
         Request::Directory(path) => {
             validate_path(path)?;
             Some(path.as_os_str().encode_wide().collect())
         }
     };
     let packet = serde_json::to_vec(&Packet {
-        version: 1,
+        version: if matches!(request, Request::Quit) {
+            2
+        } else {
+            1
+        },
         id,
         directory,
+        quit: matches!(request, Request::Quit),
     })
     .map_err(|e| e.to_string())?;
     if packet.len() > MAX_PAYLOAD {
@@ -101,7 +113,13 @@ pub(super) fn decode(bytes: &[u8]) -> Option<(String, Request)> {
         return None;
     }
     let packet: Packet = serde_json::from_slice(bytes).ok()?;
-    if packet.version != 1 || packet.id.is_empty() || packet.id.len() > 64 {
+    if packet.id.is_empty() || packet.id.len() > 64 {
+        return None;
+    }
+    if packet.version == 2 && packet.quit && packet.directory.is_none() {
+        return Some((packet.id, Request::Quit));
+    }
+    if packet.version != 1 || packet.quit {
         return None;
     }
     let request = match packet.directory {
@@ -121,6 +139,12 @@ mod tests {
     #[test]
     fn startup_paths_are_literal_and_files_must_not_be_opened_as_directories() {
         assert_eq!(parse([]).unwrap(), Request::Reopen);
+        assert_eq!(
+            decode(&encode(&Request::Quit, "quit".into()).unwrap())
+                .unwrap()
+                .1,
+            Request::Quit
+        );
         for path in [
             r"C:\",
             r"D:\项目 空格\a&b;$(echo hi)'",
@@ -163,6 +187,8 @@ mod tests {
     fn malformed_or_foreign_protocols_are_rejected_and_utf16_is_preserved() {
         for value in [
             r#"{"version":2,"id":"x","directory":null}"#,
+            r#"{"version":1,"id":"x","directory":null,"quit":true}"#,
+            r#"{"version":2,"id":"x","directory":[67,58,92],"quit":true}"#,
             r#"{"version":1,"id":"","directory":null}"#,
             r#"{"version":1,"id":"x","directory":null,"command":"calc"}"#,
             r#"{"version":1,"id":"x","directory":[0]}"#,

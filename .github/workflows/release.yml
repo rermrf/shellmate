@@ -21,10 +21,11 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
 
 jobs:
   windows:
-    name: Windows x64 portable archive
+    name: Windows x64 installer and portable archive
     runs-on: windows-2025
     timeout-minutes: 60
     steps:
@@ -48,12 +49,20 @@ jobs:
       - name: Build Windows archive
         shell: pwsh
         run: ./scripts/build-windows.ps1
+      - name: Build Windows installer
+        shell: pwsh
+        run: ./scripts/build-windows-installer.ps1
+      - name: Verify Windows installation lifecycle
+        shell: pwsh
+        run: ./scripts/test-windows-installer.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release
           path: |
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64.zip
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64.zip.sha256
+            target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64-setup.exe
+            target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64-setup.exe.sha256
 
   release:
     needs: windows
@@ -190,6 +199,7 @@ jobs:
             echo "|---|---|"
             echo "| \`Shellmate-$VERSION-arm64.dmg\` | Apple 芯片（M1 及以后）的 Mac，推荐，体积更小 |"
             echo "| \`Shellmate-$VERSION-universal.dmg\` | Intel 处理器的 Mac；也可在 Apple 芯片上使用 |"
+            echo '| `Shellmate-'"$VERSION"'-windows-x64-setup.exe` | Windows x64，安装到当前用户，可覆盖升级 |'
             echo '| `Shellmate-'"$VERSION"'-windows-x64.zip` | Windows x64，解压后打开 Shellmate.exe |'
             echo
             echo "两个 dmg 版本都需要 macOS 13 及以上。打开 dmg，把 Shellmate 拖进「应用程序」。已安装 0.1.9 及以上版本时，也可以在菜单「Shellmate › 检查更新…」中直接更新。"
@@ -220,7 +230,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=("target/release/Shellmate-$VERSION-windows-x64.zip" "target/release/Shellmate-$VERSION-windows-x64.zip.sha256")
+          files=("target/release/Shellmate-$VERSION-windows-x64-setup.exe" "target/release/Shellmate-$VERSION-windows-x64-setup.exe.sha256" "target/release/Shellmate-$VERSION-windows-x64.zip" "target/release/Shellmate-$VERSION-windows-x64.zip.sha256")
           for arch in arm64 universal; do
             files+=("target/release/Shellmate-$VERSION-$arch.dmg" "target/release/Shellmate-$VERSION-$arch.dmg.sha256")
           done

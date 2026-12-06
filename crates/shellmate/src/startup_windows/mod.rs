@@ -2,6 +2,7 @@
 mod broker;
 pub(crate) mod explorer;
 mod identity;
+pub(crate) mod maintenance;
 mod request;
 
 use broker::{Connection, Instance};
@@ -25,6 +26,8 @@ pub(crate) fn has_initial_directory(cx: &App) -> bool {
 
 pub(crate) fn start() -> Result<Option<Startup>, String> {
     let initial = request::parse(std::env::args_os().skip(1))?;
+    // Serialize broker publication with installer shutdown discovery.
+    let _launch_guard = maintenance::LaunchGuard::acquire()?;
     let directory = initial.directory();
     let database = std::env::var_os("SHELLMATE_DB")
         .map(std::path::PathBuf::from)
@@ -79,6 +82,10 @@ pub(crate) fn listen(
         while let Ok(request) = receiver.recv().await {
             if !requests_accepting.load(Ordering::Acquire) {
                 break;
+            }
+            if matches!(request, request::Request::Quit) {
+                cx.update(|cx| crate::workspace::Hub::update(cx, crate::workspace::Workspace::request_quit));
+                continue;
             }
             // A slow network share must not block a subsequent request to restore the window.
             cx.update(crate::workspace::Hub::reopen);
