@@ -373,6 +373,16 @@ fn route(action: ProcessAction, process: &Process, probe: &Probe) -> Result<(Via
 
 /// The buttons for `process`, as far as the probe tells how they would run.
 pub fn buttons(process: &Process, probe: Option<&Probe>) -> Vec<ActionButton> {
+    if probe.is_some_and(Probe::local_windows) {
+        return [ProcessAction::Nice, ProcessAction::Kill].into_iter().map(|action| ActionButton {
+            action,
+            label: if action == ProcessAction::Nice { "降低优先级" } else { "结束进程" }.into(),
+            tone: if action == ProcessAction::Nice { ButtonTone::Plain } else { ButtonTone::Danger },
+            enabled: process.pid > 4 && process.pid != std::process::id() && process.start_time != 0,
+            via: Via::Direct,
+            tooltip: None,
+        }).collect();
+    }
     ProcessAction::ALL
         .iter()
         .filter(|action| **action != ProcessAction::Strace || !probe.is_some_and(|p| p.local_hardware.is_some()))
@@ -460,6 +470,20 @@ pub struct Planned {
 
 /// What pressing `action` does to `process` on a server that was probed as `probe`.
 pub fn plan(action: ProcessAction, process: &Process, probe: &Probe) -> Option<Planned> {
+    if probe.local_windows() {
+        if !buttons(process, Some(probe)).iter().any(|b| b.action == action && b.enabled) { return None; }
+        return Some(Planned {
+            run: Run::Exec {
+                line: format!("{} PID {}", if action == ProcessAction::Nice { "降低优先级" } else { "结束进程" }, process.pid),
+                done: if action == ProcessAction::Nice { "优先级已降低" } else { "进程已结束" },
+            },
+            confirm: (action == ProcessAction::Kill).then(|| Confirm {
+                title: format!("结束进程 {}？", process.pid),
+                text: format!("{}\n将立即终止此进程，未保存的数据可能丢失。", process.command),
+                label: "结束进程",
+            }),
+        });
+    }
     if unavailable(process).is_some() {
         return None;
     }
@@ -515,6 +539,22 @@ mod tests {
             nice: 0,
             start_time: u64::from(pid) * 10,
         }
+    }
+
+    #[test]
+    fn windows_process_actions_use_native_semantics_and_confirmation() {
+        let probe = Probe { local_hardware: Some("CPU".into()), kernel: "Windows 11".into(), ..Probe::unknown() };
+        let process = p(2207, 1, "worker.exe");
+        let actions = buttons(&process, Some(&probe));
+        assert_eq!(actions.iter().map(|b| b.action).collect::<Vec<_>>(), [ProcessAction::Nice, ProcessAction::Kill]);
+        assert!(actions.iter().all(|b| b.enabled));
+        let kill = plan(ProcessAction::Kill, &process, &probe).unwrap();
+        assert_eq!(kill.confirm.unwrap().label, "结束进程");
+        assert!(plan(ProcessAction::Hup, &process, &probe).is_none());
+        assert!(plan(ProcessAction::Term, &process, &probe).is_none());
+        assert!(plan(ProcessAction::Kill, &p(4, 0, "System"), &probe).is_none());
+        let mut unknown = process; unknown.start_time = 0;
+        assert!(plan(ProcessAction::Kill, &unknown, &probe).is_none());
     }
 
     fn with(mut process: Process, cpu: Option<f32>, rss_mb: u64, user: &str) -> Process {

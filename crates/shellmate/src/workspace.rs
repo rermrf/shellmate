@@ -142,7 +142,7 @@ pub(crate) enum Panel {
 
 impl Panel {
     pub(crate) fn supported(self, protocol: Option<shellmate_core::Protocol>) -> bool {
-        self == Panel::Terminal || (protocol.is_none() && (self == Panel::Files || (cfg!(target_os = "macos") && self == Panel::Monitor))) || matches!(protocol, Some(shellmate_core::Protocol::Ssh | shellmate_core::Protocol::Mosh))
+        self == Panel::Terminal || (protocol.is_none() && (self == Panel::Files || (cfg!(any(target_os = "macos", windows)) && self == Panel::Monitor))) || matches!(protocol, Some(shellmate_core::Protocol::Ssh | shellmate_core::Protocol::Mosh))
     }
     const ALL: [Panel; 4] = [Panel::Terminal, Panel::Files, Panel::Forward, Panel::Monitor];
 

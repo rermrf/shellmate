@@ -9,6 +9,8 @@
 mod pollers;
 #[cfg(target_os = "macos")]
 mod native;
+#[cfg(windows)]
+mod windows;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -345,7 +347,7 @@ impl Task {
     }
 
     async fn run(self) {
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if self.local { return self.run_local().await; }
         let mut failures = 0usize;
         // The tasks that ask about services and containers live as long as this run does.
@@ -520,8 +522,8 @@ impl Monitor {
         Self::backend(runtime, events, options, false)
     }
 
-    /// Creates a dormant macOS monitor; it never opens an SSH connection or prefetches local data.
-    #[cfg(target_os = "macos")]
+    /// Creates a dormant native monitor; it never opens an SSH connection or prefetches local data.
+    #[cfg(any(target_os = "macos", windows))]
     pub fn local(runtime: Handle, events: async_channel::Sender<MonitorEvent>) -> Self {
         Self::backend(runtime, events, Options::default(), true)
     }
@@ -540,7 +542,7 @@ impl Monitor {
             probe: None,
             engine: None,
             snapshot: None,
-            ports: local.then(Arc::default),
+            ports: (local && cfg!(target_os = "macos")).then(Arc::default),
             #[cfg(target_os = "macos")]
             ports_task: None,
             #[cfg(target_os = "macos")]

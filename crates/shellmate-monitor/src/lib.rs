@@ -16,6 +16,8 @@ pub mod engine;
 pub mod frame;
 #[cfg(target_os = "macos")]
 mod local;
+#[cfg(any(windows, test))]
+mod local_windows;
 mod monitor;
 pub mod parse;
 pub mod ports;

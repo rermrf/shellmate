@@ -230,6 +230,7 @@ pub fn header(data: &MonitorData, page: Page, host: &str) -> HeaderView {
         .iter()
         .filter(|page| **page != Page::Services || !data.local() || data.local_services)
         .filter(|page| **page != Page::Ports || data.ports.is_some())
+        .filter(|page| **page != Page::Docker || !data.probe.as_ref().is_some_and(|p| p.local_windows()))
         .map(|candidate| PageTab {
             page: *candidate,
             active: *candidate == page,
@@ -449,11 +450,12 @@ pub const DISK_ROWS: usize = 3;
 
 /// The cards for `snapshot`, with placeholders where there is nothing yet.
 pub fn cards(snapshot: Option<&Snapshot>) -> Cards {
+    let windows = snapshot.is_some_and(|s| s.host.kernel.starts_with("Windows"));
     let cores = snapshot.map(|s| s.host.cores).filter(|n| *n > 0);
     let cpu_card = snapshot.and_then(|s| s.cpu.as_ref());
     let cpu = CpuView {
         title: cores.map_or_else(|| "CPU".into(), |n| format!("CPU · {n} 核")),
-        load: snapshot.and_then(|s| s.host.load).map_or_else(|| "负载 —".into(), |l| format!("负载 {:.2}", l.one)),
+        load: if windows { String::new() } else { snapshot.and_then(|s| s.host.load).map_or_else(|| "负载 —".into(), |l| format!("负载 {:.2}", l.one)) },
         percent: format::percent_whole(cpu_card.and_then(|c| c.percent)),
         history: cpu_card.map(|c| c.history.clone()).unwrap_or_default(),
     };
@@ -466,7 +468,7 @@ pub fn cards(snapshot: Option<&Snapshot>) -> Cards {
             cache: ((mem.used_and_cache_percent() - mem.used_percent()) / 100.0).clamp(0.0, 1.0),
             legend: [
                 format!("已用 {}", format::bytes(mem.used)),
-                format!("缓存 {}", format::bytes(mem.cache)),
+                if windows { format!("可用 {}", format::bytes(mem.available)) } else { format!("缓存 {}", format::bytes(mem.cache)) },
                 if mem.swap_total == 0 { "无 Swap".into() } else { format!("Swap {}", format::bytes(mem.swap_used)) },
             ],
         },
@@ -1232,6 +1234,26 @@ mod tests {
         assert_eq!((top[0].cpu.as_str(), top[2].cpu.as_str()), ("11.5%", "—"));
         assert_eq!(top_processes(Some(&snapshot), 1, false).len(), 1);
         assert!(top_processes(None, 4, false).is_empty());
+    }
+
+    #[test]
+    fn windows_cards_show_available_memory_without_a_posix_load_average() {
+        let snapshot = Snapshot {
+            host: shellmate_monitor::snapshot::HostFacts { kernel: "Windows 11".into(), cores: 8, ..Default::default() },
+            memory: Some(shellmate_monitor::MemoryCard { total: 16 << 30, used: 10 << 30, available: 6 << 30, ..Default::default() }),
+            ..Default::default()
+        };
+        let view = cards(Some(&snapshot));
+        assert!(view.cpu.load.is_empty());
+        assert_eq!(view.memory.legend[1], format!("可用 {}", format::bytes(6 << 30)));
+    }
+
+    #[test]
+    fn windows_monitor_only_offers_implemented_pages() {
+        let mut data = MonitorData::empty();
+        data.probe = Some(Arc::new(Probe { local_hardware: Some("CPU".into()), kernel: "Windows 11".into(), ..Probe::unknown() }));
+        let view = header(&data, Page::Overview, "本机");
+        assert_eq!(view.tabs.iter().map(|t| t.page).collect::<Vec<_>>(), [Page::Overview, Page::Processes]);
     }
 
     fn ubuntu_with_everything() -> Probe {

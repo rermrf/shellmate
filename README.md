@@ -76,7 +76,7 @@
 
 默认使用 PATH 中的 PowerShell 7，否则使用系统 Windows PowerShell。本机复制和粘贴为 `Ctrl+Shift+C` / `Ctrl+Shift+V`，`Ctrl+C`、方向键和 `Ctrl+R` 保留给 Shell。用户配置与主机数据位于 `%LOCALAPPDATA%\Shellmate`，更新时退出程序后解压替换，不会覆盖数据。
 
-Windows 首版覆盖本机终端、SSH/SFTP、端口转发、远程 Linux 监控、串口/Telnet、AI 与独立 PTY。Finder、Touch ID、macOS 菜单栏图标与 macOS 本机监控属于平台专有功能；Windows 本机系统监控和托盘尚未提供。应用内更新检查会指向下载页，首版不自动替换正在运行的 exe。
+Windows 首版覆盖本机终端、SSH/SFTP、端口转发、远程 Linux 监控、串口/Telnet、AI 与独立 PTY。Finder、Touch ID、macOS 菜单栏图标与 macOS 本机监控属于平台专有功能；Windows 本机监控现支持 CPU、内存、磁盘、网络与进程列表，含结束进程和降低优先级；本机端口、服务、Docker 管理及托盘尚未提供。应用内更新检查会指向下载页，首版不自动替换正在运行的 exe。
 
 ## 快速上手
 

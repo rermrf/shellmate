@@ -17,7 +17,12 @@ serde_json.workspace = true
 libc.workspace = true
 tokio = { workspace = true, features = ["process"] }
 
+[target.'cfg(windows)'.dependencies]
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system", "disk", "network", "user"] }
+windows-sys.workspace = true
+
 [dev-dependencies]
+sysinfo = { version = "=0.31.4", default-features = false, features = ["system", "disk", "network", "user"] }
 shellmate-core.workspace = true
 shellmate-sftp.workspace = true
 russh.workspace = true

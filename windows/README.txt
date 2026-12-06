@@ -9,5 +9,6 @@ Shellmate for Windows (x64)
 更新时退出 Shellmate，再解压替换程序文件夹。用户数据不在程序文件夹内。
 本地终端复制/粘贴：Ctrl+Shift+C / Ctrl+Shift+V；Ctrl+C 保留为中断命令。
 
-macOS 的 Finder、Touch ID、菜单栏图标与本机监控面板不适用于此版本。
+本机监控支持 CPU、内存、磁盘、网络与进程；进程操作包含结束与降低优先级。
+macOS 的 Finder、Touch ID 与菜单栏图标不适用于此版本；Windows 托盘暂未提供。
 远程 SSH、SFTP 和远程 Linux 监控不受此影响。

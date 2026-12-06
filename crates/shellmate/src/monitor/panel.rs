@@ -237,7 +237,8 @@ impl MonitorPanel {
     /// Shows a sub-page. The logs follow what is in front: the journal of the selected service on the 服务
     /// page, the open container log on the Docker page, nothing elsewhere.
     pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if (page == Page::Services && self.data.local() && !self.data.local_services) || (page == Page::Ports && self.ports.is_none()) { return; }
+        if (page == Page::Services && self.data.local() && !self.data.local_services) || (page == Page::Ports && self.ports.is_none())
+            || (page == Page::Docker && self.data.probe.as_ref().is_some_and(|p| p.local_windows())) { return; }
         if self.page != page {
             self.page = page;
             self.sync_service_log(cx);
@@ -523,7 +524,7 @@ impl MonitorPanel {
                     .text_size(px(12.5))
                     .text_color(p.tx2)
                     .child(div().flex_none().child(cards.cpu.title.clone()))
-                    .child(ellipsis("cpu-load", cards.cpu.load.clone())),
+                    .when(!cards.cpu.load.is_empty(), |header| header.child(ellipsis("cpu-load", cards.cpu.load.clone()))),
             )
             .child(self.big_number(cards.cpu.percent.clone(), p))
             .child(div().h(px(64.)).w_full().child(sparkline(

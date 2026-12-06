@@ -79,9 +79,9 @@ impl Workspace {
         let Some(runtime) = runtime::get(cx) else { return };
         let (events, changes) = async_channel::unbounded();
         let monitor = match owner {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             Owner::Local => Monitor::local(runtime.handle(), events),
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(any(target_os = "macos", windows)))]
             Owner::Local => return,
             Owner::Ssh(_) => Monitor::with_options(runtime.handle(), events, Options::default()),
         };
@@ -197,9 +197,9 @@ impl Workspace {
     fn monitor_data(&self, owner: Owner) -> MonitorData {
         match self.backend(owner) {
             Some(monitor) => MonitorData {
-                local_services: owner == Owner::Local,
+                local_services: owner == Owner::Local && cfg!(target_os = "macos"),
                 phase: monitor.monitor.phase(),
-                probe: monitor.monitor.probe().or_else(|| (owner == Owner::Local).then(|| std::sync::Arc::new(Probe { local_hardware: Some(String::new()), ..Probe::unknown() }))),
+                probe: monitor.monitor.probe().or_else(|| (owner == Owner::Local).then(|| std::sync::Arc::new(Probe { local_hardware: Some(String::new()), kernel: if cfg!(windows) { "Windows".into() } else { String::new() }, ..Probe::unknown() }))),
                 snapshot: monitor.monitor.snapshot(),
                 ports: monitor.monitor.ports(),
                 services: monitor.monitor.services(),
@@ -591,6 +591,8 @@ impl Workspace {
                 let id = match owner {
                     #[cfg(target_os = "macos")]
                     Owner::Local => match process::local_command(action, process) { Ok(words) => monitor.run_local_process(words), Err(_) => return },
+                    #[cfg(windows)]
+                    Owner::Local => monitor.run_windows_process(process.pid, process.start_time, action == ProcessAction::Nice),
                     _ => monitor.run_action(line),
                 };
                 if let Some(mut group) = self.backend_mut(owner) {

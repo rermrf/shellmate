@@ -89,7 +89,7 @@ pub enum JournalAccess {
 /// Everything the probe found out.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Probe {
-    /// Hardware description of a local macOS sampler; absent on SSH connections (even to Darwin).
+    /// Hardware description of a local native sampler; absent on SSH connections (even to Darwin).
     pub local_hardware: Option<String>,
     /// `PRETTY_NAME` of `/etc/os-release`.
     pub os_name: Option<String>,
@@ -145,6 +145,11 @@ impl Probe {
             clk_tck: DEFAULT_CLK_TCK,
             users: HashMap::new(),
         }
+    }
+
+    /// A native Windows monitor, distinct from a remote Windows SSH server.
+    pub fn local_windows(&self) -> bool {
+        self.local_hardware.is_some() && self.kernel.starts_with("Windows")
     }
 
     /// Whether the collector can run here.

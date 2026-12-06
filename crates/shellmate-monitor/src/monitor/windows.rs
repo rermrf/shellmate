@@ -1,0 +1,219 @@
+//! Native Windows sampling shares monitor visibility, cancellation and events.
+use super::*;
+use crate::local_windows::Sampler;
+use std::{
+    io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
+};
+use windows_sys::Win32::{Foundation::FILETIME, System::Threading::*};
+
+impl Task {
+    pub(super) async fn run_local(self) {
+        let mut sampler = Sampler::default();
+        let mut first = true;
+        loop {
+            sampler = match tokio::task::spawn_blocking(move || {
+                sampler.sample();
+                sampler
+            })
+            .await
+            {
+                Ok(sampler) => sampler,
+                Err(e) => {
+                    return self.finish(Phase::Failed(format!("读取 Windows 系统信息失败：{e}")));
+                }
+            };
+            let probe = first.then(|| Arc::new(sampler.probe()));
+            let snapshot = Arc::new(sampler.snapshot.clone());
+            if self
+                .with(|inner, state| {
+                    if let Some(probe) = probe {
+                        state.probe = Some(probe.clone());
+                        inner.emit(state, MonitorEvent::Probe(probe));
+                    }
+                    state.snapshot = Some(snapshot.clone());
+                    inner.emit(state, MonitorEvent::Snapshot(snapshot));
+                    inner.set_phase(state, Phase::Collecting);
+                })
+                .is_none()
+            {
+                return;
+            }
+            tokio::time::sleep(if first {
+                Duration::from_millis(500)
+            } else {
+                Duration::from_secs(2)
+            })
+            .await;
+            first = false;
+        }
+    }
+}
+
+impl Monitor {
+    /// Act on the same Windows process identity that the user selected, without launching a shell.
+    pub fn run_windows_process(&self, pid: u32, start_time: u64, lower_priority: bool) -> ActionId {
+        let local = self.inner.local;
+        let label = format!(
+            "{} PID {pid}",
+            if lower_priority {
+                "降低优先级"
+            } else {
+                "结束进程"
+            }
+        );
+        self.spawn_action(label, async move {
+            if !local {
+                return ActionOutcome::Error("此操作仅适用于本机 Windows 进程".into());
+            }
+            match tokio::task::spawn_blocking(move || {
+                process_action(pid, start_time, lower_priority)
+            })
+            .await
+            {
+                Ok(Ok(())) => ActionOutcome::Success {
+                    output: String::new(),
+                },
+                Ok(Err(e)) => ActionOutcome::Error(e.to_string()),
+                Err(e) => ActionOutcome::Error(e.to_string()),
+            }
+        })
+    }
+}
+
+fn creation_seconds(time: FILETIME) -> u64 {
+    ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime))
+        .saturating_sub(116_444_736_000_000_000)
+        / 10_000_000
+}
+
+fn process_action(pid: u32, expected: u64, lower_priority: bool) -> io::Result<()> {
+    if pid <= 4 || pid == std::process::id() || expected == 0 {
+        return Err(io::Error::other("不能操作此进程"));
+    }
+    unsafe {
+        let access = PROCESS_QUERY_LIMITED_INFORMATION
+            | if lower_priority {
+                PROCESS_SET_INFORMATION
+            } else {
+                PROCESS_TERMINATE
+            };
+        let handle = OpenProcess(access, 0, pid);
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let process = OwnedHandle::from_raw_handle(handle);
+        let mut times = [std::mem::zeroed::<FILETIME>(); 4];
+        if GetProcessTimes(
+            process.as_raw_handle(),
+            &mut times[0],
+            &mut times[1],
+            &mut times[2],
+            &mut times[3],
+        ) == 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if creation_seconds(times[0]) != expected {
+            return Err(io::Error::other(
+                "进程已退出或 PID 已被其他进程使用，请刷新后重试",
+            ));
+        }
+        let ok = if lower_priority {
+            let priority = GetPriorityClass(process.as_raw_handle());
+            if priority == 0 {
+                return Err(io::Error::last_os_error());
+            }
+            let next = if matches!(priority, IDLE_PRIORITY_CLASS | BELOW_NORMAL_PRIORITY_CLASS) {
+                IDLE_PRIORITY_CLASS
+            } else {
+                BELOW_NORMAL_PRIORITY_CLASS
+            };
+            SetPriorityClass(process.as_raw_handle(), next)
+        } else {
+            TerminateProcess(process.as_raw_handle(), 1)
+        };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::windows::process::CommandExt;
+    #[tokio::test]
+    async fn native_monitor_waits_for_visibility_and_stops_when_hidden() {
+        let (tx, rx) = async_channel::unbounded();
+        let monitor = Monitor::local(Handle::current(), tx);
+        assert!(monitor.snapshot().is_none());
+        assert!(rx.is_empty());
+        monitor.set_active(true);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if matches!(rx.recv().await.unwrap(), MonitorEvent::Snapshot(_)) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(monitor.probe().unwrap().local_windows());
+        assert!(monitor.snapshot().unwrap().memory.unwrap().total > 0);
+        monitor.set_window_hidden(true);
+        while rx.try_recv().is_ok() {}
+        assert_eq!(monitor.phase(), Phase::Idle);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        assert!(rx.is_empty());
+        monitor.shutdown();
+    }
+    #[test]
+    fn sampled_identity_can_lower_priority_and_end_its_own_fixture() {
+        let mut child = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let mut sampler = Sampler::default();
+        sampler.sample();
+        let start = sampler.snapshot.process(child.id()).map(|p| p.start_time);
+        let result = start
+            .ok_or_else(|| io::Error::other("fixture process missing"))
+            .and_then(|start| {
+                process_action(child.id(), start, true)?;
+                process_action(child.id(), start, false)
+            });
+        // Always reap the owned fixture, including an assertion failure.
+        let _ = child.kill();
+        let _ = child.wait();
+        result.unwrap();
+    }
+
+    #[test]
+    fn recycled_pid_is_rejected_before_any_process_action() {
+        let mut child = std::process::Command::new("powershell.exe")
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .unwrap();
+        let result = process_action(child.id(), 1, false);
+        let alive = child.try_wait().unwrap().is_none();
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(result.is_err());
+        assert!(alive);
+        assert!(process_action(std::process::id(), 1, false).is_err());
+    }
+}

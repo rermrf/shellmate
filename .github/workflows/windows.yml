@@ -29,7 +29,7 @@ jobs:
       - name: Check
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Platform tests
-        run: cargo test -p shellmate-core -p shellmate-store -p shellmate-term -p shellmate-ai -p shellmate-sftp --lib --locked --no-fail-fast
+        run: cargo test -p shellmate-core -p shellmate-store -p shellmate-term -p shellmate-ai -p shellmate-sftp -p shellmate-monitor --lib --locked --no-fail-fast
       - name: Windows process and filesystem tests
         run: |
           cargo test -p shellmate --locked local_process::tests
@@ -39,6 +39,8 @@ jobs:
           cargo test -p shellmate --locked files::local::tests
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p shellmate --locked menus::shortcuts::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p shellmate --locked monitor::
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build portable application
         shell: pwsh
