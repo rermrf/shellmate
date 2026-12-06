@@ -1535,6 +1535,9 @@ mod sink_tests {
         assert!(f.agent.lock().busy(true));
         pty.write(b"[Console]::Write(\"$([char]27)[?1049l\")\r").unwrap();
         wait(&mut pty, &|| !f.term.lock().mode().contains(TermMode::ALT_SCREEN), "alternate screen did not close");
+        // Existing input must be cancelled, never joined to the injected command.
+        pty.write(b"Write-Output ('unexpected'+'-execution')").unwrap();
+        wait(&mut pty, &|| output.lock().windows(10).any(|b| b == b"-execution"), "draft input was not echoed");
         let (scanner, handle) = crate::agent::MarkerScanner::new("windowsNonce");
         f.agent.lock().active = Some(("windowsNonce".into(), scanner));
         let shell = shellmate_core::platform::default_shell();
@@ -1542,6 +1545,7 @@ mod sink_tests {
         wait(&mut pty, &|| handle.snapshot().exit_code.is_some(), "agent marker missing");
         assert_eq!(handle.snapshot().exit_code, Some(0), "PowerShell output: {:?}", String::from_utf8_lossy(&output.lock()));
         assert!(String::from_utf8_lossy(&handle.snapshot().bytes).contains("windows-pty-ok"));
+        assert!(!String::from_utf8_lossy(&handle.snapshot().bytes).contains("unexpected-execution"));
         let cwd = crate::osc7::Osc7Scanner::new().feed(&output.lock()).pop().unwrap();
         assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(), temp.path().canonicalize().unwrap());
         pty.resize(100, 30, 0, 0).unwrap();
