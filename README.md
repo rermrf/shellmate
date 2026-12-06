@@ -74,7 +74,7 @@
 
 下载 `Shellmate-<版本>-windows-x64.zip`，解压后打开 `Shellmate.exe`。开发分支的测试包在 Windows 工作流的构建产物中；正式包随后续版本标签发布。界面沿用现有主题与布局，窗口控制位于右上角，支持系统拖动、最大化与关闭确认。
 
-重复启动会恢复已有窗口；`Shellmate.exe --cwd "D:\项目\demo"` 会在指定目录新增终端。可在「设置 → 本机终端」开启资源管理器右键菜单；移动便携版后可更新入口，删除前可关闭入口。
+重复启动会恢复已有窗口；`Shellmate.exe --cwd "D:\项目\demo"` 会在指定目录新增终端。可在「设置 → 本机终端」开启资源管理器右键菜单；移动便携版后，完全退出旧实例并从新位置启动，即可更新入口，删除前可关闭入口。
 
 默认使用 PATH 中的 PowerShell 7，否则使用系统 Windows PowerShell。本机复制和粘贴为 `Ctrl+Shift+C` / `Ctrl+Shift+V`，`Ctrl+C`、方向键和 `Ctrl+R` 保留给 Shell。用户配置与主机数据位于 `%LOCALAPPDATA%\Shellmate`，更新时退出程序后解压替换，不会覆盖数据。
 

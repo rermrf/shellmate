@@ -66,6 +66,8 @@ pub(crate) fn listen(
 ) {
     cx.set_global(InitialDirectory(directory));
     let quit_receiver = receiver.clone();
+    let requests_accepting = accepting.clone();
+    let directories_accepting = accepting.clone();
     cx.on_app_quit(move |_| {
         accepting.store(false, Ordering::Release);
         quit_receiver.close();
@@ -75,6 +77,9 @@ pub(crate) fn listen(
     let (directory_sender, directories) = async_channel::bounded::<request::Request>(64);
     cx.spawn(async move |cx| {
         while let Ok(request) = receiver.recv().await {
+            if !requests_accepting.load(Ordering::Acquire) {
+                break;
+            }
             // A slow network share must not block a subsequent request to restore the window.
             cx.update(crate::workspace::Hub::reopen);
             if request.directory() && directory_sender.try_send(request).is_err() {
@@ -90,10 +95,16 @@ pub(crate) fn listen(
     .detach();
     cx.spawn(async move |cx| {
         while let Ok(request) = directories.recv().await {
+            if !directories_accepting.load(Ordering::Acquire) {
+                break;
+            }
             let result = cx
                 .background_executor()
                 .spawn(async move { request.resolve() })
                 .await;
+            if !directories_accepting.load(Ordering::Acquire) {
+                break;
+            }
             cx.update(|cx| crate::workspace::open_urls::open_directory(result, cx));
         }
     })
