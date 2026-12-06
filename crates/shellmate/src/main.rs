@@ -38,6 +38,8 @@ mod command_output;
 mod menus;
 mod update;
 mod updater;
+#[cfg(windows)]
+mod startup_windows;
 
 use std::borrow::Cow;
 
@@ -95,6 +97,14 @@ fn init_actions(cx: &mut App) {
 fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
+    #[cfg(windows)]
+    let startup = match startup_windows::start() {
+        Ok(Some(startup)) => startup,
+        Ok(None) => return,
+        Err(error) => { startup_windows::show_error(&error); return; }
+    };
+    #[cfg(windows)]
+    let (launch_requests, launch_accepting, launch_directory) = (startup.receiver(), startup.accepting(), startup.directory());
     #[cfg(target_os = "macos")]
     menus::configure_appkit();
     let app = gpui::application().with_assets(assets::AppAssets);
@@ -126,6 +136,8 @@ fn main() {
 
         let (store, store_notice) = open_store();
         workspace::Hub::init(store, store_notice.is_some(), cx);
+        #[cfg(windows)]
+        startup_windows::listen(launch_requests, launch_accepting, launch_directory, cx);
         // The windows of the last run, when they are to be opened again: decided before the first window opens.
         let launch = workspace::restore::prepare(cx);
         let (main_window, workspace) = open_workspace(store_notice, launch.as_ref(), cx).expect("failed to open the main window");
@@ -152,6 +164,8 @@ fn main() {
             main_window.update(cx, |_, window, _| menus::dump::after_frame(path.into(), window)).ok();
         }
     });
+    #[cfg(windows)]
+    drop(startup);
 }
 
 fn open_workspace(

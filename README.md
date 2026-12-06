@@ -74,6 +74,8 @@
 
 下载 `Shellmate-<版本>-windows-x64.zip`，解压后打开 `Shellmate.exe`。开发分支的测试包在 Windows 工作流的构建产物中；正式包随后续版本标签发布。界面沿用现有主题与布局，窗口控制位于右上角，支持系统拖动、最大化与关闭确认。
 
+重复启动会恢复已有窗口；`Shellmate.exe --cwd "D:\项目\demo"` 会在指定目录新增终端。可在「设置 → 本机终端」开启资源管理器右键菜单；移动便携版后可更新入口，删除前可关闭入口。
+
 默认使用 PATH 中的 PowerShell 7，否则使用系统 Windows PowerShell。本机复制和粘贴为 `Ctrl+Shift+C` / `Ctrl+Shift+V`，`Ctrl+C`、方向键和 `Ctrl+R` 保留给 Shell。用户配置与主机数据位于 `%LOCALAPPDATA%\Shellmate`，更新时退出程序后解压替换，不会覆盖数据。
 
 Windows 首版覆盖本机终端、SSH/SFTP、端口转发、远程 Linux 监控、串口/Telnet、AI 与独立 PTY。Finder、Touch ID、macOS 菜单栏图标与 macOS 本机监控属于平台专有功能；Windows 本机监控现支持 CPU、内存、磁盘、网络与进程列表，含结束进程和降低优先级；端口页支持 TCP/UDP、IPv4/IPv6、搜索与定位所属进程。服务页支持原生服务列表、搜索与筛选，以及按权限启动、停止和重启服务。Docker 页支持本机容器列表、资源统计、日志、启停、删除、镜像清理与容器终端；需先安装并启动 Docker Desktop，远程 Docker context 不纳入本机监控。Windows 托盘支持恢复窗口、切换会话和退出；默认关闭最后一个窗口后保持后台运行，可在设置中改为退出，最小化按钮仍进入任务栏。应用内更新检查会指向下载页，首版不自动替换正在运行的 exe。

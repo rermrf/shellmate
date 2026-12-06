@@ -34,12 +34,14 @@ jobs:
         run: cargo test -p shellmate-monitor --test windows-docker --locked
       - name: Native Windows service lifecycle
         run: cargo test -p shellmate-monitor --test windows-services --locked
+      - name: Windows launch lifecycle
+        run: cargo test -p shellmate --test windows-launch --locked
       - name: Windows process and filesystem tests
         if: ${{ !cancelled() }}
         run: |
           $failed = $false
-          foreach ($suite in @('local_process::tests', 'local_path::tests', 'files::local::tests', 'menus::shortcuts::tests', 'monitor::', 'workspace::status_item::', 'workspace::lifecycle::')) {
-            cargo test -p shellmate --locked $suite
+          foreach ($suite in @('local_process::tests', 'local_path::tests', 'files::local::tests', 'menus::shortcuts::tests', 'monitor::', 'workspace::status_item::', 'workspace::lifecycle::', 'startup_windows::')) {
+            cargo test -p shellmate --bin shellmate --locked $suite
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
           if ($failed) { exit 1 }

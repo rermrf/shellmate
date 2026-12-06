@@ -28,6 +28,8 @@ pub struct SettingsWindow {
     ai: Entity<crate::ai::settings::AiSettings>,
     section: usize,
     finder_enabled: Option<bool>,
+    #[cfg(windows)]
+    explorer_status: Result<crate::startup_windows::explorer::Status, String>,
     scroll: gpui::ScrollHandle,
     error: Option<String>,
     credentials: std::sync::Arc<shellmate_store::CredentialStore>,
@@ -38,6 +40,15 @@ pub struct SettingsWindow {
     demo_master: bool,
 }
 impl SettingsWindow {
+    #[cfg(windows)]
+    fn set_explorer(&mut self, enabled: bool, cx: &mut Context<Self>) {
+        match crate::startup_windows::explorer::set_enabled(enabled) {
+            Ok(status) => { self.explorer_status = Ok(status); self.error = None; }
+            Err(error) => { self.explorer_status = crate::startup_windows::explorer::status(); self.error = Some(error); }
+        }
+        cx.notify();
+    }
+
     pub fn open(
         workspace: WeakEntity<Workspace>,
         preferences: Preferences,
@@ -76,6 +87,8 @@ impl SettingsWindow {
             cx.observe_window_activation(window, |s: &mut Self, w, cx| {
                 if s.section == LOCAL_TERMINAL && w.is_window_active() {
                     s.finder_enabled = crate::finder::enabled();
+                    #[cfg(windows)]
+                    { s.explorer_status = crate::startup_windows::explorer::status(); }
                     cx.notify();
                 }
             }).detach();
@@ -84,6 +97,8 @@ impl SettingsWindow {
                 preferences,
                 section,
                 finder_enabled: if section == LOCAL_TERMINAL { crate::finder::enabled() } else { None },
+                #[cfg(windows)]
+                explorer_status: crate::startup_windows::explorer::status(),
                 scroll: gpui::ScrollHandle::new(),
                 error: None,
                 selected_master: credentials.backend() == Backend::Master,
@@ -309,6 +324,8 @@ impl Render for SettingsWindow {
                         this.section = index;
                         if index == LOCAL_TERMINAL {
                             this.finder_enabled = crate::finder::enabled();
+                            #[cfg(windows)]
+                            { this.explorer_status = crate::startup_windows::explorer::status(); }
                         }
                         this.scroll.set_offset(gpui::point(px(0.), px(0.)));
                         cx.notify();
@@ -832,6 +849,20 @@ impl Render for SettingsWindow {
                         .child(dialogs::button("finder-settings", "在系统设置中打开", dialogs::Tone::Plain, true)
                             .on_click(|_, _, _| crate::finder::show_settings())),
                 );
+            }
+            #[cfg(windows)]
+            if self.section == LOCAL_TERMINAL {
+                use crate::startup_windows::explorer::Status;
+                let enabled = matches!(self.explorer_status, Ok(Status::Enabled | Status::NeedsRepair));
+                rows = rows.child(preference_row("资源管理器右键菜单", "在文件夹、文件夹空白处或磁盘上右键，选择「在 Shellmate 中打开」。Windows 11 中可在「显示更多选项」中找到。")
+                    .when(matches!(self.explorer_status, Ok(Status::NeedsRepair)), |row| row.child(
+                        Button::new("explorer-repair").small().label("更新入口")
+                            .on_click(cx.listener(|this, _, _, cx| this.set_explorer(true, cx)))))
+                    .child(Switch::new("explorer-context-menu").checked(enabled).color(p.ok)
+                        .on_click(cx.listener(|this, value: &bool, _, cx| this.set_explorer(*value, cx)))));
+                if let Err(error) = &self.explorer_status {
+                    rows = rows.child(div().py(px(8.)).text_size(px(12.)).text_color(p.tx2).child(format!("无法读取右键入口：{error}")));
+                }
             }
             content = content.child(rows);
         }

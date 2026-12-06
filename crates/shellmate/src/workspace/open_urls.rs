@@ -29,6 +29,18 @@ pub(crate) fn listen(receiver: async_channel::Receiver<Vec<String>>, cx: &mut Ap
     .detach();
 }
 
+/// Windows startup requests are directories only; errors are visible instead of silently falling
+/// back to the home directory. Existing terminals and the restored session remain untouched.
+#[cfg(windows)]
+pub(crate) fn open_directory(result: Result<Option<PathBuf>, String>, cx: &mut App) {
+    use gpui::component::{WindowExt as _, notification::Notification};
+    Hub::with_restored_workspace(cx, move |workspace, window, cx| match result {
+        Ok(Some(directory)) => workspace.open_local_in(Some(directory), window, cx),
+        Ok(None) => {},
+        Err(error) => { window.push_notification(Notification::error(error).title("无法打开目录"), cx); },
+    });
+}
+
 #[cfg(debug_assertions)]
 pub(crate) fn debug_hook(sender: async_channel::Sender<Vec<String>>, cx: &mut App) {
     if let Ok(value) = std::env::var("SHELLMATE_DEBUG_OPEN_URLS") {

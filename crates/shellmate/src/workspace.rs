@@ -392,6 +392,8 @@ impl Workspace {
         else { window.focus(&this.focus_handle, cx); }
         // A launch that restores the last session opens its own tabs instead.
         let open_local=first && !crate::prototype_fixture() && !this.hub.saver.borrow().restoring();
+        #[cfg(windows)]
+        let open_local = open_local && !crate::startup_windows::has_initial_directory(cx);
         if open_local {this.open_local(window, cx);}
         this.remember_place(window, cx);
         #[cfg(any(target_os = "macos", windows))]
