@@ -517,33 +517,3 @@ mod owned_tests{
         while unsafe{libc::kill(-group,0)}==0{assert!(std::time::Instant::now()<deadline,"owned process group remained alive");std::thread::sleep(std::time::Duration::from_millis(10));}
     }
 }
-
-#[cfg(all(test,windows))]
-mod windows_tests {
-    use super::*;
-    use std::{sync::{Arc,Mutex,mpsc},time::{Duration,Instant}};
-    #[test]
-    fn conpty_powershell_reports_directory_and_accepts_agent_commands(){
-        let temp=tempfile::tempdir().unwrap();
-        let output=Arc::new(Mutex::new(Vec::new()));let copy=output.clone();let (tx,rx)=mpsc::channel();
-        let mut pty=LocalPty::spawn(&PtyOptions{cwd:Some(temp.path().into()),..Default::default()},PtyDims::default(),move |b|copy.lock().unwrap().extend_from_slice(b),move |code|{let _=tx.send(code);}).unwrap();
-        let until=Instant::now()+Duration::from_secs(20);
-        while !output.lock().unwrap().windows(7).any(|b|b==b"]133;B\x07") {
-            assert!(Instant::now()<until,"PowerShell prompt integration did not start: {}",String::from_utf8_lossy(&output.lock().unwrap()));
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let shell=shellmate_core::platform::default_shell();
-        pty.write(&crate::agent::command_line_for_shell("Write-Output 'windows-pty-ok'","windowsNonce",Some(&shell))).unwrap();
-        let until=Instant::now()+Duration::from_secs(10);
-        loop {
-            let bytes=output.lock().unwrap().clone();
-            if bytes.windows(b"\x1b]6973;windowsNonce;0\x07".len()).any(|b|b==b"\x1b]6973;windowsNonce;0\x07"){break;}
-            assert!(Instant::now()<until,"agent marker missing: {}",String::from_utf8_lossy(&bytes));
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        let bytes=output.lock().unwrap().clone();
-        let cwd=crate::osc7::Osc7Scanner::new().feed(&bytes).pop().unwrap();
-        assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(),temp.path().canonicalize().unwrap());
-        pty.resize(100,30,0,0).unwrap();pty.close();rx.recv_timeout(Duration::from_secs(5)).unwrap();
-    }
-}

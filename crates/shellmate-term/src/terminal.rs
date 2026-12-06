@@ -1471,6 +1471,7 @@ mod sink_tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn agent_real_pty_alt_screen_is_busy_and_marker_never_renders() {
         use shellmate_core::{Program, Secret};
@@ -1495,6 +1496,57 @@ mod sink_tests {
         assert_eq!(handle.snapshot().exit_code,Some(0));
         assert!(String::from_utf8_lossy(&handle.snapshot().bytes).contains("captured"));
         pty.close();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn conpty_powershell_reports_directory_and_accepts_agent_commands() {
+        let f = fixture(1);
+        let temp = tempfile::tempdir().unwrap();
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let copy = output.clone();
+        let sink = f.sink.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut pty = LocalPty::spawn(
+            &PtyOptions { cwd: Some(temp.path().into()), ..Default::default() },
+            TerminalSize::default().dims(),
+            move |bytes| { copy.lock().extend_from_slice(bytes); sink.output(bytes); },
+            move |code| { let _ = tx.send(code); },
+        ).unwrap();
+        let wait = |pty: &mut LocalPty, ready: &dyn Fn() -> bool, description: &str| {
+            let until = Instant::now() + Duration::from_secs(20);
+            loop {
+                // Mirror Terminal::handle_alac_event. ConPTY/PSReadLine asks for the
+                // cursor position before drawing its first prompt, including in CI.
+                for msg in drain(&f.rx) {
+                    if let Msg::Alac { event: AlacEvent::PtyWrite(reply), .. } = msg {
+                        pty.write(reply.as_bytes()).unwrap();
+                    }
+                }
+                if ready() { break; }
+                assert!(Instant::now() < until, "{description}: {}", String::from_utf8_lossy(&output.lock()));
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        wait(&mut pty, &|| output.lock().windows(7).any(|b| b == b"]133;B\x07"), "PowerShell prompt integration did not start");
+        pty.write(b"[Console]::Write(\"$([char]27)[?1049h\")\r").unwrap();
+        wait(&mut pty, &|| f.term.lock().mode().contains(TermMode::ALT_SCREEN), "alternate screen did not open");
+        std::thread::sleep(Duration::from_millis(350));
+        assert!(f.agent.lock().busy(true));
+        pty.write(b"[Console]::Write(\"$([char]27)[?1049l\")\r").unwrap();
+        wait(&mut pty, &|| !f.term.lock().mode().contains(TermMode::ALT_SCREEN), "alternate screen did not close");
+        let (scanner, handle) = crate::agent::MarkerScanner::new("windowsNonce");
+        f.agent.lock().active = Some(("windowsNonce".into(), scanner));
+        let shell = shellmate_core::platform::default_shell();
+        pty.write(&crate::agent::command_line_for_shell("Write-Output 'windows-pty-ok'", "windowsNonce", Some(&shell))).unwrap();
+        wait(&mut pty, &|| handle.snapshot().exit_code.is_some(), "agent marker missing");
+        assert_eq!(handle.snapshot().exit_code, Some(0));
+        assert!(String::from_utf8_lossy(&handle.snapshot().bytes).contains("windows-pty-ok"));
+        let cwd = crate::osc7::Osc7Scanner::new().feed(&output.lock()).pop().unwrap();
+        assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(), temp.path().canonicalize().unwrap());
+        pty.resize(100, 30, 0, 0).unwrap();
+        pty.close();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 
     #[test]
