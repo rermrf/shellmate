@@ -10,6 +10,13 @@ use windows_sys::Win32::{Foundation::FILETIME, System::Threading::*};
 impl Inner {
     pub(super) fn sync_native(self: &Arc<Self>, state: &mut State) {
         self.sync_ports(state);
+        self.sync_services_with(state, |snapshot, _| async move {
+            tokio::task::spawn_blocking(move || {
+                crate::local_windows::services::sample(snapshot.as_deref())
+            })
+            .await
+            .map_err(io::Error::other)?
+        });
     }
 }
 
@@ -57,6 +64,32 @@ impl Task {
 }
 
 impl Monitor {
+    /// Run a native SCM operation, keeping its selected configuration and refreshing after completion.
+    pub fn run_windows_service(
+        &self,
+        key: String,
+        action: crate::commands::ServiceAction,
+        expected: crate::services::windows::Identity,
+    ) -> ActionId {
+        let local = self.inner.local;
+        let timeout = self.inner.options.action_timeout;
+        let wake = self.inner.wake_services.clone();
+        self.spawn_action(format!("{} {key}", action.verb()), async move {
+            if !local {
+                return ActionOutcome::Error("此操作仅适用于本机 Windows 服务".into());
+            }
+            let result =
+                crate::local_windows::services::dispatch(key, expected, action, timeout).await;
+            wake.notify_one();
+            match result {
+                Ok(()) => ActionOutcome::Success {
+                    output: String::new(),
+                },
+                Err(err) => ActionOutcome::Error(err.to_string()),
+            }
+        })
+    }
+
     /// Act on the same Windows process identity that the user selected, without launching a shell.
     pub fn run_windows_process(&self, pid: u32, start_time: u64, lower_priority: bool) -> ActionId {
         let local = self.inner.local;
@@ -215,6 +248,43 @@ mod tests {
         assert!(lock(&monitor.inner.state).ports_task.is_some());
         monitor.shutdown();
         assert!(lock(&monitor.inner.state).ports_task.is_none());
+    }
+
+    #[tokio::test]
+    async fn native_services_follow_visibility_and_preserve_the_cached_inventory() {
+        let (tx, rx) = async_channel::unbounded();
+        let monitor = Monitor::local(Handle::current(), tx);
+        monitor.set_focus(Focus::Services);
+        assert!(lock(&monitor.inner.state).services_task.is_none());
+        monitor.set_active(true);
+        let list = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let MonitorEvent::Services(list) = rx.recv().await.unwrap() {
+                    break list;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        assert!(list.error.is_none(), "{:?}", list.error);
+        assert!(!list.services.is_empty());
+        assert!(
+            list.services
+                .iter()
+                .all(|service| service.windows.is_some())
+        );
+        monitor.set_focus(Focus::Processes);
+        assert!(lock(&monitor.inner.state).services_task.is_none());
+        assert!(Arc::ptr_eq(&monitor.services().unwrap(), &list));
+        monitor.set_focus(Focus::Services);
+        assert!(lock(&monitor.inner.state).services_task.is_some());
+        monitor.set_window_hidden(true);
+        assert!(lock(&monitor.inner.state).services_task.is_none());
+        monitor.set_window_hidden(false);
+        monitor.set_active(true);
+        assert!(lock(&monitor.inner.state).services_task.is_some());
+        monitor.shutdown();
+        assert!(lock(&monitor.inner.state).services_task.is_none());
     }
 
     #[test]

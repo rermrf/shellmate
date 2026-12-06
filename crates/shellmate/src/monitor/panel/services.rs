@@ -374,7 +374,10 @@ impl MonitorPanel {
                     .when(self.data.local_services, |d| d.flex_wrap())
                     .children(detail.buttons.iter().map(|button| self.service_button(button, &name, p, cx))),
             )
-            .child(switch_row)
+            .child(if let Some(startup) = detail.windows_startup {
+                div().px(px(14.)).py(px(10.)).rounded(px(12.)).bg(p.card2)
+                    .text_size(px(13.)).child(format!("启动类型：{startup}")).into_any_element()
+            } else { switch_row.into_any_element() })
             .when(!self.data.local_services, |d| d.child(log_header))
             .when_some(detail.log.as_ref(), |d, _| {
                 let following = self.following_file.as_ref() == Some(&name);
@@ -412,6 +415,8 @@ impl MonitorPanel {
             let page = crate::monitor::model::loading("服务列表");
             return self.message_card(&page.title, &page.detail, false, p, cx);
         };
+        let stale = stale || list.error.is_some();
+        let banner = banner.or_else(|| list.error.as_ref().map(|text| Banner { text: text.clone(), tone: crate::monitor::model::Tone::Warn, retry: false }));
         let opacity = clock.fade("services-layout", (layout.services_stacked, layout.service_extra_columns), window, cx);
         let filters = ServiceFilter::ALL
             .iter()
@@ -452,7 +457,7 @@ impl MonitorPanel {
                     ),
             )
             .child(segmented("service-filter", filters, on_pick, cx).flex_none())
-            .when(self.data.local_services, |d| d.child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).child("显示系统服务")
+            .when(self.data.local_services && !self.data.probe.as_ref().is_some_and(|probe| probe.local_windows()), |d| d.child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).child("显示系统服务")
                 .child(Switch::new("show-apple-services").checked(self.show_apple).on_click(cx.listener(|this, value: &bool, _, cx| {
                     this.show_apple = *value; this.refresh_services(cx); cx.notify();
                 })))))
@@ -484,7 +489,7 @@ impl MonitorPanel {
             .border_color(p.line)
             .child(heading("服务", None, false))
             .child(heading("状态", Some(90.), false))
-            .when(layout.service_extra_columns,|d|d.child(heading("自启",Some(56.),false)))
+            .when(layout.service_extra_columns,|d|d.child(heading(if self.data.probe.as_ref().is_some_and(|probe| probe.local_windows()) { "启动" } else { "自启" },Some(56.),false)))
             .when(layout.service_extra_columns,|d|d.child(heading("内存",Some(88.),true)));
 
         let shown = self.shown_service();

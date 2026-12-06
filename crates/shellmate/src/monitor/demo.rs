@@ -247,7 +247,7 @@ pub fn data(scenario: &str) -> MonitorData {
 
 fn service(name: &str, description: &str, active: &str, sub: &str, enabled: bool, memory_mb: Option<u64>) -> Service {
     Service {
-        launchd: None,
+        windows: None, launchd: None,
         name: name.into(),
         description: description.into(),
         active: ActiveState::parse(active),
@@ -283,7 +283,7 @@ pub fn services() -> ServiceList {
     nginx.memory = Some(38 * MIB + 200 * 1024);
     let mut snapd = service("snapd.service", "Snap Daemon", "inactive", "dead", false, None);
     snapd.autostart = Autostart::Fixed;
-    ServiceList {
+    ServiceList { error: None,
         services: vec![
             php,
             service("cron.service", "Regular background program processing daemon", "active", "running", true, Some(2)),

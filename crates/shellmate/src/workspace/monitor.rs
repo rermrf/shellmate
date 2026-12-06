@@ -197,7 +197,7 @@ impl Workspace {
     fn monitor_data(&self, owner: Owner) -> MonitorData {
         match self.backend(owner) {
             Some(monitor) => MonitorData {
-                local_services: owner == Owner::Local && cfg!(target_os = "macos"),
+                local_services: owner == Owner::Local && cfg!(any(target_os = "macos", windows)),
                 phase: monitor.monitor.phase(),
                 probe: monitor.monitor.probe().or_else(|| (owner == Owner::Local).then(|| std::sync::Arc::new(Probe { local_hardware: Some(String::new()), kernel: if cfg!(windows) { "Windows".into() } else { String::new() }, ..Probe::unknown() }))),
                 snapshot: monitor.monitor.snapshot(),
@@ -414,6 +414,17 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match run {
+            Run::WindowsService { key, action, expected, done } => {
+                #[cfg(windows)]
+                if let Some((Owner::Local, monitor)) = self.monitor_of(session_id) {
+                    let id = monitor.run_windows_service(key, action, expected);
+                    if let Some(mut group) = self.backend_mut(Owner::Local) {
+                        group.pending.insert(id, PendingAction { done, topic, session_id });
+                    }
+                }
+                #[cfg(not(windows))]
+                let _ = (key, action, expected, done);
+            }
             Run::LocalService { key, action, words, done } => {
                 #[cfg(target_os = "macos")]
                 if let Some((Owner::Local, monitor)) = self.monitor_of(session_id)

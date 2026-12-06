@@ -95,6 +95,7 @@ pub fn filtered_rows(list: &ServiceList, query: &str, filter: ServiceFilter, sho
                 || service.name.to_lowercase().contains(&query)
                 || service.description.to_lowercase().contains(&query)
                 || service.key().to_lowercase().contains(&query)
+                || service.windows.as_ref().is_some_and(|native| native.display_name.to_lowercase().contains(&query))
         })
         .map(|service| ServiceRow {
             key: service.key().into(),
@@ -102,7 +103,7 @@ pub fn filtered_rows(list: &ServiceList, query: &str, filter: ServiceFilter, sho
             description: service.launchd.as_ref().filter(|job| job.formula().is_some()).map_or_else(|| service.description.clone(), |job| job.label().into()),
             state: if service.sub.is_empty() { state_word(&service.active) } else { service.sub.clone() },
             tone: state_tone(service),
-            autostart: match service.autostart {
+            autostart: if let Some(native) = &service.windows { native.startup.list_label() } else { match service.autostart {
                 Autostart::Enabled if service.launchd.is_some() => "开机自启",
                 Autostart::Disabled if service.launchd.is_some() => "已禁用",
                 Autostart::Unknown if service.launchd.is_some() => "状态未知",
@@ -110,7 +111,7 @@ pub fn filtered_rows(list: &ServiceList, query: &str, filter: ServiceFilter, sho
                 Autostart::Enabled => "自启",
                 Autostart::Masked => "屏蔽",
                 _ => "—",
-            },
+            } },
             autostart_on: service.autostart == Autostart::Enabled,
             memory: service.memory.map_or_else(|| "—".into(), format::bytes),
         })
@@ -118,6 +119,7 @@ pub fn filtered_rows(list: &ServiceList, query: &str, filter: ServiceFilter, sho
 }
 
 fn display_name(service: &Service) -> String {
+    if let Some(native) = &service.windows { return native.display_name.clone(); }
     if service.launchd.as_ref().is_some_and(|job| job.formula().is_some()) { format!("{}（Homebrew）", service.name) } else { service.name.clone() }
 }
 
@@ -208,6 +210,7 @@ pub struct AutostartSwitch {
 /// The detail of the selected service.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Detail {
+    pub windows_startup: Option<&'static str>,
     pub key: String,
     pub plist: Option<String>,
     pub log: Option<String>,
@@ -258,6 +261,7 @@ pub fn failure_text(service: &Service) -> Option<String> {
 const TERMINAL_NOTE: &str = "需要 sudo 密码，应用不会收集：在新会话里打好命令，由你回车并输入密码";
 
 fn command_of(action: ServiceAction, service: &Service) -> Result<Command, BuildError> {
+    if service.windows.is_some() { return Err(BuildError::NativeService); }
     if let Some(job) = &service.launchd { return job.command(action); }
     commands::systemctl(action, &service.name)
 }
@@ -301,6 +305,7 @@ fn done_text(action: ServiceAction) -> &'static str {
 
 /// Why a button cannot be pressed for this service, if it cannot.
 fn unavailable(action: ServiceAction, service: &Service) -> Option<&'static str> {
+    if let Some(native) = &service.windows { return native.unavailable(action); }
     if service.autostart == Autostart::Masked && !matches!(action, ServiceAction::Stop) {
         return Some("这个服务被屏蔽（masked），不能启动：需要先 unmask");
     }
@@ -324,6 +329,10 @@ fn button(action: ServiceAction, service: &Service, probe: Option<&Probe>) -> Se
     let Some(probe) = probe else { return off("还没有读到这台主机的信息") };
     if let Some(why) = unavailable(action, service) {
         return off(why);
+    }
+    if service.windows.is_some() {
+        if !probe.local_windows() { return off("此操作仅适用于本机 Windows 服务"); }
+        return ServiceButton { action, label: label.into(), enabled: true, via: Via::Direct, tooltip: None };
     }
     match route(action, service, probe) {
         Err(_) => off("这个服务名不能用于操作"),
@@ -357,14 +366,14 @@ fn terminal_note(service: &Service, line: &str) -> String {
 
 /// The detail of `service`. `uptime_secs`: the server's uptime now (for how long it has been in its state).
 pub fn detail(service: &Service, uptime_secs: Option<f64>, probe: Option<&Probe>) -> Detail {
-    let state = if service.launchd.is_some() { service.sub.clone() } else if service.sub.is_empty() || state_word(&service.active) == service.sub {
+    let state = if service.launchd.is_some() || service.windows.is_some() { service.sub.clone() } else if service.sub.is_empty() || state_word(&service.active) == service.sub {
         state_word(&service.active)
     } else {
         format!("{} ({})", state_word(&service.active), service.sub)
     };
     let buttons = [ServiceAction::Start, ServiceAction::Restart, ServiceAction::Reload, ServiceAction::Stop]
         .into_iter()
-        .filter(|action| service.launchd.is_none() || *action != ServiceAction::Reload)
+        .filter(|action| (service.launchd.is_none() && service.windows.is_none()) || *action != ServiceAction::Reload)
         .map(|action| button(action, service, probe))
         .collect();
     let (on, toggle) = match service.autostart {
@@ -401,6 +410,7 @@ pub fn detail(service: &Service, uptime_secs: Option<f64>, probe: Option<&Probe>
         },
     };
     Detail {
+        windows_startup: service.windows.as_ref().map(|native| native.startup.label()),
         name: display_name(service),
         key: service.key().into(),
         plist: service.launchd.as_ref().and_then(|job| job.plist.clone()),
@@ -422,6 +432,17 @@ pub fn detail(service: &Service, uptime_secs: Option<f64>, probe: Option<&Probe>
 pub fn plan(action: ServiceAction, service: &Service, probe: &Probe) -> Option<Planned> {
     if unavailable(action, service).is_some() {
         return None;
+    }
+    if let Some(native) = &service.windows {
+        if !probe.local_windows() { return None; }
+        return Some(Planned {
+            run: Run::WindowsService { key: service.name.clone(), action, expected: native.identity.clone()?, done: done_text(action) },
+            confirm: matches!(action, ServiceAction::Stop | ServiceAction::Restart).then(|| Confirm {
+                title: format!("{} {}？", action_label(action), native.display_name),
+                text: format!("{}\n操作会中断此服务正在处理的请求。", service.name),
+                label: if action == ServiceAction::Stop { "停止服务" } else { "重启服务" },
+            }),
+        });
     }
     let (via, line, enter) = route(action, service, probe).ok()?;
     let run = if let Some(job) = &service.launchd {
@@ -457,6 +478,7 @@ pub const JOURNAL_DENIED: &str = "没有权限读取日志（需要 adm 或 syst
 /// Where the log of `unit` comes from: `journalctl -u UNIT -n 50 -f -o short-iso --no-pager` as the login
 /// user, with `sudo -n` when only that can read the journal, or nowhere.
 pub fn log_source(unit: &str, probe: &Probe) -> LogSource {
+    if probe.local_windows() { return LogSource::Denied("Windows 服务日志请在事件查看器中查看"); }
     let Ok(command) = commands::journal_follow(unit, 50) else {
         return LogSource::Denied("这个服务名不能用于查看日志");
     };
@@ -481,6 +503,35 @@ mod tests {
     use super::*;
     use shellmate_monitor::services::{merge, parse_list_units, parse_show, parse_unit_files};
 
+    #[test]
+    fn windows_services_use_native_actions_names_and_read_only_startup() {
+        use shellmate_monitor::services::windows::{Identity, NativeService, Startup, State};
+        let mut service = list().get("nginx.service").unwrap().clone();
+        service.name = "Example Service $name".into();
+        service.sub = "运行中".into();
+        service.windows = Some(NativeService {
+            display_name: "测试服务".into(), state: State::Running, startup: Startup::Delayed,
+            identity: Some(Identity { binary: "C:\\Program Files\\Example\\service.exe".into(), account: "LocalSystem".into(), service_type: 16 }),
+            can_start: true, can_stop: true,
+        });
+        let probe = Probe { local_hardware: Some("CPU".into()), kernel: "Windows 11".into(), ..Probe::unknown() };
+        let details = detail(&service, None, Some(&probe));
+        assert_eq!(details.name, "测试服务");
+        assert_eq!(details.state, "运行中");
+        assert_eq!(details.windows_startup, Some("自动（延迟启动）"));
+        assert_eq!(details.buttons.iter().map(|b| b.action).collect::<Vec<_>>(), [ServiceAction::Start, ServiceAction::Restart, ServiceAction::Stop]);
+        assert!(!details.buttons[0].enabled);
+        assert!(details.buttons[1..].iter().all(|b| b.enabled && b.via == Via::Direct));
+        let planned = plan(ServiceAction::Restart, &service, &probe).unwrap();
+        assert_eq!(planned.confirm.unwrap().label, "重启服务");
+        assert!(matches!(planned.run, Run::WindowsService { key, .. } if key == service.name));
+        assert!(plan(ServiceAction::Restart, &service, &Probe::unknown()).is_none());
+        assert!(plan(ServiceAction::Enable, &service, &probe).is_none());
+        assert!(matches!(log_source(&service.name, &probe), LogSource::Denied(_)));
+        let list = ServiceList { error: None, services: vec![service] };
+        for query in ["测试", "$NAME", "Example"] { assert_eq!(rows(&list, query, ServiceFilter::All).len(), 1); }
+    }
+
     fn probe(sudo: Sudo, groups: &[&str]) -> Probe {
         Probe {
             sudo,
@@ -501,7 +552,7 @@ mod tests {
         let props = parse_show(
             "Id=nginx.service\nMainPID=1185\nMemoryCurrent=40000000\nCPUUsageNSec=201000000000\nStateChangeTimestamp=Mon 2026-11-16 01:09:15 UTC\nStateChangeTimestampMonotonic=100000000\n\nId=php8.2-fpm.service\nResult=exit-code\nExecMainStatus=78\n",
         );
-        ServiceList { services: merge(&rows, &files, &props) }
+        ServiceList { error: None, services: merge(&rows, &files, &props) }
     }
 
     #[test]
@@ -619,7 +670,7 @@ mod tests {
             "auditd.service masked inactive dead auditd.service\nsystemd-journald.service loaded active running Journal Service\n",
         );
         let files = parse_unit_files("auditd.service masked\nsystemd-journald.service static\n");
-        let list = ServiceList { services: merge(&rows, &files, &[]) };
+        let list = ServiceList { error: None, services: merge(&rows, &files, &[]) };
         let p = probe(Sudo::Passwordless, &[]);
         let masked = detail(list.get("auditd.service").unwrap(), None, Some(&p));
         assert!(!masked.buttons[0].enabled && !masked.buttons[1].enabled);

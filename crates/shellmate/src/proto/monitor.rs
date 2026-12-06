@@ -29,7 +29,7 @@ pub fn local_services(scene: &str) -> MonitorData {
         let dir = if label.starts_with("com.apple.") { "/System/Library/LaunchDaemons" } else if domain == "system" { "/Library/LaunchDaemons" } else { "/Users/chen/Library/LaunchAgents" };
         let job = Job { target: format!("{domain}/{label}"), plist: Some(format!("{dir}/{label}.plist")),
             keep_alive: Some(homebrew), loaded: Some(state != "未加载"), log: homebrew.then(|| format!("/opt/homebrew/var/log/{label}.log")) };
-        services.push(Service { name: job.formula().unwrap_or(label).into(), launchd: Some(job), description: program.into(),
+        services.push(Service { name: job.formula().unwrap_or(label).into(), windows: None, launchd: Some(job), description: program.into(),
             active: match state { "失败" => ActiveState::Failed, "上次运行失败" => ActiveState::LastRunFailed, "运行中" => ActiveState::Active, _ => ActiveState::Inactive }, sub: state.into(), load: String::new(),
             autostart: if homebrew { Autostart::Enabled } else if state == "未加载" { Autostart::Disabled } else { Autostart::Manual },
             main_pid: (state == "运行中").then_some(if homebrew { 4200 } else { 4540 }), memory: (state == "运行中").then_some(32 << 20), cpu_nsec: None,
@@ -37,7 +37,7 @@ pub fn local_services(scene: &str) -> MonitorData {
             exit_status: match state { "失败" => Some(1), "上次运行失败" => Some(78), _ => None }, last_error: (state == "失败").then(|| if homebrew { "上次退出码 1\nStarting MySQL\nOpening data directory\nPermission denied\nInnoDB initialization failed\nAborting" } else { "上次退出码 1" }.into()),
         });
     }
-    data.services = Some(Arc::new(ServiceList { services }));
+    data.services = Some(Arc::new(ServiceList { error: None, services }));
     data
 }
 
@@ -100,7 +100,7 @@ fn launchd_scenes_filter_apple_keep_domains_distinct_and_confirm_keepalive() {
     let job = duplicate.launchd.as_mut().unwrap();
     job.target = "gui/501/com.canonical.multipassd".into();
     job.plist = Some("/System/Library/LaunchAgents/alternative.plist".into());
-    let list = ServiceList { services: vec![system.clone(), duplicate] };
+    let list = ServiceList { error: None, services: vec![system.clone(), duplicate] };
     assert!(list.get("gui/501/com.canonical.multipassd").unwrap().apple());
     let rows = services::rows(&list, "", services::ServiceFilter::All);
     assert_eq!(rows.len(), 1);
@@ -238,7 +238,7 @@ pub fn data(scene: &str, dark: bool) -> MonitorData {
         .a()
         .iter()
         .map(|v| Service {
-            launchd: None,
+            windows: None, launchd: None,
             name: v["n"].s().into(),
             description: v["d"].s().into(),
             load: "loaded".into(),
@@ -263,7 +263,7 @@ pub fn data(scene: &str, dark: bool) -> MonitorData {
             },
         })
         .collect();
-    data.services = Some(Arc::new(ServiceList { services }));
+    data.services = Some(Arc::new(ServiceList { error: None, services }));
     let mut docker = demo::containers();
     for container in &mut docker.containers {
         if let Some(v) = DATA["CTRS"].a().iter().find(|v| v["n"].s() == container.name) {

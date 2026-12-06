@@ -9,6 +9,8 @@
 mod pollers;
 #[cfg(any(target_os = "macos", windows))]
 mod local_ports;
+#[cfg(any(target_os = "macos", windows))]
+mod local_services;
 #[cfg(target_os = "macos")]
 mod native;
 #[cfg(windows)]
@@ -214,7 +216,7 @@ struct State {
     ports: Option<Arc<crate::ports::PortList>>,
     #[cfg(any(target_os = "macos", windows))]
     ports_task: Option<AbortOnDrop>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     services_task: Option<(Focus, AbortOnDrop)>,
     services: Option<Arc<ServiceList>>,
     docker: Option<pollers::DockerState>,
@@ -547,7 +549,7 @@ impl Monitor {
             ports: (local && cfg!(any(target_os = "macos", windows))).then(Arc::default),
             #[cfg(any(target_os = "macos", windows))]
             ports_task: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             services_task: None,
             services: None,
             docker: None,
@@ -679,7 +681,7 @@ impl Monitor {
         state.closed = true;
         #[cfg(any(target_os = "macos", windows))]
         { state.ports_task = None; }
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         { state.services_task = None; }
         self.inner.cancel_prefetch.send_replace(());
         *lock(&self.inner.slot) = None;

@@ -8,6 +8,8 @@ use sysinfo::{Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System, Up
 
 #[cfg(windows)]
 pub(crate) mod ports;
+#[cfg(windows)]
+pub(crate) mod services;
 
 #[cfg(windows)]
 pub(crate) fn creation_seconds(time: windows_sys::Win32::Foundation::FILETIME) -> u64 {

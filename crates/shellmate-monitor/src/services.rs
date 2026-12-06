@@ -19,6 +19,7 @@ use std::collections::HashMap;
 use crate::commands::{BuildError, Command};
 
 pub mod launchd;
+pub mod windows;
 
 /// How many units one `systemctl show` call is asked about (the command line stays short).
 pub const SHOW_BATCH: usize = 100;
@@ -337,6 +338,8 @@ impl Autostart {
 /// One service, as the page shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Service {
+    /// Native Windows service state, configuration and action permissions.
+    pub windows: Option<windows::NativeService>,
     /// Native macOS metadata; absent on systemd.
     pub launchd: Option<launchd::Job>,
     /// `nginx.service`
@@ -389,6 +392,8 @@ impl Service {
 /// The services of a server.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ServiceList {
+    /// Last native collection error; cached rows remain available until recovery.
+    pub error: Option<String>,
     /// Failed ones first, then by name.
     pub services: Vec<Service>,
 }
@@ -466,7 +471,7 @@ pub fn merge(rows: &[UnitRow], files: &[(String, String)], props: &[UnitProps]) 
 
 fn blank(name: &str, description: &str, load: &str, active: &str, sub: &str) -> Service {
     Service {
-        launchd: None,
+        windows: None, launchd: None,
         name: name.to_string(),
         description: description.to_string(),
         active: ActiveState::parse(active),
@@ -830,7 +835,7 @@ Result=success
         assert!(!journald.autostart.can_toggle() && cron.autostart.can_toggle());
         let broken = &services[0];
         assert_eq!((broken.result.as_deref(), broken.exit_status), (Some("exit-code"), Some(1)));
-        let list = ServiceList { services };
+        let list = ServiceList { error: None, services };
         assert_eq!((list.failed(), list.get("ssh.service").map(|s| s.active.is_running())), (1, Some(true)));
         assert_eq!(list.running(), 4);
     }

@@ -171,7 +171,7 @@ fn maps_state_autostart_pid_since_and_failure_tail() {
         }],
         ..Snapshot::default()
     };
-    let list = ServiceList {
+    let list = ServiceList { error: None,
         services: merge(
             "gui/501",
             parse_list(LIST),
@@ -262,7 +262,7 @@ async fn actions_validate_membership_and_record_argv_or_sudo_without_execution()
             } else {
                 parse_list("PID Status Label")
             };
-            let list = ServiceList {
+            let list = ServiceList { error: None,
                 services: merge(
                     domain,
                     listing,

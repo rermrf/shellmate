@@ -7,6 +7,9 @@ use crate::quote::{self, QuoteError};
 /// Why a command could not be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BuildError {
+    /// This service must be managed by its native API.
+    #[error("此服务通过原生接口管理")]
+    NativeService,
     /// Unknown or invalid launchd target or unsupported operation.
     #[error("无法确认 launchd 服务或操作")]
     InvalidJob,

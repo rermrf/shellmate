@@ -275,7 +275,7 @@ impl Task {
         for service in list.iter_mut().filter(|service| service.is_failed()) {
             service.last_error = errors.get(&(service.name.clone(), service.since_monotonic_us)).cloned().flatten();
         }
-        let list = Arc::new(ServiceList { services: list });
+        let list = Arc::new(ServiceList { error: None, services: list });
         self.with(|inner, state| {
             if state.services.as_deref() != Some(&*list) {
                 state.services = Some(list.clone());

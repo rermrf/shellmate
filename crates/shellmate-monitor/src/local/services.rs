@@ -218,7 +218,7 @@ impl Inventory {
         });
         // `application.<bundle id>.<numbers>` jobs are apps LaunchServices started, not services.
         services.retain(|service| !service.launchd.as_ref().is_some_and(|job| job.app_instance()));
-        ServiceList { services }
+        ServiceList { error: None, services }
     }
 }
 
@@ -311,7 +311,7 @@ fn merge<'a>(
             };
             Service {
                 name: job.formula().unwrap_or(label).into(),
-                launchd: Some(job),
+                windows: None, launchd: Some(job),
                 description: plist.and_then(|data| data.program.clone()).unwrap_or_default(),
                 sub: sub.into(),
                 load: String::new(),

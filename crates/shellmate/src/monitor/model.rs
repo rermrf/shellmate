@@ -567,11 +567,11 @@ pub fn attention(data: &MonitorData) -> Vec<AttentionItem> {
             items.push(AttentionItem {
                 tag: "服务",
                 tone: Tone::Err,
-                title: match (&service.launchd, service.exit_status) {
+                title: if let Some(native) = &service.windows { format!("{} 已失败", native.display_name) } else { match (&service.launchd, service.exit_status) {
                     (Some(_), Some(code)) => format!("{} 已停止（退出码 {code}）", service.name),
                     (Some(_), None) => format!("{} 已停止", service.name),
                     _ => format!("{} 启动失败", service.name),
-                },
+                } },
                 detail: services::failure_text(service).unwrap_or_default(),
                 action_label: "查看服务",
                 action: AttentionAction::ShowService(service.key().into()),
@@ -744,6 +744,7 @@ pub fn services_page(probe: Option<&Probe>) -> Option<Placeholder> {
     let Some(probe) = probe else {
         return Some(Placeholder { title: "正在检测这台主机".into(), detail: "稍候…".into() });
     };
+    if probe.local_windows() { return None; }
     match &probe.systemd {
         Some(systemd) if systemd.running => None,
         _ => Some(Placeholder {
@@ -1253,8 +1254,10 @@ mod tests {
         let mut data = MonitorData::empty();
         data.probe = Some(Arc::new(Probe { local_hardware: Some("CPU".into()), kernel: "Windows 11".into(), ..Probe::unknown() }));
         data.ports = Some(Arc::new(shellmate_monitor::ports::PortList::default()));
+        data.local_services = true;
+        assert!(services_page(data.probe.as_deref()).is_none());
         let view = header(&data, Page::Overview, "本机");
-        assert_eq!(view.tabs.iter().map(|t| t.page).collect::<Vec<_>>(), [Page::Overview, Page::Processes, Page::Ports]);
+        assert_eq!(view.tabs.iter().map(|t| t.page).collect::<Vec<_>>(), [Page::Overview, Page::Processes, Page::Ports, Page::Services]);
     }
 
     fn ubuntu_with_everything() -> Probe {
@@ -1272,7 +1275,7 @@ mod tests {
     fn service(name: &str, active: &str, sub: &str) -> shellmate_monitor::services::Service {
         use shellmate_monitor::services::{ActiveState, Autostart, Service};
         Service {
-            launchd: None,
+            windows: None, launchd: None,
             name: name.into(),
             description: String::new(),
             active: ActiveState::parse(active),
@@ -1336,7 +1339,7 @@ mod tests {
         };
         let mut data = data(ubuntu, None, Phase::Collecting);
         assert_eq!((tab(&data, Page::Services), tab(&data, Page::Docker)), (None, None), "nothing asked yet");
-        data.services = Some(Arc::new(ServiceList {
+        data.services = Some(Arc::new(ServiceList { error: None,
             services: vec![service("a.service", "active", "running"), service("b.service", "inactive", "dead")],
         }));
         data.docker = Some(Arc::new(docker_view(vec![
@@ -1346,7 +1349,7 @@ mod tests {
         ])));
         assert_eq!(tab(&data, Page::Services), Some(("2".to_string(), Tone::Plain)), "how many there are");
         assert_eq!(tab(&data, Page::Docker), Some(("2/3".to_string(), Tone::Plain)), "running of all");
-        data.services = Some(Arc::new(ServiceList {
+        data.services = Some(Arc::new(ServiceList { error: None,
             services: vec![
                 service("a.service", "failed", "failed"),
                 service("b.service", "failed", "failed"),
@@ -1375,7 +1378,7 @@ mod tests {
         looping.restarting = true;
         looping.memory_limit = Some(256 << 20);
         let data = MonitorData {
-            services: Some(Arc::new(ServiceList {
+            services: Some(Arc::new(ServiceList { error: None,
                 services: vec![broken, quiet, service("cron.service", "active", "running")],
             })),
             docker: Some(Arc::new(docker_view(vec![looping, container("web", ContainerState::Running, "Up 2 hours")]))),
