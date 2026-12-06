@@ -63,8 +63,8 @@ Source: "README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 ; Removal is conditional on the shortcut's current target, not merely on its name.
 [Icons]
-Name: "{userprograms}\Shellmate"; Filename: "{app}\Shellmate.exe"; WorkingDir: "{userprofile}"; Flags: uninsneveruninstall; Check: MayWriteShortcut(ExpandConstant('{userprograms}\Shellmate.lnk'))
-Name: "{userdesktop}\Shellmate"; Filename: "{app}\Shellmate.exe"; WorkingDir: "{userprofile}"; Tasks: desktopicon; Flags: uninsneveruninstall; Check: MayWriteShortcut(ExpandConstant('{userdesktop}\Shellmate.lnk'))
+Name: "{userprograms}\Shellmate"; Filename: "{app}\Shellmate.exe"; WorkingDir: "{%USERPROFILE}"; Flags: uninsneveruninstall; Check: MayWriteShortcut(ExpandConstant('{userprograms}\Shellmate.lnk'))
+Name: "{userdesktop}\Shellmate"; Filename: "{app}\Shellmate.exe"; WorkingDir: "{%USERPROFILE}"; Tasks: desktopicon; Flags: uninsneveruninstall; Check: MayWriteShortcut(ExpandConstant('{userdesktop}\Shellmate.lnk'))
 
 [Run]
 Filename: "{app}\Shellmate.exe"; Description: "{cm:Launch}"; Flags: nowait postinstall skipifsilent
