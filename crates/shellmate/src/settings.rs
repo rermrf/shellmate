@@ -708,7 +708,6 @@ impl Render for SettingsWindow {
                 ],
                 LOCAL_TERMINAL if cfg!(windows) => &[],
                 LOCAL_TERMINAL => &[P::LoginShell],
-                _ if cfg!(windows) => &[P::ConfirmQuit, P::RestoreOnLaunch, P::FollowDirectory, P::PreloadPanels],
                 _ if crate::prototype_fixture() => &[P::ShowStatusIcon, P::QuitOnWindowClose, P::ConfirmQuit, P::RestoreOnLaunch, P::FollowDirectory],
                 _ => &[P::ShowStatusIcon, P::QuitOnWindowClose, P::ConfirmQuit, P::RestoreOnLaunch, P::FollowDirectory, P::PreloadPanels],
             };

@@ -46,7 +46,7 @@ pub(super) struct Services {
     /// The count the Dock icon shows.
     #[cfg(target_os = "macos")]
     pub dock_badge: Cell<usize>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     pub status_bar: RefCell<status_item::StatusBar>,
 }
 
@@ -246,6 +246,8 @@ impl Hub {
         cx.on_system_notification_response(|response, cx| Self::notification_clicked(&response.tag, cx));
         // The record of the session is written once more as the app quits.
         cx.on_app_quit(|cx| {
+            #[cfg(any(target_os = "macos", windows))]
+            cx.global::<Self>().services.status_bar.borrow_mut().shutdown();
             cx.global::<Self>().services.conversations.stop_all();
             Self::save_snapshot_at_quit(cx);
             Self::update(cx, |s, _, cx| {
@@ -257,7 +259,7 @@ impl Hub {
             cx.background_executor().timer(Duration::from_millis(100))
         })
         .detach();
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let status_bar = status_item::StatusBar::new(cx).into();
         let memory_fixture = crate::prototype_fixture().then(|| tempfile::tempdir().expect("prototype memory root"));
         let data_root = memory_fixture.as_ref().map_or_else(shellmate_term::archive::data_root, |d| d.path().to_path_buf());
@@ -289,7 +291,7 @@ impl Hub {
                 saver: RefCell::new(saver),
                 #[cfg(target_os = "macos")]
                 dock_badge: Cell::new(0),
-                #[cfg(target_os = "macos")]
+                #[cfg(any(target_os = "macos", windows))]
                 status_bar,
             }),
             windows: Vec::new(),

@@ -271,11 +271,13 @@ impl Workspace {
             return;
         }
         if key == P::ShowStatusIcon {
+            // Restore before removing the only entry point for a hidden Windows window.
+            #[cfg(windows)]
+            if !value && self.hidden { self.show_window(window, cx); }
+            #[cfg(any(target_os = "macos", windows))]
+            self.sync_status_item(cx);
             #[cfg(target_os = "macos")]
-            {
-                self.sync_status_item(cx);
-                if self.hidden { self.sync_hidden_activation_policy(cx); }
-            }
+            if self.hidden { self.sync_hidden_activation_policy(cx); }
             return;
         }
         if matches!(key, P::QuitOnWindowClose | P::ConfirmQuit | P::RestoreOnLaunch) { return; }

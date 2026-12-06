@@ -38,7 +38,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           $failed = $false
-          foreach ($suite in @('local_process::tests', 'local_path::tests', 'files::local::tests', 'menus::shortcuts::tests', 'monitor::')) {
+          foreach ($suite in @('local_process::tests', 'local_path::tests', 'files::local::tests', 'menus::shortcuts::tests', 'monitor::', 'workspace::status_item::', 'workspace::lifecycle::')) {
             cargo test -p shellmate --locked $suite
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }

@@ -125,14 +125,16 @@ pub(super) struct NativeItem {
 }
 
 impl NativeItem {
-    pub(super) fn new(sender: &Sender<Message>) -> Self {
+    pub(super) fn new(sender: &Sender<Message>) -> Option<Self> {
         let mtm = MainThreadMarker::new().expect("GPUI foreground thread");
         let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSSquareStatusItemLength);
         let button = item.button(mtm).expect("AppKit status button");
         let target = ShellmateStatusTarget::new(sender, item, mtm);
         target.bind_clicks();
-        Self { button, target }
+        Some(Self { button, target })
     }
+
+    pub(super) fn available(&self) -> bool { true }
 
     pub(super) fn update(&self, old: Option<Icon>, icon: Icon) {
         if old.map(Icon::name) != Some(icon.name()) {

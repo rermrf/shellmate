@@ -4,6 +4,10 @@ use crate::dialogs::{quit::QuitDialog, window::{Choice, WindowCloseDialog}};
 use gpui::{App, Context, WeakEntity, Window};
 use shellmate_store::{CloseWindowWithSessions, Preference, Preferences};
 
+#[cfg(windows)]
+#[path = "lifecycle/windows_visibility.rs"]
+mod windows_visibility;
+
 #[cfg(target_os = "macos")]
 pub(crate) fn native_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -18,18 +22,18 @@ pub(crate) fn native_window(window: &Window) -> Option<objc2::rc::Retained<objc2
 
 #[derive(Debug, PartialEq, Eq)]
 enum Close {
-    HideInDock,
-    HideAsAccessory,
+    KeepInTaskbar,
+    HideToStatusIcon,
     Quit,
 }
 
-fn close_behavior(prefs: &Preferences) -> Close {
-    if cfg!(windows) || prefs.get(Preference::QuitOnWindowClose) {
+fn close_behavior(prefs: &Preferences, status_available: bool) -> Close {
+    if prefs.get(Preference::QuitOnWindowClose) {
         Close::Quit
-    } else if prefs.get(Preference::ShowStatusIcon) {
-        Close::HideAsAccessory
+    } else if prefs.get(Preference::ShowStatusIcon) && status_available {
+        Close::HideToStatusIcon
     } else {
-        Close::HideInDock
+        Close::KeepInTaskbar
     }
 }
 
@@ -144,7 +148,7 @@ impl Workspace {
 
     #[cfg(target_os = "macos")]
     pub(super) fn sync_hidden_activation_policy(&self, cx: &mut App) {
-        let policy = if self.peers(super::Route::All,cx).iter().all(|e| e.workspace.upgrade().is_none_or(|w| w.read(cx).hidden)) && close_behavior(&self.hub.preferences.borrow()) == Close::HideAsAccessory {
+        let policy = if self.peers(super::Route::All,cx).iter().all(|e| e.workspace.upgrade().is_none_or(|w| w.read(cx).hidden)) && close_behavior(&self.hub.preferences.borrow(), self.hub.status_bar.borrow().available()) == Close::HideToStatusIcon {
             gpui::ActivationPolicy::Accessory
         } else {
             gpui::ActivationPolicy::Regular
@@ -202,7 +206,12 @@ impl Workspace {
             }
             WindowClose::Last => {}
         }
-        if close_behavior(&self.hub.preferences.borrow()) == Close::Quit {
+        #[cfg(any(target_os = "macos", windows))]
+        let status_available = self.hub.status_bar.borrow().available();
+        #[cfg(not(any(target_os = "macos", windows)))]
+        let status_available = false;
+        let behavior = close_behavior(&self.hub.preferences.borrow(), status_available);
+        if behavior == Close::Quit {
             return self.request_quit(window, cx);
         }
         if self.hidden {
@@ -221,7 +230,18 @@ impl Workspace {
             self.sync_hidden_activation_policy(cx);
             log::info!("main window hidden");
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        {
+            if behavior == Close::HideToStatusIcon && windows_visibility::hide(window) {
+                self.remember_focus_actions(window, cx);
+                self.set_window_hidden(true, window, cx);
+                self.sync_menus(cx);
+            } else {
+                // A disabled or failed tray must leave an ordinary taskbar button to restore.
+                window.minimize_window();
+            }
+        }
+        #[cfg(not(any(target_os = "macos", windows)))]
         window.minimize_window();
     }
 
@@ -262,6 +282,8 @@ impl Workspace {
                 }).detach();
             }
         }
+        #[cfg(windows)]
+        windows_visibility::show(window);
         #[cfg(not(target_os = "macos"))]
         window.activate_window();
         if !self.hidden {
@@ -345,11 +367,11 @@ pub(crate) fn debug_hooks(cx: &mut App) {
         ("SHELLMATE_DEBUG_MOVE_TO_NEW_WINDOW_AFTER", |cx| Hub::update(cx, Workspace::move_session_to_new_window)),
         ("SHELLMATE_DEBUG_NEW_WINDOW_AFTER", |cx| Hub::update(cx, Workspace::new_window)),
         ("SHELLMATE_DEBUG_MERGE_BACK_AFTER", super::transfer::merge_back),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         ("SHELLMATE_DEBUG_STATUS_CLICK_AFTER", |cx| {
             Hub::update(cx, |s, _, _| s.hub.status_bar.borrow().debug_click())
         }),
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         ("SHELLMATE_DEBUG_STATUS_MENU_AFTER", |cx| {
             Hub::update(cx, |s, _, _| s.hub.status_bar.borrow().debug_menu())
         }),
@@ -405,13 +427,21 @@ mod tests {
     #[test]
     fn close_decision_uses_preference() {
         let mut prefs = Preferences::default();
-        assert_eq!(close_behavior(&prefs), Close::HideAsAccessory);
+        assert_eq!(close_behavior(&prefs, true), Close::HideToStatusIcon);
         prefs.set(Preference::ShowStatusIcon, false);
-        assert_eq!(close_behavior(&prefs), Close::HideInDock);
+        assert_eq!(close_behavior(&prefs, true), Close::KeepInTaskbar);
         prefs.set(Preference::QuitOnWindowClose, true);
-        assert_eq!(close_behavior(&prefs), Close::Quit);
+        assert_eq!(close_behavior(&prefs, true), Close::Quit);
         prefs.set(Preference::ShowStatusIcon, true);
-        assert_eq!(close_behavior(&prefs), Close::Quit);
+        assert_eq!(close_behavior(&prefs, true), Close::Quit);
+    }
+
+    #[test]
+    fn unavailable_status_icon_always_keeps_a_restore_entry_point() {
+        let mut prefs = Preferences::default();
+        assert_eq!(close_behavior(&prefs, false), Close::KeepInTaskbar);
+        prefs.set(Preference::QuitOnWindowClose, true);
+        assert_eq!(close_behavior(&prefs, false), Close::Quit);
     }
 
     #[test]

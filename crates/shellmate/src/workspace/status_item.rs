@@ -1,5 +1,9 @@
 //! One application status item and its foreground action receiver.
 mod model;
+#[cfg(target_os = "macos")]
+mod native;
+#[cfg(windows)]
+#[path = "status_item/windows.rs"]
 mod native;
 
 use super::streams::StreamSession;
@@ -22,12 +26,15 @@ enum MenuRequest {
 enum Message {
     Run(Action),
     Menu(MenuRequest),
+    #[cfg(windows)]
+    Unavailable,
 }
 
 pub(super) struct StatusBar {
     sender: Sender<Message>,
     item: Option<Rc<NativeItem>>,
     last: Option<Icon>,
+    stopped: bool,
 }
 
 impl StatusBar {
@@ -35,8 +42,19 @@ impl StatusBar {
         let (sender, receiver) = async_channel::unbounded();
         cx.spawn(async move |cx| {
             while let Ok(message) = receiver.recv().await {
+                if cx.update(|cx| cx.global::<Hub>().services.status_bar.borrow().stopped) { break; }
                 match message {
                     Message::Run(action) => cx.update(|cx| run(action, cx)),
+                    #[cfg(windows)]
+                    Message::Unavailable => cx.update(|cx| {
+                        if cx.global::<Hub>().services.status_bar.borrow().available() { return; }
+                        // A missing Explorer icon must never leave a workspace inaccessible.
+                        for entry in Hub::windows(cx).to_vec() {
+                            entry.update(cx, |workspace, window, cx| {
+                                if workspace.hidden { workspace.show_window(window, cx); }
+                            });
+                        }
+                    }),
                     Message::Menu(request) => {
                         let prepared = cx.update(|cx| {
                             let hub = cx.global::<Hub>();
@@ -47,7 +65,7 @@ impl StatusBar {
                             Some((item, model::menu(&snapshots, cx.global::<updater::Updater>().available_version())))
                         });
                         if let Some((item, rows)) = prepared {
-                            // AppKit can spin a nested event loop. Release all GPUI borrows first.
+                            // Native menus can spin a nested event loop. Release all GPUI borrows first.
                             item.menu(rows, request);
                         }
                     }
@@ -59,7 +77,22 @@ impl StatusBar {
             sender,
             item: None,
             last: None,
+            stopped: false,
         }
+    }
+
+    pub(super) fn available(&self) -> bool {
+        self.item.as_ref().is_some_and(|item| item.available())
+    }
+
+    pub(super) fn shutdown(&mut self) {
+        self.stopped = true;
+        self.remove();
+    }
+
+    pub(super) fn remove(&mut self) {
+        self.item = None;
+        self.last = None;
     }
 
     #[cfg(debug_assertions)]
@@ -103,9 +136,9 @@ impl Workspace {
     }
 
     pub(super) fn sync_status_item(&mut self, cx: &App) {
+        if self.hub.status_bar.borrow().stopped { return; }
         if !self.hub.preferences.borrow().get(Preference::ShowStatusIcon) {
-            self.hub.status_bar.borrow_mut().item = None;
-            self.hub.status_bar.borrow_mut().last = None;
+            self.hub.status_bar.borrow_mut().remove();
             return;
         }
         let mut statuses = self.sessions.iter().map(|s| (self.status_of(s, cx), s.alerts.marked())).collect::<Vec<_>>();
@@ -117,10 +150,10 @@ impl Workspace {
         }
         let icon = Icon::from_sessions(statuses.into_iter());
         let bar = &mut *self.hub.status_bar.borrow_mut();
-        if bar.last != Some(icon) {
-            let item = bar
-                .item
-                .get_or_insert_with(|| Rc::new(NativeItem::new(&bar.sender)));
+        if bar.item.is_none() {
+            bar.item = NativeItem::new(&bar.sender).map(Rc::new);
+        }
+        if bar.last != Some(icon) && let Some(item) = &bar.item {
             item.update(bar.last, icon);
             bar.last = Some(icon);
         }

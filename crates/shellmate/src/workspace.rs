@@ -57,7 +57,7 @@ mod proto;
 mod archive_demo;
 mod ssh;
 mod streams;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", windows))]
 mod status_item;
 mod mosh;
 mod ai;
@@ -344,11 +344,10 @@ impl Workspace {
         // Background session changes can affect menu validation while AppKit has stopped drawing.
         subscriptions.push(cx.observe_self(|s, cx| {
             s.note_snapshot_change();
+            #[cfg(any(target_os = "macos", windows))]
+            s.sync_status_item(cx);
             #[cfg(target_os = "macos")]
-            {
-                s.sync_status_item(cx);
-                s.sync_dock_badge(cx);
-            }
+            s.sync_dock_badge(cx);
             if s.hidden { s.sync_menus(cx); }
         }));
         let mut this = Self {
@@ -395,7 +394,7 @@ impl Workspace {
         let open_local=first && !crate::prototype_fixture() && !this.hub.saver.borrow().restoring();
         if open_local {this.open_local(window, cx);}
         this.remember_place(window, cx);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         this.sync_status_item(cx);
         this.watch_archive_shutdown(cx);
         this

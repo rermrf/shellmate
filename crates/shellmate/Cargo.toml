@@ -61,7 +61,7 @@ objc2-app-kit = { workspace = true, features = ["NSScreen", "NSWorkspace", "NSVi
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61.3", features = ["Win32_System_Com", "Win32_UI_Shell"] }
-windows-sys.workspace = true
+windows-sys = { workspace = true, features = ["Win32_System_LibraryLoader", "Win32_Graphics_Gdi"] }
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3.0.12"
