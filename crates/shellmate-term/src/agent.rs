@@ -169,6 +169,14 @@ impl AgentState {
 /// Terminal commands containing control bytes are rejected by the app before this point.
 /// The leading space opts out of shell history when ignorespace/HIST_IGNORE_SPACE is enabled.
 /// A comment or unsupported shell can hide the suffix; the executor reports a missing marker.
+pub fn command_line_for_shell(command:&str,nonce:&str,shell:Option<&str>)->Vec<u8> {
+    use shellmate_core::platform::{shell_kind,Shell};
+    match shell.map(shell_kind) {
+        Some(Shell::PowerShell) => format!("\x15 . {{ {command} }}; $__sm_ok = $?; $__sm_exit = Get-Variable LASTEXITCODE -ValueOnly -ErrorAction SilentlyContinue; $__sm_code = if ($__sm_ok) {{ 0 }} elseif ($null -ne $__sm_exit -and $__sm_exit -ne 0) {{ $__sm_exit }} else {{ 1 }}; [Console]::Write(\"$([char]27)]6973;{nonce};$__sm_code$([char]7)\")\r").into_bytes(),
+        Some(Shell::Cmd) => format!("\x1b{command} & call echo \x1b]6973;{nonce};%%errorlevel%%\x07\r").into_bytes(),
+        _ => command_line(command,nonce),
+    }
+}
 pub fn command_line(command: &str, nonce: &str) -> Vec<u8> {
     format!("\x15 {command}; printf '\\033]6973;{nonce};%d\\007' $?\r").into_bytes()
 }

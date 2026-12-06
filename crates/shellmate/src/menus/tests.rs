@@ -63,9 +63,9 @@ fn keymap_has_unique_globals_and_preserves_focused_shortcuts() {
     use gpui::{KeyContext, Keymap, Keystroke};
     let mut keymap = Keymap::new(global_bindings());
     keymap.add_bindings([
-        KeyBinding::new("cmd-a", input::SelectAll, Some("Input")), KeyBinding::new("cmd-c", input::Copy, Some("Input")),
-        KeyBinding::new("cmd-v", input::Paste, Some("Input")), KeyBinding::new("cmd-x", input::Cut, Some("Input")),
-        KeyBinding::new("cmd-z", input::Undo, Some("Input")), KeyBinding::new("cmd-shift-z", input::Redo, Some("Input")),
+        KeyBinding::new(shellmate_core::platform::shortcut("cmd-a"), input::SelectAll, Some("Input")), KeyBinding::new(shellmate_core::platform::shortcut("cmd-c"), input::Copy, Some("Input")),
+        KeyBinding::new(shellmate_core::platform::shortcut("cmd-v"), input::Paste, Some("Input")), KeyBinding::new(shellmate_core::platform::shortcut("cmd-x"), input::Cut, Some("Input")),
+        KeyBinding::new(shellmate_core::platform::shortcut("cmd-z"), input::Undo, Some("Input")), KeyBinding::new(shellmate_core::platform::shortcut("cmd-shift-z"), input::Redo, Some("Input")),
     ]);
     keymap.add_bindings(terminal::bindings());
     keymap.add_bindings(workspace::bindings());
@@ -80,7 +80,7 @@ fn keymap_has_unique_globals_and_preserves_focused_shortcuts() {
     let mut wrong_order = Keymap::new(terminal::bindings());
     wrong_order.add_bindings(global_bindings());
     assert!(wrong_order.bindings_for_input(&[Keystroke::parse("cmd-c").unwrap()], &contexts).0[0].action().partial_eq(&EditCopy));
-    keymap.add_bindings([KeyBinding::new("cmd-h", ShowAll, None)]);
+    keymap.add_bindings([KeyBinding::new(shellmate_core::platform::shortcut("cmd-h"), ShowAll, None)]);
     assert!(dump::audit_keymap(&keymap).unwrap_err().contains("duplicate global"));
 }
 

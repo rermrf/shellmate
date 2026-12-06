@@ -211,6 +211,7 @@ impl PermDraft {
 /// The panel's state.
 #[derive(Debug)]
 pub struct FilesModel {
+    pub local: bool,
     link: LinkStatus,
     /// The directory the list is of (or that failed to list: see [`View::Error`]).
     cwd: String,
@@ -250,9 +251,26 @@ impl Default for FilesModel {
 }
 
 impl FilesModel {
+    fn parent_path(&self)->Option<String>{
+        #[cfg(windows)] if self.local {return super::local_path::parent(&self.cwd);}
+        path::parent(&self.cwd)
+    }
+    fn normalize_path(&self,dir:&str)->String{
+        #[cfg(windows)] if self.local {return super::local_path::normalize(dir);}
+        path::normalize(dir)
+    }
+    fn join_path(&self,name:&str)->String{
+        #[cfg(windows)] if self.local {return super::local_path::join(&self.cwd,name);}
+        path::join(&self.cwd,name)
+    }
+    fn path_crumbs(&self)->Vec<(String,String)>{
+        #[cfg(windows)] if self.local {return super::local_path::breadcrumbs(&self.cwd);}
+        path::breadcrumbs(&self.cwd)
+    }
     /// A panel that has not listed anything; following the terminal is on, as in the prototype.
     pub fn new() -> Self {
         Self {
+            local: false,
             link: LinkStatus::Connecting,
             cwd: String::new(),
             entries: Vec::new(),
@@ -322,7 +340,7 @@ impl FilesModel {
 
     /// Whether `..` is the first row: everywhere but at the root.
     pub fn has_parent(&self) -> bool {
-        !self.cwd.is_empty() && path::parent(&self.cwd).is_some()
+        !self.cwd.is_empty() && self.parent_path().is_some()
     }
 
     /// The number of rows.
@@ -344,7 +362,7 @@ impl FilesModel {
 
     /// The breadcrumbs of the current directory: name and full path of each part.
     pub fn crumbs(&self) -> Vec<(String, String)> {
-        path::breadcrumbs(&self.cwd).into_iter().filter(|(name, _)| name != "/").collect()
+        self.path_crumbs().into_iter().filter(|(name, _)| name != "/").collect()
     }
 
     #[cfg(test)]
@@ -479,7 +497,7 @@ impl FilesModel {
             }
             return None;
         }
-        Some(self.begin(path::normalize(dir), cause))
+        Some(self.begin(self.normalize_path(dir), cause))
     }
 
     /// Lists the current directory again.
@@ -598,7 +616,7 @@ impl FilesModel {
 
     /// The parent directory, if there is one.
     pub fn parent_dir(&self) -> Option<String> {
-        path::parent(&self.cwd)
+        self.parent_path()
     }
 
     /// ⌘↑, the `..` row, or "返回上级".
@@ -758,10 +776,13 @@ impl FilesModel {
     /// Enter: the rename to carry out for `text`, or `None` — when the name did not change (the
     /// editor closes) or cannot be used (the editor stays open and says why).
     pub fn commit_edit(&mut self, text: &str) -> Option<RenameRequest> {
+        let to = self.join_path(text);
         let edit = self.edit.as_mut().filter(|edit| !edit.busy)?;
         let from_name = edit.name.clone();
         let invalid = if text.trim().is_empty() {
             Some("名称不能为空".to_string())
+        } else if cfg!(windows) && self.local && !shellmate_core::platform::windows_name_supported(text) {
+            Some("名称包含 Windows 不支持的字符或保留名称".to_string())
         } else if text.contains('/') {
             Some("名称不能包含「/」".to_string())
         } else if text.contains('\0') || matches!(text, "." | "..") {
@@ -777,7 +798,6 @@ impl FilesModel {
             self.edit = None;
             return None;
         }
-        let to = path::join(&self.cwd, text);
         // The server would say the same; saying it here saves the trip (and holds on servers that
         // would silently replace).
         if self.entries.iter().any(|entry| entry.name == text) {
@@ -786,7 +806,7 @@ impl FilesModel {
         }
         edit.error = None;
         edit.busy = true;
-        Some(RenameRequest { from: path::join(&self.cwd, &from_name), to, new_name: text.to_string() })
+        Some(RenameRequest { from: self.join_path(&from_name), to, new_name: text.to_string() })
     }
 
     /// The outcome of a rename. Success selects the entry under its new name and refreshes (the

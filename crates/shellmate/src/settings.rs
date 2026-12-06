@@ -333,8 +333,8 @@ impl Render for SettingsWindow {
                         [
                             (
                                 !self.selected_master,
-                                "系统钥匙串",
-                                "密码与私钥口令交给 macOS 钥匙串（keyring crate），随系统登录解锁",
+                                if cfg!(windows) { "系统凭据管理器" } else { "系统钥匙串" },
+                                if cfg!(windows) { "密码与私钥口令保存在 Windows 凭据管理器中，随系统登录解锁" } else { "密码与私钥口令保存在 macOS 钥匙串中，随系统登录解锁" },
                             ),
                             (
                                 self.selected_master,
@@ -445,7 +445,7 @@ impl Render for SettingsWindow {
                     .py(px(4.))
                     .flex()
                     .flex_col()
-                    .children(rows.into_iter().enumerate().map(
+                    .children(rows.into_iter().enumerate().filter(|(index,_)|cfg!(target_os="macos") || *index != 0).map(
                         |(index, (label, description, checked, disabled))| {
                             div()
                                 .min_h(px(44.))
@@ -706,7 +706,9 @@ impl Render for SettingsWindow {
                     P::SystemNotifications,
                     P::LongCommandAlert,
                 ],
+                LOCAL_TERMINAL if cfg!(windows) => &[],
                 LOCAL_TERMINAL => &[P::LoginShell],
+                _ if cfg!(windows) => &[P::ConfirmQuit, P::RestoreOnLaunch, P::FollowDirectory, P::PreloadPanels],
                 _ if crate::prototype_fixture() => &[P::ShowStatusIcon, P::QuitOnWindowClose, P::ConfirmQuit, P::RestoreOnLaunch, P::FollowDirectory],
                 _ => &[P::ShowStatusIcon, P::QuitOnWindowClose, P::ConfirmQuit, P::RestoreOnLaunch, P::FollowDirectory, P::PreloadPanels],
             };
@@ -819,7 +821,7 @@ impl Render for SettingsWindow {
                             .child("「按需询问」会直接关闭空闲本机终端，有任务或连接时才提示。仅对非最后一个窗口生效；最后一个窗口仍按「关闭窗口时」处理。")));
                 }
             }
-            if self.section == LOCAL_TERMINAL {
+            if self.section == LOCAL_TERMINAL && cfg!(target_os="macos") {
                 let status = match self.finder_enabled {
                     Some(true) => "已启用",
                     Some(false) => "未启用",

@@ -175,8 +175,7 @@ pub struct HostStore {
 impl HostStore {
     /// `~/Library/Application Support/Shellmate/shellmate.db`.
     pub fn default_path() -> Option<PathBuf> {
-        let home = std::env::home_dir()?;
-        Some(home.join("Library").join("Application Support").join("Shellmate").join("shellmate.db"))
+        Some(shellmate_core::platform::data_dir()?.join("shellmate.db"))
     }
 
     /// Opens (creating if needed) the database at `path` and migrates it.

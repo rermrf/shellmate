@@ -15,6 +15,7 @@ impl StartupFiles {
         use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
         let path = std::env::temp_dir().join(format!("shellmate-shell-{}", uuid::Uuid::new_v4()));
         let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(false);
         #[cfg(unix)]
         builder.mode(0o700);
         builder.create(&path)?;
@@ -44,6 +45,7 @@ pub fn files() -> Vec<(&'static str, String)> {
     let mut files = vec![
         (".zshenv", ZSH_ENV.into()),
         ("bashrc", BASH_RC.into()),
+        ("powershell.ps1", include_str!("shell_integration/powershell.ps1").into()),
         ("zsh-integration", ZSH.into()),
         ("bash-integration", BASH.into()),
     ];
@@ -111,7 +113,7 @@ esac
     format!("exec /bin/sh -c {}", quote(&script))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::{

@@ -194,7 +194,7 @@ impl Router {
         let mut e = self.resolve(call.session_id.as_deref())?;
         if let Some(cwd) = &call.cwd {
             if call.target != shellmate_ai::agent::Target::Background
-                || !cwd.starts_with('/')
+                || !(if e.binding.local { std::path::Path::new(cwd).is_absolute() } else { cwd.starts_with('/') })
                 || cwd.contains('\0')
             {
                 return Err("显式目录仅支持独立通道命令的绝对路径".into());
@@ -470,6 +470,7 @@ mod tests {
         assert_eq!(r.resolve(None).unwrap().target.session_id, one);
     }
     #[tokio::test]
+    #[cfg(unix)]
     async fn mixed_permissions_and_ssh_directory_are_resolved_per_call() {
         use crate::support::{Env, ServerOptions, TestServer};
         use shellmate_ssh::{Connection, Route, Secret, SshHost};

@@ -20,6 +20,10 @@ pub fn to_esc_str(keystroke: &Keystroke, mode: &TermMode) -> Option<Cow<'static,
     let m = &keystroke.modifiers;
     let key = keystroke.key.as_str();
     let app_cursor = mode.contains(TermMode::APP_CURSOR);
+    #[cfg(windows)]
+    if (m.control && m.shift && !matches!(key, "up"|"down"|"left"|"right"|"pageup"|"pagedown"))
+        || (m.control && m.alt && matches!(key,"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"t"|"n"))
+        || (m.alt && key=="f4") || key=="f11" { return None; }
 
     if m.platform && m.control && !m.alt && !m.shift && key == "f" { return None; }
 

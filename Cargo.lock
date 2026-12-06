@@ -7585,6 +7585,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "async-trait",
+ "embed-resource",
  "encoding_rs",
  "env_logger",
  "futures",
@@ -7604,6 +7605,7 @@ dependencies = [
  "rusqlite",
  "russh",
  "russh-sftp",
+ "same-file",
  "semver",
  "serde",
  "serde_json",
@@ -7623,6 +7625,8 @@ dependencies = [
  "tempfile",
  "tokio",
  "unicode-width",
+ "windows 0.61.3",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -7651,6 +7655,7 @@ dependencies = [
  "serde",
  "tempfile",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
@@ -7788,6 +7793,7 @@ dependencies = [
  "serde_json",
  "shellmate-core",
  "tempfile",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

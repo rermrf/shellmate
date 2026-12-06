@@ -29,7 +29,7 @@ pub fn local_broken(secs: i64) -> Option<Broken> {
     let time = secs as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: `time` and `tm` are valid for the call; `localtime_r` only writes into `tm`.
-    let converted = unsafe { libc::localtime_r(&time, &mut tm) };
+    let converted = unsafe { shellmate_core::platform::localtime_r(&time, &mut tm) };
     (!converted.is_null()).then(|| Broken {
         year: tm.tm_year + 1900,
         month: (tm.tm_mon + 1) as u32,
@@ -177,7 +177,7 @@ mod tests {
             tm.tm_min = b.minute as i32;
             tm.tm_isdst = -1;
             // SAFETY: `tm` is a valid, initialized struct.
-            let back = unsafe { libc::mktime(&mut tm) } as i64;
+            let back = unsafe { shellmate_core::platform::mktime(&mut tm) } as i64;
             assert_eq!(back, secs - secs.rem_euclid(60), "{secs}");
         }
     }

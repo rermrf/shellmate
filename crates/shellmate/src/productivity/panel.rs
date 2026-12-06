@@ -431,7 +431,7 @@ impl Render for Picker {
                     .text_size(px(if history {11.}else{11.5}))
                     .text_color(p.tx2)
                     .child(if history {
-                        "↑↓ 或 ⌃R 切换"
+                        if cfg!(windows) { "↑↓ 或 Ctrl+R 切换" } else { "↑↓ 或 ⌃R 切换" }
                     } else {
                         "↑↓ 选择"
                     })
@@ -453,7 +453,7 @@ fn time_label(time: i64) -> String {
     let time = time as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: both pointers reference valid values for the duration of localtime_r.
-    if unsafe { libc::localtime_r(&time, &mut tm) }.is_null() {
+    if unsafe { shellmate_core::platform::localtime_r(&time, &mut tm) }.is_null() {
         return String::new();
     }
     format!("{:02}:{:02}", tm.tm_hour, tm.tm_min)

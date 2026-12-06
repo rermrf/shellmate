@@ -472,7 +472,7 @@ impl Element for TerminalElement {
             let line=self.shape(s.suffix,style,window);
             let width=cell_width*(cols as usize-vp.column.0) as f32;
             if s.total>1{
-                let text=format!("{}/{} ⌥↑↓",s.index+1,s.total);
+                let text=format!("{}/{} {}",s.index+1,s.total,if cfg!(windows) { "Alt+↑↓" } else { "⌥↑↓" });
                 let run=TextRun{len:text.len(),font:self.style.font(false,false),color:to_hsla(palette.dim),background_color:None,underline:None,strikethrough:None};
                 let hint=window.text_system().shape_line(text.into(),self.style.font_size*0.8,&[run],None);
                 if line.width+cell_width*2.+hint.width<width{

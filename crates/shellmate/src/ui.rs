@@ -8,7 +8,7 @@ pub use field::{Surface, field_box, field_input};
 use gpui::component::tooltip::Tooltip;
 use gpui::prelude::*;
 use gpui::{
-    App, BoxShadow, ElementId, FontWeight, Hsla, MouseButton, SharedString, Stateful, Window, div, point, px,
+    App, BoxShadow, ElementId, FontWeight, Hsla, SharedString, Stateful, Window, div, point, px,
 };
 
 use crate::theme::{ActivePalette, Palette};
@@ -276,7 +276,9 @@ pub fn toolbar_button(
 
 /// Makes an element drag the window (macOS: double-click zooms), like a titlebar.
 pub fn window_drag_area<E: InteractiveElement>(element: E) -> E {
-    element.on_mouse_down(MouseButton::Left, |event, window, _| {
+    #[cfg(windows)] { element.window_control_area(gpui::WindowControlArea::Drag) }
+    #[cfg(not(windows))]
+    element.on_mouse_down(gpui::MouseButton::Left, |event, window, _| {
         if event.click_count == 2 {
             window.titlebar_double_click();
         } else {

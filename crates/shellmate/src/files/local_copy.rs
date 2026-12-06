@@ -1,10 +1,11 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io;
-use std::os::unix::fs::{MetadataExt, symlink};
+#[cfg(unix)] use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
-use super::local::{Result, io_error, rename_with};
+use super::local::{Result, io_error};
+#[cfg(unix)] use super::local::rename_with;
 use shellmate_sftp::SftpError;
 use shellmate_sftp::transfer::{Choice, Clash, candidates};
 
@@ -60,7 +61,7 @@ impl CopyPlan {
             }
             let dest = self.destination.join(&name);
             let metadata = fs::symlink_metadata(&source).map_err(|err| io_error(&source, err))?;
-            if metadata.is_dir() && contains(&metadata, &self.destination).map_err(|err| io_error(&source, err))? {
+            if metadata.is_dir() && contains(&source, &self.destination).map_err(|err| io_error(&source, err))? {
                 return Err(SftpError::Failed {
                     path: source.display().to_string(),
                     message: "不能将目录拷贝到自身或子目录".into(),
@@ -70,11 +71,11 @@ impl CopyPlan {
                 && choice == Choice::Overwrite
                 && let Ok(target) = fs::symlink_metadata(&dest)
             {
-                let same = target.dev() == metadata.dev() && target.ino() == metadata.ino();
+                let same = same_file::is_same_file(&source,&dest).map_err(|err|io_error(&source,err))?;
                 let ancestor = target.is_dir()
                     && source
                         .parent()
-                        .is_some_and(|parent| contains(&target, parent).unwrap_or(true));
+                        .is_some_and(|parent| contains(&dest, parent).unwrap_or(true));
                 if same || ancestor {
                     return Err(SftpError::Refused {
                         path: dest.display().to_string(),
@@ -87,12 +88,18 @@ impl CopyPlan {
             let mut installed = false;
             for candidate in candidates(&name, !metadata.is_dir()) {
                 let target = self.destination.join(candidate);
-                match rename_with(&staged, &target, libc::RENAME_EXCL) {
+                match install(&staged, &target, false) {
                     Ok(()) => {}
                     Err(err) if err.kind() == io::ErrorKind::AlreadyExists && collision => match choice {
                         Choice::KeepBoth => continue,
                         Choice::Overwrite => {
-                            rename_with(&staged, &target, libc::RENAME_SWAP).map_err(|err| io_error(&target, err))?
+                            if let Err(err)=install(&staged,&target,true) {
+                                #[cfg(windows)] if staging.path().join("replaced").exists() {
+                                    let kept=staging.keep();
+                                    return Err(SftpError::Failed{path:target.display().to_string(),message:format!("替换未完成，原文件保留在 {}：{err}",kept.join("replaced").display())});
+                                }
+                                return Err(io_error(&target,err));
+                            }
                         }
                         Choice::Skip => unreachable!(),
                     },
@@ -113,20 +120,36 @@ impl CopyPlan {
     }
 }
 
-fn contains(directory: &fs::Metadata, path: &Path) -> io::Result<bool> {
+fn contains(directory: &Path, path: &Path) -> io::Result<bool> {
     for ancestor in fs::canonicalize(path)?.ancestors() {
-        let metadata = fs::metadata(ancestor)?;
-        if (metadata.dev(), metadata.ino()) == (directory.dev(), directory.ino()) {
-            return Ok(true);
-        }
+        if same_file::is_same_file(directory,ancestor)? {return Ok(true);}
     }
     Ok(false)
+}
+fn install(from:&Path,to:&Path,replace:bool)->io::Result<()> {
+    #[cfg(unix)] {rename_with(from,to,if replace {libc::RENAME_SWAP}else{libc::RENAME_EXCL})}
+    #[cfg(windows)] {
+        if !replace {return shellmate_core::platform::windows::rename(from,to,false);}
+        // Move the old item aside within the destination volume; restore on failure.
+        let backup=from.with_file_name("replaced");
+        shellmate_core::platform::windows::rename(to,&backup,false)?;
+        if let Err(error)=shellmate_core::platform::windows::rename(from,to,false) {
+            shellmate_core::platform::windows::rename(&backup,to,false)?;
+            return Err(error);
+        }
+        Ok(())
+    }
 }
 
 fn copy_tree(source: &Path, target: &Path) -> io::Result<()> {
     let meta = fs::symlink_metadata(source)?;
     if meta.is_symlink() {
-        symlink(fs::read_link(source)?, target)
+        #[cfg(unix)] { symlink(fs::read_link(source)?, target) }
+        #[cfg(windows)] {
+            let link=fs::read_link(source)?;
+            let actual=if link.is_absolute(){link.clone()}else{source.parent().unwrap().join(&link)};
+            if fs::metadata(actual)?.is_dir(){std::os::windows::fs::symlink_dir(link,target)}else{std::os::windows::fs::symlink_file(link,target)}
+        }
     } else if meta.is_file() {
         fs::copy(source, target).map(|_| ())
     } else if meta.is_dir() {

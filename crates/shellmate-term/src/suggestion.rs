@@ -32,6 +32,7 @@ pub struct CompletionQuery {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiCompletionQuery {
     pub prefix: String,
+    shell: shellmate_core::platform::Shell,
     pub cwd: Option<String>,
     snapshot: Preview,
 }
@@ -481,6 +482,7 @@ impl Suggestions {
             self.last_input = Some(Instant::now());
         }
     }
+    #[cfg(test)]
     pub fn query<T>(
         &self,
         term: &Term<T>,
@@ -488,6 +490,9 @@ impl Suggestions {
         allowed: bool,
         now: Instant,
     ) -> Option<CompletionQuery> {
+        self.query_for_shell(term,cwd,allowed,now,false)
+    }
+    pub fn query_for_shell<T>(&self,term:&Term<T>,cwd:Option<&str>,allowed:bool,now:Instant,powershell:bool)->Option<CompletionQuery>{
         let (snapshot, prefix) = self.input(term, allowed, now)?;
         if self.continuation.is_some() {
             return None;
@@ -496,7 +501,7 @@ impl Suggestions {
             return None;
         }
         Some(CompletionQuery {
-            request: shellmate_core::path_completion::Request::parse(&prefix)?,
+            request: if powershell {shellmate_core::path_completion::Request::parse_powershell(&prefix)?}else{shellmate_core::path_completion::Request::parse(&prefix)?},
             cwd: cwd.map(str::to_owned),
             snapshot,
         })
@@ -510,7 +515,7 @@ impl Suggestions {
         entries: &[shellmate_core::path_completion::Entry],
     ) -> bool {
         let now = Instant::now();
-        if self.query(term, cwd, allowed, now).as_ref() != Some(&query) {
+        if self.query_for_shell(term, cwd, allowed, now, query.request.is_powershell()).as_ref() != Some(&query) {
             return false;
         }
         let suffixes = query.request.suffixes(entries);
@@ -520,12 +525,23 @@ impl Suggestions {
         self.path = Some(PathResult { query, suffixes });
         true
     }
+    #[cfg(test)]
     pub fn ai_query<T>(
         &self,
         term: &Term<T>,
         cwd: Option<&str>,
         allowed: bool,
         now: Instant,
+    ) -> Option<AiCompletionQuery> {
+        self.ai_query_for_shell(term, cwd, allowed, now, shellmate_core::platform::Shell::Posix)
+    }
+    pub fn ai_query_for_shell<T>(
+        &self,
+        term: &Term<T>,
+        cwd: Option<&str>,
+        allowed: bool,
+        now: Instant,
+        shell: shellmate_core::platform::Shell,
     ) -> Option<AiCompletionQuery> {
         let (snapshot, prefix) = self.input(term, allowed, now)?;
         if self.continuation.is_some() {
@@ -536,12 +552,13 @@ impl Suggestions {
                 .path
                 .as_ref()
                 .is_some_and(|p| p.query.snapshot == snapshot && p.query.cwd.as_deref() == cwd)
-            || !shellmate_core::inline_completion::eligible(&prefix)
+            || !shellmate_core::inline_completion::eligible_for_shell(&prefix, shell)
         {
             return None;
         }
         Some(AiCompletionQuery {
             prefix,
+            shell,
             cwd: cwd.map(str::to_owned),
             snapshot,
         })
@@ -554,10 +571,11 @@ impl Suggestions {
         query: AiCompletionQuery,
         suffix: String,
     ) -> bool {
-        if self.ai_query(term, cwd, allowed, Instant::now()).as_ref() != Some(&query)
-            || shellmate_core::inline_completion::suffix(
+        if self.ai_query_for_shell(term, cwd, allowed, Instant::now(), query.shell).as_ref() != Some(&query)
+            || shellmate_core::inline_completion::suffix_for_shell(
                 &query.prefix,
                 &format!("{}{}", query.prefix, suffix),
+                query.shell,
             )
             .as_deref()
                 != Some(suffix.as_str())

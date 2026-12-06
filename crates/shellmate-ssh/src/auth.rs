@@ -274,11 +274,15 @@ async fn try_agent(
     host: &SshHost,
     ctx: &AuthContext<'_>,
 ) -> Result<Attempt, SshError> {
+    #[cfg(unix)]
     let mut agent = match ctx.agent_socket {
         Some(socket) => AgentClient::connect_uds(socket).await,
         None => AgentClient::connect_env().await,
     }
     .map_err(|err| SshError::Agent(describe_agent_error(&err)))?;
+    #[cfg(windows)]
+    let mut agent = AgentClient::connect_named_pipe(ctx.agent_socket.unwrap_or(std::path::Path::new(r"\\.\pipe\openssh-ssh-agent"))).await
+        .map_err(|err|SshError::Agent(describe_agent_error(&err)))?;
     let identities = agent.request_identities().await.map_err(|err| SshError::Agent(describe_agent_error(&err)))?;
     let keys: Vec<_> = identities
         .into_iter()

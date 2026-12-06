@@ -202,7 +202,7 @@ pub fn timestamp(text: &str) -> i64 {
     tm.tm_min = min.parse().unwrap_or(41);
     tm.tm_isdst = -1;
     // SAFETY: tm is a valid initialized local-time structure.
-    unsafe { libc::mktime(&mut tm) as i64 }
+    unsafe { shellmate_core::platform::mktime(&mut tm) as i64 }
 }
 pub fn bytes(value: &str) -> u64 {
     let mut p = value.split_whitespace();

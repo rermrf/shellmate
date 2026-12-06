@@ -120,7 +120,7 @@ fn add_directory(path: &Path, dirs: &mut Vec<PathBuf>) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use std::fs;

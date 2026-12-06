@@ -1,3 +1,4 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 //! Shellmate — a gpui SSH client. P0/P1: UI skeleton and local terminal; P2: host library, SSH.
 
 mod security;
@@ -13,7 +14,8 @@ mod connect;
 mod dialogs;
 mod editor;
 mod files;
-mod finder;
+#[cfg(target_os="macos")] mod finder;
+#[cfg(not(target_os="macos"))] #[path="finder_other.rs"] mod finder;
 mod forward;
 mod library;
 mod layout;
@@ -186,9 +188,9 @@ fn open_workspace_at(
         titlebar: Some(TitlebarOptions {
             title: Some("Shellmate".into()),
             appears_transparent: true,
-            traffic_light_position: Some(point(px(12.), px(21.))),
+            traffic_light_position: cfg!(target_os="macos").then(|| point(px(12.), px(21.))),
         }),
-        app_owns_titlebar_drag: true,
+        app_owns_titlebar_drag: !cfg!(windows),
         window_min_size: Some(size(px(980.), px(620.))),
         ..Default::default()
     };
@@ -208,9 +210,9 @@ fn open_workspace_at(
     Ok((main_window, workspace))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../../shellmate-ssh/tests/ssh/support.rs"]
 mod support;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[path = "../../shellmate-sftp/tests/sftp/fixture.rs"]
 mod sftp_fixture;

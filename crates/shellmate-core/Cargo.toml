@@ -16,3 +16,6 @@ serde = {version="1",features=["derive"]}
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true

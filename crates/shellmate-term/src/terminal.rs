@@ -766,7 +766,9 @@ impl Terminal {
             if agent.busy(self.mode().contains(TermMode::ALT_SCREEN)) { return Err("busy"); }
             agent.active = Some((nonce.to_owned(), scanner));
         }
-        if self.try_input(&crate::agent::command_line(command, nonce)).is_err() {
+        let shell = self.local.as_ref().map(PtyOptions::shell_path);
+        let bytes = crate::agent::command_line_for_shell(command, nonce, shell.as_deref());
+        if self.try_input(&bytes).is_err() {
             self.agent_finish(nonce, false);
             return Err("disconnected");
         }
@@ -828,7 +830,7 @@ impl Terminal {
             let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
             let term=self.term.lock();let capture=self.capture.lock();
             let cwd=self.suggestion_cwd(local_shell);
-            self.suggestions.lock().query(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),Instant::now())
+            self.suggestions.lock().query_for_shell(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),Instant::now(), self.local.as_ref().is_some_and(|o|shellmate_core::platform::shell_kind(&o.shell_path())==shellmate_core::platform::Shell::PowerShell))
         };
         if query.is_none(){self.schedule_ai_completion(cx);}
         if query==self.completion_query{return;}
@@ -851,7 +853,7 @@ impl Terminal {
         if !self.ai_completion_enabled{return None;}
         let local_shell=self.backend.as_ref().is_some_and(|b|b.shell_in_foreground());
         let term=self.term.lock();let capture=self.capture.lock();let cwd=self.suggestion_cwd(local_shell);
-        self.suggestions.lock().ai_query(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),Instant::now())
+        self.suggestions.lock().ai_query_for_shell(&*term,cwd.as_deref(),self.suggestion_allowed(&term,&capture,local_shell),Instant::now(), self.local.as_ref().map(|o|shellmate_core::platform::shell_kind(&o.shell_path())).unwrap_or(shellmate_core::platform::Shell::Posix))
     }
     pub fn ai_completion_current(&self,query:&crate::suggestion::AiCompletionQuery)->bool{self.current_ai_query().as_ref()==Some(query)}
     fn schedule_ai_completion(&mut self,cx:&mut Context<Self>){

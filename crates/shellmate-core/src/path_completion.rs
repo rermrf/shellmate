@@ -13,6 +13,7 @@ pub struct Request {
     pub directories_only: bool,
     home: bool,
     quote: Quote,
+    powershell: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -123,12 +124,45 @@ impl Request {
             directories_only,
             home,
             quote,
+            powershell: false,
         })
     }
+    /// Literal PowerShell arguments: backslash is a path separator, backtick escapes.
+    pub fn parse_powershell(command:&str)->Option<Self>{
+        if command.len()>8192 || command.chars().any(char::is_control){return None;}
+        let mut words=Vec::new();let mut word=String::new();let mut quote=Quote::Bare;
+        let mut chars=command.chars().peekable();let mut started=false;let mut closed=false;
+        while let Some(c)=chars.next(){
+            match (quote,c) {
+                (Quote::Bare,' ')=>{if started{words.push(std::mem::take(&mut word));}started=false;closed=false;},
+                (Quote::Bare,'\'')=>{quote=Quote::Single;started=true;closed=false;},
+                (Quote::Bare,'"')=>{quote=Quote::Double;started=true;closed=false;},
+                (Quote::Single,'\'') if chars.peek()==Some(&'\'')=>{chars.next();word.push('\'');},
+                (Quote::Single,'\'')|(Quote::Double,'"')=>{quote=Quote::Bare;closed=true;},
+                (Quote::Bare|Quote::Double,'`')=>{word.push(chars.next()?);started=true;closed=false;},
+                (Quote::Bare,'$'|'*'|'?'|'['|']'|'{'|'}'|'('|')'|';'|'|'|'&'|'<'|'>'|'='|'#')|(Quote::Double,'$')=>return None,
+                _=>{word.push(if c=='\\'{'/'}else{c});started=true;closed=false;}
+            }
+        }
+        if words.is_empty()||!started||closed||word.starts_with('-'){return None;}
+        let directories_only=matches!(words[0].to_ascii_lowercase().as_str(),"cd"|"chdir"|"sl"|"set-location");
+        let home=word.starts_with("~/");let word=if home{&word[2..]}else{word.as_str()};
+        let (directory,fragment)=word.rsplit_once('/').map_or(("",word),|(d,f)|(d,f));
+        let directory=if word.starts_with('/')||directory.ends_with(':'){format!("{directory}/")}else{directory.into()};
+        Some(Self{directory,fragment:fragment.into(),directories_only,home,quote,powershell:true})
+    }
+    pub fn is_powershell(&self)->bool { self.powershell }
     pub fn uses_home(&self) -> bool {
         self.home
     }
     pub fn resolve(&self, cwd: Option<&str>, home: Option<&str>) -> Option<String> {
+        if self.powershell {
+            let absolute=|p:&str|p.starts_with("//") || (p.len()>=3 && p.as_bytes()[0].is_ascii_alphabetic() && p.as_bytes()[1]==b':' && matches!(p.as_bytes()[2],b'/'|b'\\'));
+            if !self.home && absolute(&self.directory){return Some(self.directory.clone());}
+            let base=if self.home {home?}else{cwd?};
+            if !absolute(base){return None;}
+            return Some(format!("{}/{}",base.trim_end_matches(['/', '\\']),self.directory));
+        }
         let base = if self.home {
             home?
         } else if self.directory.starts_with('/') {
@@ -175,6 +209,15 @@ impl Request {
     fn entry_suffix(&self, candidate: &Entry) -> Option<String> {
         let mut suffix = String::new();
         for c in candidate.name[self.fragment.len()..].chars() {
+            if self.powershell {
+                match self.quote {
+                    Quote::Single if c=='\'' => suffix.push_str("''"),
+                    Quote::Bare if !(c.is_alphanumeric() || "_./-".contains(c)) => {suffix.push('`');suffix.push(c);},
+                    Quote::Double if "`\"$".contains(c) => {suffix.push('`');suffix.push(c);},
+                    _=>suffix.push(c),
+                }
+                continue;
+            }
             match self.quote {
                 Quote::Bare => {
                     if !(c.is_alphanumeric() || "_./-".contains(c)) {
@@ -248,6 +291,7 @@ pub fn local_entries(
 mod tests {
     use super::*;
     #[test]
+    #[cfg(unix)]
     fn appended_escapes_roundtrip_through_bash_and_zsh_as_one_literal_argument() {
         let name = "a'\"$`! b;文档.md";
         for prefix in ["printf '%s' a", "printf '%s' 'a", "printf '%s' \"a"] {
@@ -367,5 +411,21 @@ mod tests {
         assert!(entries.iter().all(|e| e.directory));
         assert!(!r.matches(".private"));
         assert!(Request::parse("cat .p").unwrap().matches(".private"));
+    }
+}
+
+#[cfg(test)]
+mod powershell_tests {
+    use super::*;
+    #[test]
+    fn windows_paths_and_quoting_do_not_use_posix_escapes() {
+        let request=Request::parse_powershell(r"cd C:\Users\de").unwrap();
+        assert_eq!(request.resolve(None,None).as_deref(),Some("C:/Users"));
+        assert_eq!(request.suffix(&[Entry{name:"demo folder".into(),directory:true}]).as_deref(),Some("mo` folder/"));
+        let request=Request::parse_powershell("Get-Content 'a").unwrap();
+        assert_eq!(request.suffix(&[Entry{name:"a'b.txt".into(),directory:false}]).as_deref(),Some("''b.txt'"));
+        assert!(Request::parse_powershell("Get-Content $secret").is_none());
+        assert_eq!(Request::parse_powershell("cd ./pro").unwrap().resolve(Some("C:/Users/demo"),None).as_deref(),Some("C:/Users/demo/."));
+        assert!(Request::parse(r"cd C:\Users\de").is_none());
     }
 }

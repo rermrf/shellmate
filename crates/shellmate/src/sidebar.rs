@@ -223,7 +223,7 @@ impl Sidebar {
             .gap(px(4.))
             .pr(px(5.))
             .child(
-                icon_button("toggle-sidebar", AppIcon::Sidebar, "隐藏侧栏 ⌃⌘S")
+                icon_button("toggle-sidebar", AppIcon::Sidebar, if cfg!(windows) { "隐藏侧栏 Ctrl+Shift+S" } else { "隐藏侧栏 ⌃⌘S" })
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleSidebar))),
             )
             .child(
@@ -263,7 +263,7 @@ impl Sidebar {
             .shadow(card_shadow(&p))
             .child(AppIcon::Search.icon().text_color(p.tx3))
             .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false).cleanable(true).p_0().h(px(18.)).text_size(px(13.)).line_height(px(18.)).relative().top(px(-1.)).left(px(2.5))))
-            .child(div().id("sidebar-palette").cursor_pointer().child(kbd("⌘K",cx)).on_click(cx.listener(|_,_,_,cx|cx.emit(SidebarEvent::SearchHosts))))
+            .child(div().id("sidebar-palette").cursor_pointer().child(kbd(if cfg!(windows) { "Ctrl+Shift+K" } else { "⌘K" },cx)).on_click(cx.listener(|_,_,_,cx|cx.emit(SidebarEvent::SearchHosts))))
 
     }
 
@@ -321,7 +321,7 @@ impl Sidebar {
                     .child(div().text_size(px(13.5)).line_height(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(p.tx).child("本机终端"))
                     .child(div().text_size(px(11.5)).line_height(px(13.)).mt(px(1.)).text_color(p.tx2).truncate().child(self.local_summary.clone())),
             )
-            .child(kbd("⌘T", cx))
+            .child(kbd(if cfg!(windows) { "Ctrl+Shift+T" } else { "⌘T" }, cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.selected = Some("local".into());
                 cx.emit(SidebarEvent::OpenLocal);

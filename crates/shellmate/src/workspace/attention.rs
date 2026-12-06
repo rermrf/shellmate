@@ -372,6 +372,7 @@ impl Workspace {
     }
 
     /// Sessions of this window that carry a mark.
+    #[cfg(target_os="macos")]
     pub(super) fn alert_count(&self) -> usize {
         self.sessions.iter().filter(|s| s.alerts.marked()).count()
     }

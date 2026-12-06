@@ -36,7 +36,7 @@ impl Workspace {
                     shellmate_core::path_completion::local_entries(
                         &request,
                         cwd.as_deref(),
-                        std::env::var("HOME").ok().as_deref(),
+                        std::env::home_dir().as_deref().and_then(|p|p.to_str()),
                     )
                 });
                 tokio::time::timeout(Duration::from_secs(2), work)

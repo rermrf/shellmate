@@ -1,3 +1,4 @@
+#![cfg(unix)]
 use shellmate_core::{Host, HostId, memory::Memory};
 use shellmate_store::HostStore;
 #[test]

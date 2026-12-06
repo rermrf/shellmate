@@ -1,5 +1,5 @@
 use super::*;
-use std::os::unix::fs::symlink;
+#[cfg(unix)] use std::os::unix::fs::symlink;
 const TOPIC: &str = "---\nname: deploy\ndescription: persistent layout\ntype: project # keep this comment\n---\nbody\n";
 fn fixture() -> (tempfile::TempDir, Memory) {
     let dir = tempfile::tempdir().unwrap();
@@ -60,6 +60,7 @@ fn all_commands_listing_ranges_and_unique_replacement() {
     assert!(m.read(new).is_err());
 }
 #[test]
+#[cfg(unix)]
 fn normalized_paths_and_all_escape_forms_are_rejected() {
     let (dir, m) = fixture();
     m.create("/memories//global/./sub//a.md", "safe").unwrap();
@@ -322,6 +323,7 @@ fn deletion_is_host_specific_and_output_sweep_does_not_touch_memory() {
 }
 
 #[test]
+#[cfg(unix)]
 fn directory_handles_never_follow_a_replacement_symlink() {
     let (dir, m) = fixture();
     m.create("/memories/global/nested/a.md", "safe").unwrap();

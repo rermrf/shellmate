@@ -13,7 +13,7 @@ use crate::monitor::ActionOutcome;
 use crate::services::{ActiveState, Autostart, Service, ServiceList, launchd::Job};
 use plists::{Cache, Entry, Tails};
 use std::collections::{BTreeMap, HashMap};
-use std::path::PathBuf;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -168,7 +168,7 @@ impl Inventory {
         previous: Option<Arc<ServiceList>>,
     ) -> ServiceList {
         let gui = format!("gui/{}", unsafe { libc::getuid() });
-        let roots = plists::roots(std::env::var_os("HOME").map(PathBuf::from));
+        let roots = plists::roots(std::env::home_dir());
         let gui_disabled = ["print-disabled", &gui];
         let (user, system, user_overrides, system_overrides, entries) = tokio::join!(
             read_cmd("/bin/launchctl", &["list"]),

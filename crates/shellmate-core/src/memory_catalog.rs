@@ -162,7 +162,7 @@ fn timestamp(value: &str) -> Option<SystemTime> {
         tm.tm_hour = hour;
         tm.tm_min = minute;
         tm.tm_sec = second;
-        libc::timegm(&mut tm) - i64::from(offset)
+        crate::platform::timegm(&mut tm) - i64::from(offset)
     };
     (seconds >= 0).then(|| UNIX_EPOCH + std::time::Duration::from_secs(seconds as u64))
 }
@@ -205,6 +205,7 @@ mod tests {
         );
     }
     #[test]
+    #[cfg(unix)]
     fn clear_and_listing_reject_symlinks_without_touching_outside_data() {
         let root = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();

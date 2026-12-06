@@ -87,21 +87,21 @@ pub fn local_time(unix: i64, format: &str) -> String {
     let timestamp = unix as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: all pointers reference live, correctly sized buffers.
-    if unsafe { libc::localtime_r(&timestamp, &mut tm) }.is_null() {
+    if unsafe { shellmate_core::platform::localtime_r(&timestamp, &mut tm) }.is_null() {
         return String::new();
     }
     let Ok(format) = std::ffi::CString::new(format) else {
         return String::new();
     };
     let mut buf = [0u8; 128];
-    let n = unsafe { libc::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &tm) };
+    let n = unsafe { shellmate_core::platform::strftime(buf.as_mut_ptr().cast(), buf.len(), format.as_ptr(), &tm) };
     String::from_utf8_lossy(&buf[..n]).into_owned()
 }
 pub fn safe_label(label: &str) -> String {
     let mut text: String = label
         .chars()
         .map(|c| {
-            if c.is_control() || matches!(c, '/' | '\\' | ':' | '.') {
+            if c.is_control() || matches!(c, '/' | '\\' | ':' | '.' | '<' | '>' | '"' | '|' | '?' | '*') {
                 '_'
             } else {
                 c
@@ -113,36 +113,30 @@ pub fn safe_label(label: &str) -> String {
     while text.len() > 200 {
         text.pop();
     }
+    let upper=text.to_ascii_uppercase();
+    if matches!(upper.as_str(),"CON"|"PRN"|"AUX"|"NUL") || (upper.len()==4 && (upper.starts_with("COM")||upper.starts_with("LPT")) && matches!(upper.as_bytes()[3],b'1'..=b'9')) { text.insert(0,'_'); }
     if text.is_empty() { "host".into() } else { text }
 }
 pub fn data_root() -> PathBuf {
-    std::env::var_os("SHELLMATE_DATA_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::home_dir()
-                .unwrap_or_default()
-                .join("Library/Application Support/Shellmate")
-        })
+    shellmate_core::platform::data_dir().expect("user data directory unavailable")
 }
 pub fn log_root() -> PathBuf {
-    std::env::var_os("SHELLMATE_LOG_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::home_dir()
-                .unwrap_or_default()
-                .join("Library/Logs/Shellmate")
-        })
+    shellmate_core::platform::log_dir().expect("user log directory unavailable")
 }
 pub fn create_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
     use std::os::unix::fs::DirBuilderExt;
     let mut dir = fs::DirBuilder::new();
-    dir.recursive(true).mode(0o700);
+    dir.recursive(true);
+    #[cfg(unix)] dir.mode(0o700);
     dir.create(path)
 }
 pub fn open_file(path: &Path, append: bool) -> io::Result<File> {
+    #[cfg(unix)]
     use std::os::unix::fs::OpenOptionsExt;
     let mut options = OpenOptions::new();
-    options.write(true).mode(0o600);
+    options.write(true);
+    #[cfg(unix)] options.mode(0o600);
     if append {
         options.create(true).append(true);
     } else {

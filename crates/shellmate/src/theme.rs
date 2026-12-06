@@ -6,7 +6,10 @@ use gpui::{App, Global, Hsla, Pixels, Rgba, SharedString, px};
 use shellmate_core::GroupTone;
 use shellmate_term::{TerminalPalette, TerminalStyle};
 
+#[cfg(not(windows))]
 pub const UI_FONT: &str = ".SystemUIFont";
+#[cfg(windows)]
+pub const UI_FONT: &str = "Segoe UI";
 pub const MONO_FONT: &str = "JetBrains Mono";
 pub const CJK_FALLBACK: &str = "PingFang SC";
 

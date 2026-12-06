@@ -248,7 +248,7 @@ fn local(ms: i64) -> Option<libc::tm> {
     let time = (ms / 1000) as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: both pointers are valid and tm is local to this call.
-    (!unsafe { libc::localtime_r(&time, &mut tm) }.is_null()).then_some(tm)
+    (!unsafe { shellmate_core::platform::localtime_r(&time, &mut tm) }.is_null()).then_some(tm)
 }
 pub(super) fn timestamp(ms: i64, now_ms: i64, full: bool) -> String {
     let Some(t) = local(ms) else {

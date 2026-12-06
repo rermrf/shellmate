@@ -44,15 +44,15 @@ actions!(
 );
 pub(super) fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("cmd-c", CopySelection, Some("AiOutput")),
+        KeyBinding::new(shellmate_core::platform::shortcut("cmd-c"), CopySelection, Some("AiOutput")),
         KeyBinding::new("ctrl-c", CopySelection, Some("AiOutput")),
-        KeyBinding::new("cmd-a", SelectAll, Some("AiOutput")),
-        KeyBinding::new("cmd-up", Top, Some("AiOutput")),
-        KeyBinding::new("cmd-down", Bottom, Some("AiOutput")),
+        KeyBinding::new(shellmate_core::platform::shortcut("cmd-a"), SelectAll, Some("AiOutput")),
+        KeyBinding::new(shellmate_core::platform::shortcut("cmd-up"), Top, Some("AiOutput")),
+        KeyBinding::new(shellmate_core::platform::shortcut("cmd-down"), Bottom, Some("AiOutput")),
         KeyBinding::new("ctrl-home", Top, Some("AiOutput")),
         KeyBinding::new("ctrl-end", Bottom, Some("AiOutput")),
-        KeyBinding::new("cmd-left", LeftEdge, Some("AiOutput")),
-        KeyBinding::new("cmd-right", RightEdge, Some("AiOutput")),
+        KeyBinding::new(shellmate_core::platform::shortcut("cmd-left"), LeftEdge, Some("AiOutput")),
+        KeyBinding::new(shellmate_core::platform::shortcut("cmd-right"), RightEdge, Some("AiOutput")),
         KeyBinding::new("pageup", PageUp, Some("AiOutput")),
         KeyBinding::new("pagedown", PageDown, Some("AiOutput")),
     ]);

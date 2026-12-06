@@ -12,7 +12,7 @@ pub(super) fn refresh_catalog(cx: &App) {
                     entries.push((
                         binding,
                         s.display_title(cx).to_string(),
-                        s.host().map_or("本机终端", |h| h.protocol.label()).into(),
+                        s.host().map_or_else(||format!("本机 {} · {}", std::env::consts::OS,s.terminal.read(cx).options().map_or_else(shellmate_core::platform::default_shell, |o|o.shell_path())), |h| h.protocol.label().to_owned()),
                         s.host().map(|h| h.id.to_string()),
                         format!("窗口 {}", window.number),
                     ));
@@ -317,7 +317,7 @@ impl Workspace {
             |s| shellmate_ai::ContextSnapshot {
                 terminal_references: Vec::new(),
                 label: s.title.to_string(),
-                protocol: s.host().map_or("本机终端", |h| h.protocol.label()).into(),
+                protocol: s.host().map_or_else(||format!("本机 {} · {}", std::env::consts::OS,s.terminal.read(cx).options().map_or_else(shellmate_core::platform::default_shell, |o|o.shell_path())), |h| h.protocol.label().to_owned()),
                 text: shellmate_ai::recent_context(
                     &s.terminal.read(cx).recent_displayed_text(usize::MAX),
                     40,
@@ -335,7 +335,7 @@ impl Workspace {
                     (
                         binding,
                         s.display_title(cx).to_string(),
-                        s.host().map_or("本机终端", |h| h.protocol.label()).into(),
+                        s.host().map_or_else(||format!("本机 {} · {}", std::env::consts::OS,s.terminal.read(cx).options().map_or_else(shellmate_core::platform::default_shell, |o|o.shell_path())), |h| h.protocol.label().to_owned()),
                         s.host().map(|h| h.id.to_string()),
                         window.clone(),
                     )

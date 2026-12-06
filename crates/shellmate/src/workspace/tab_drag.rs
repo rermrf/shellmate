@@ -300,6 +300,7 @@ fn notify_marker(over: Over, cx: &mut App) {
 }
 
 fn pointer_screen(position: Point<Pixels>, window: &Window, mode: DragMode) -> Point<Pixels> {
+    #[cfg(not(target_os="macos"))] let _ = mode;
     #[cfg(target_os = "macos")]
     if matches!(mode, DragMode::MoveWindow { .. }) && let Some(top) = primary_screen_top() {
         // Moving the event receiver changes its coordinate space while AppKit is dispatching
@@ -356,8 +357,11 @@ fn clear(cx: &mut App) -> Option<ActiveDrag> {
 }
 
 fn restore_window(drag: ActiveDrag, cancelled: bool, window: &mut Window, cx: &mut App) {
+    #[cfg(not(target_os="macos"))] let _ = cancelled;
     if let Some(origin) = drag.mode.restore_origin() {
+        #[cfg(not(target_os="macos"))] let _ = origin;
         let restore = move |window: &mut Window, cx: &mut App| {
+            #[cfg(not(target_os="macos"))] let _ = (window, cx);
             #[cfg(target_os = "macos")]
             {
                 if cancelled { ghost::move_window(window, origin, cx); }
@@ -526,6 +530,7 @@ fn finish(drag: ActiveDrag, over: Over, screen: Point<Pixels>, size: Size<Pixels
 
 /// Correct the new frame using the first real layout, rather than a fixed tab width/sidebar size.
 pub(super) fn place_new_tab(entry: &hub::Entry, id: usize, pointer: Point<Pixels>, grab: Point<Pixels>, cx: &mut App) {
+    #[cfg(not(target_os="macos"))] let _ = (pointer,grab);
     let owner = entry.workspace.clone();
     let _ = entry.handle.update(cx, |_, window, _| {
         window.on_next_frame(move |window, _| window.on_next_frame(move |window, cx| {
@@ -533,6 +538,7 @@ pub(super) fn place_new_tab(entry: &hub::Entry, id: usize, pointer: Point<Pixels
             let ws = owner.read(cx);
             let Some(index) = ws.sessions.iter().position(|s| s.id == id) else { return };
             if let Some((_, rect)) = ws.tab_strip.tabs.iter().find(|(i, _)| *i == index) {
+                #[cfg(not(target_os="macos"))] let _ = (window,rect);
                 #[cfg(target_os = "macos")]
                 ghost::move_window(window, pointer - grab - rect.origin, cx);
             }

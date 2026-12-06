@@ -1,0 +1,50 @@
+name: Windows
+on:
+  push:
+    branches: [main, feat/windows-support]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64
+      - name: Check
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Platform tests
+        run: cargo test -p shellmate-core -p shellmate-store -p shellmate-term -p shellmate-ai -p shellmate-sftp --lib --locked
+      - name: Windows process and filesystem tests
+        run: |
+          cargo test -p shellmate --locked local_process::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p shellmate --locked local_path::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p shellmate --locked files::local::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p shellmate --locked menus::shortcuts::tests
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build portable application
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Shellmate-windows-x64
+          path: |
+            target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64.zip
+            target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64.zip.sha256

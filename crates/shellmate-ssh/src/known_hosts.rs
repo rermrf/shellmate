@@ -458,6 +458,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn replace_works_through_a_symlink() {
         let dir = tempfile::tempdir().unwrap();
         let real = dir.path().join("real_known_hosts");

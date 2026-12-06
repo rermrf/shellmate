@@ -1,0 +1,13 @@
+Shellmate for Windows (x64)
+
+要求：Windows 10 1809 或更新版本，支持 DirectX 11 的显卡。
+解压整个文件夹后双击 Shellmate.exe。无需安装，也无需管理员权限。
+默认使用 PowerShell 7（若安装并位于 PATH），否则使用系统 Windows PowerShell。
+主机、会话与设置：%LOCALAPPDATA%\Shellmate
+凭据：Windows 凭据管理器或应用内主密码凭据库。
+
+更新时退出 Shellmate，再解压替换程序文件夹。用户数据不在程序文件夹内。
+本地终端复制/粘贴：Ctrl+Shift+C / Ctrl+Shift+V；Ctrl+C 保留为中断命令。
+
+macOS 的 Finder、Touch ID、菜单栏图标与本机监控面板不适用于此版本。
+远程 SSH、SFTP 和远程 Linux 监控不受此影响。

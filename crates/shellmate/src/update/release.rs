@@ -78,13 +78,13 @@ impl Release {
 
     pub fn asset(&self, arm: bool) -> Option<&Asset> {
         let find = |arch| {
-            let name = format!("Shellmate-{}-{arch}.dmg", self.version);
+            let name = if cfg!(windows) { format!("Shellmate-{}-windows-{arch}.zip",self.version) } else { format!("Shellmate-{}-{arch}.dmg", self.version) };
             self.assets.iter().find(|a| a.name == name)
         };
         if arm && let Some(asset) = find("arm64") {
             return Some(asset);
         }
-        find("universal")
+        find(if cfg!(windows) { "x64" } else { "universal" })
     }
 
     pub fn checksum(&self, asset: &Asset) -> Result<Checksum> {

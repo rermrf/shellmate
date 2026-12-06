@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::io;
-use std::os::unix::fs::MetadataExt as _;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -347,9 +347,10 @@ async fn make_local_dir(plan: &Plan, entry: &PlanEntry) -> Result<End, SftpError
         Ok(_) => return Err(SftpError::AlreadyExists { path: target.display().to_string() }),
         Err(err) if err.kind() == io::ErrorKind::NotFound => {
             // Like sftp's `get -r`: the source's permissions, but always usable by us.
-            tokio::fs::DirBuilder::new()
-                .mode(entry.mode | 0o700)
-                .create(&target)
+            let mut builder = tokio::fs::DirBuilder::new();
+            builder.recursive(false);
+            #[cfg(unix)] builder.mode(entry.mode | 0o700);
+            builder.create(&target)
                 .await
                 .map_err(|err| local_error(&target, err))?;
         }
@@ -394,7 +395,7 @@ async fn upload_file(
     if !metadata.is_file() {
         return Err(SftpError::NotAFile { path: local.display().to_string() });
     }
-    let (size, mtime) = (metadata.len(), Some(metadata.mtime()));
+    let (size, mtime) = (metadata.len(), shellmate_core::platform::mtime(&metadata));
     if size != entry.size {
         reporter.size_found(index, entry.size, size);
     }
@@ -781,7 +782,9 @@ async fn free_local_name(path: &Path) -> PathBuf {
 async fn create_local_temp(temp: &Path, mode: u32) -> Result<tokio::fs::File, SftpError> {
     let create = || {
         let mut options = tokio::fs::OpenOptions::new();
-        options.write(true).create_new(true).mode(mode);
+        options.write(true).create_new(true);
+        #[cfg(unix)] options.mode(mode);
+        #[cfg(windows)] let _ = mode;
         options
     };
     match create().open(temp).await {

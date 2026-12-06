@@ -158,6 +158,7 @@ impl Workspace {
         available
     }
 
+    #[cfg(target_os="macos")]
     pub(super) fn remember_focus_actions(&mut self, window: &Window, cx: &App) {
         use shellmate_term::view::{SearchDown, SearchUp};
         let actions: [&dyn gpui::Action; 3] = [&ToggleSearch, &SearchUp, &SearchDown];

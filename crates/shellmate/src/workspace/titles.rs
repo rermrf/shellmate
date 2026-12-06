@@ -36,7 +36,7 @@ impl Session {
                 return None;
             }
             let process = terminal.foreground_process();
-            let home = std::env::var_os("HOME").map(PathBuf::from);
+            let home = std::env::home_dir();
             let cwd = process
                 .as_ref()
                 .and_then(|p| p.cwd.as_deref())

@@ -179,10 +179,10 @@ impl Action {
     }
     pub fn shortcut(self) -> &'static str {
         match self {
-            Self::Local => "⌘T",
-            Self::Duplicate => "⇧⌘T",
-            Self::Sidebar => "⌃⌘S",
-            Self::History => "⌘Y",
+            Self::Local => if cfg!(windows) { "Ctrl+Shift+T" } else { "⌘T" },
+            Self::Duplicate => if cfg!(windows) { "Ctrl+Alt+T" } else { "⇧⌘T" },
+            Self::Sidebar => if cfg!(windows) { "Ctrl+Shift+S" } else { "⌃⌘S" },
+            Self::History => if cfg!(windows) { "Ctrl+Shift+Y" } else { "⌘Y" },
             _ => "",
         }
     }

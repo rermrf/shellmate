@@ -85,7 +85,7 @@ async fn run(
                 .as_ref()
                 .or(e.target.cwd.as_ref())
                 .ok_or("目标目录未知，请指定 cwd 绝对路径")?;
-            if !cwd.starts_with('/') || cwd.contains('\0') {
+            if !(if e.binding.local { std::path::Path::new(cwd).is_absolute() } else { cwd.starts_with('/') }) || cwd.contains('\0') {
                 return Err("目标目录必须是绝对路径".into());
             }
             let summary = format!(

@@ -177,12 +177,12 @@ fn open_log_folder(dir: &std::path::Path, open: impl FnOnce(&std::path::Path)) {
 
 pub(crate) fn global_bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("cmd-z", EditUndo, None), KeyBinding::new("cmd-shift-z", EditRedo, None),
-        KeyBinding::new("cmd-x", EditCut, None), KeyBinding::new("cmd-c", EditCopy, None),
-        KeyBinding::new("cmd-v", EditPaste, None), KeyBinding::new("cmd-a", EditSelectAll, None),
-        KeyBinding::new("cmd-h", HideApp, None), KeyBinding::new("alt-cmd-h", HideOthers, None),
-        KeyBinding::new("cmd-m", Minimize, None), KeyBinding::new("ctrl-cmd-f", Fullscreen, None),
-        KeyBinding::new("cmd-q", Quit, None), KeyBinding::new("cmd-shift-w", CloseWindow, None),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-z"), EditUndo, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-shift-z"), EditRedo, None),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-x"), EditCut, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-c"), EditCopy, None),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-v"), EditPaste, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-a"), EditSelectAll, None),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-h"), HideApp, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("alt-cmd-h"), HideOthers, None),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-m"), Minimize, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("ctrl-cmd-f"), Fullscreen, None),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-q"), Quit, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-shift-w"), CloseWindow, None),
     ]
 }
 

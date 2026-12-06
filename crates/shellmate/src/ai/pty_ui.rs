@@ -239,20 +239,10 @@ impl Registry {
                 t.attach(|sink, size| Ok(Box::new(shell.start(sink, size))), cx)
             })
         } else {
-            let shell = std::env::var("SHELL")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "/bin/zsh".into());
+            let shell = shellmate_core::platform::default_shell();
             let program = shellmate_core::Program {
+                args: shellmate_core::platform::command_args(&shell, &request.spec.command),
                 executable: shell.into(),
-                args: vec![
-                    "-lc".into(),
-                    format!(
-                        "cd -- '{}' && {}",
-                        cwd.replace('\'', "'\\''"),
-                        request.spec.command
-                    ),
-                ],
                 cwd: Some(cwd.clone().into()),
                 env: [
                     ("TERM".into(), shellmate_core::Secret::new("xterm-256color")),

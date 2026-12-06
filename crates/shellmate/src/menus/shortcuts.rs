@@ -54,7 +54,7 @@ impl Handler {
 }
 
 /// The keystrokes that work without a binding, and who handles them.
-#[cfg(test)]
+#[cfg(all(test, not(windows)))]
 pub(crate) const MANUAL: &[(&str, Handler)] = &[
     ("cmd-1", Handler::TabNumber), ("cmd-2", Handler::TabNumber), ("cmd-3", Handler::TabNumber),
     ("cmd-4", Handler::TabNumber), ("cmd-5", Handler::TabNumber), ("cmd-6", Handler::TabNumber),
@@ -65,11 +65,31 @@ pub(crate) const MANUAL: &[(&str, Handler)] = &[
     ("alt-up", Handler::TerminalInput), ("alt-down", Handler::TerminalInput),
 ];
 
+#[cfg(all(test, windows))]
+pub(crate) const MANUAL: &[(&str, Handler)] = &[
+    ("ctrl-alt-1", Handler::TabNumber), ("ctrl-alt-2", Handler::TabNumber), ("ctrl-alt-3", Handler::TabNumber),
+    ("ctrl-alt-4", Handler::TabNumber), ("ctrl-alt-5", Handler::TabNumber), ("ctrl-alt-6", Handler::TabNumber),
+    ("ctrl-alt-7", Handler::TabNumber), ("ctrl-alt-8", Handler::TabNumber), ("ctrl-alt-9", Handler::TabNumber),
+    ("home", Handler::TerminalInput), ("end", Handler::TerminalInput), ("ctrl-u", Handler::TerminalInput),
+    ("alt-left", Handler::TerminalInput), ("alt-right", Handler::TerminalInput),
+    ("alt-up", Handler::TerminalInput), ("alt-down", Handler::TerminalInput),
+];
+
 fn bound(label: &'static str, action: &'static dyn Action) -> Row {
     Row { label, keys: Keys::Bound(action) }
 }
 
 fn manual(label: &'static str, shown: &'static [&'static str], keys: &'static [&'static str]) -> Row {
+    #[cfg(windows)]
+    let (label, shown, keys): (_, &[&str], &[&str]) = match label {
+        "切换到第 1–8 个会话" => (label, &["Ctrl+Alt+1–8"], &["ctrl-alt-1", "ctrl-alt-2", "ctrl-alt-3", "ctrl-alt-4", "ctrl-alt-5", "ctrl-alt-6", "ctrl-alt-7", "ctrl-alt-8"]),
+        "切换到最后一个会话" => (label, &["Ctrl+Alt+9"], &["ctrl-alt-9"]),
+        "有续写建议时：上一个／下一个候选" => (label, &["Alt+↑", "Alt+↓"], keys),
+        "光标移到行首、行尾" => (label, &["Home", "End"], &["home", "end"]),
+        "删除整行" => ("删除到行首", &["Ctrl+U"], &["ctrl-u"]),
+        "按词移动；有续写建议时 ⌥→ 接受下一参数" => ("按词移动；有续写建议时 Alt+→ 接受下一参数", &["Alt+←", "Alt+→"], keys),
+        _ => (label, shown, keys),
+    };
     Row { label, keys: Keys::Manual { shown, keys } }
 }
 
@@ -265,6 +285,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn rows_show_the_keys_the_menus_show() {
         let keymap = keymap();

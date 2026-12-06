@@ -8,7 +8,7 @@
 <h1 align="center">Shellmate</h1>
 
 <p align="center">
-  一款为 macOS 打造的原生 SSH 客户端：终端、文件、端口转发、服务器监控和 AI 助手集中在一个窗口里。<br>
+  一款基于 GPUI 的原生 SSH 客户端，支持 macOS 与 Windows：终端、文件、端口转发、服务器监控和 AI 助手集中在一个窗口里。<br>
   基于 Rust 与 <a href="https://github.com/zed-industries/zed/tree/main/crates/gpui">GPUI</a> 编写，完全原生渲染，不依赖 WebView。
 </p>
 
@@ -40,7 +40,7 @@
 | 提醒与恢复 | 后台标签响铃或发出通知（OSC 9 / OSC 777）、本机长命令结束时提醒，Shellmate 不在前台时发系统通知；重启后恢复窗口和标签 |
 | 多窗口 | 标签可拖动排序、拖出成独立窗口、拖进其他窗口合并；连接和终端内容在窗口间移动时保持不断 |
 | 主机管理 | 分组、收藏、最近使用；从 `~/.ssh/config` 导入；主机指纹校验 |
-| 凭据 | 存入 macOS 钥匙串，或主密码加密的本地库（Argon2id + XChaCha20-Poly1305），支持 Touch ID 解锁与闲置自动锁定 |
+| 凭据 | 存入系统凭据存储（macOS 钥匙串 / Windows 凭据管理器），或主密码加密的本地库（Argon2id + XChaCha20-Poly1305），支持 Touch ID 解锁与闲置自动锁定 |
 | 文件 | SFTP 浏览、上传下载队列（可续传）、拖拽、内置文本编辑器（冲突检测、原子保存）、跟随终端目录 |
 | 端口转发 | 本地 / 远程 / 动态（SOCKS5）转发规则，按主机保存，随连接自动启动 |
 | 监控 | Linux 服务器免安装监控：概览、进程、systemd 服务、Docker / Podman；本机 macOS：概览、进程、监听端口、launchd 服务、Docker |
@@ -69,6 +69,14 @@
 3. 之后的版本可以在应用内更新：Shellmate 启动后和每天会自动检查一次（可在「设置 › 软件更新」关闭），也可以在菜单「Shellmate › 检查更新…」手动检查。有新版本时，标签栏右侧会出现提示，点开即可下载并重启更新。
 
 使用 Mosh 需要本机安装 `mosh-client`（例如 `brew install mosh`），远端安装 `mosh-server`。
+
+### Windows（首版）
+
+下载 `Shellmate-<版本>-windows-x64.zip`，解压后打开 `Shellmate.exe`。开发分支的测试包在 Windows 工作流的构建产物中；正式包随后续版本标签发布。界面沿用现有主题与布局，窗口控制位于右上角，支持系统拖动、最大化与关闭确认。
+
+默认使用 PATH 中的 PowerShell 7，否则使用系统 Windows PowerShell。本机复制和粘贴为 `Ctrl+Shift+C` / `Ctrl+Shift+V`，`Ctrl+C`、方向键和 `Ctrl+R` 保留给 Shell。用户配置与主机数据位于 `%LOCALAPPDATA%\Shellmate`，更新时退出程序后解压替换，不会覆盖数据。
+
+Windows 首版覆盖本机终端、SSH/SFTP、端口转发、远程 Linux 监控、串口/Telnet、AI 与独立 PTY。Finder、Touch ID、macOS 菜单栏图标与 macOS 本机监控属于平台专有功能；Windows 本机系统监控和托盘尚未提供。应用内更新检查会指向下载页，首版不自动替换正在运行的 exe。
 
 ## 快速上手
 
@@ -287,6 +295,18 @@ scripts/bundle-macos.sh release --arm64       # 仅 Apple 芯片，复用上一�
 
 签名：钥匙串里有项目的自签名证书「Shellmate Code Signing」时自动用它签名，否则使用临时签名；也可以用 `SIGN_IDENTITY` 指定签名身份。证书的生成、备份、GitHub 配置与更换见 [`docs/signing.md`](docs/signing.md)。
 
+### 在 Windows 构建
+
+安装 Rust MSVC 工具链、Visual Studio 2022 的“使用 C++ 的桌面开发”组件及 Windows SDK（包含 `fxc.exe`），从 Developer PowerShell 执行：
+
+```powershell
+cargo run -p shellmate
+./scripts/build-windows.ps1
+# 输出 target/x86_64-pc-windows-msvc/release/Shellmate-<版本>-windows-x64.zip
+```
+
+Windows CI 会检查所有 target，运行平台测试，再构建便携包。更多实现与验收范围见 [Windows 适配](docs/windows.md)。
+
 ## 开发
 
 ### 目录结构
@@ -325,7 +345,8 @@ SHELLMATE_E2E_KEY=/path/to/key cargo test -p shellmate-sftp --test sftp e2e -- -
 ### 持续集成与发版
 
 - `.github/workflows/ci.yml`：推送到 `main` 和提交 PR 时，在 macOS 上运行 clippy（警告视为错误）与全部测试，并编译访达扩展（Swift，位于 `macos/FinderExtension`，不在 cargo 工作区内，由 `scripts/build-finder-extension.sh` 编译）。
-- `.github/workflows/release.yml`：推送 `v*` 标签（必须与 `Cargo.toml` 中的版本一致）后，编译 Apple 芯片版与 Apple 芯片 + Intel 通用版两个 dmg 及各自的 SHA-256，用仓库 Secrets 中的证书签名并核对它在受信任清单里，然后创建**草稿** Release；确认更新说明后在 GitHub 上手动发布。发布后，已安装的版本就能通过应用内更新收到它。
+- `.github/workflows/windows.yml`：Windows MSVC 严格 Clippy、共享库与 Windows 进程/路径测试、便携包构建。
+- `.github/workflows/release.yml`：推送 `v*` 标签（必须与 `Cargo.toml` 中的版本一致）后，编译 Apple 芯片版与 Apple 芯片 + Intel 通用版两个 dmg、Windows x64 便携 zip 及各自的 SHA-256，用仓库 Secrets 中的证书签名并核对它在受信任清单里，然后创建**草稿** Release；确认更新说明后在 GitHub 上手动发布。发布后，已安装的版本就能通过应用内更新收到它。
 
 发版步骤：
 

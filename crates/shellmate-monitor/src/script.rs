@@ -290,7 +290,7 @@ pub fn new_token() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 

@@ -93,7 +93,7 @@ pub fn init(cx: &mut App) {
     conversation_picker_ui::init(cx);
     // The popover owns focus outside the textarea's Input key context.
     cx.bind_keys([KeyBinding::new("escape", input::Escape, Some(CONTEXT_POPOVER_KEYS))]);
-    cx.bind_keys([KeyBinding::new("escape",input::Escape,Some("AiChildThread")),KeyBinding::new("cmd-enter",interaction_ui::SendNow,Some("AiChildThread"))]);
+    cx.bind_keys([KeyBinding::new("escape",input::Escape,Some("AiChildThread")),KeyBinding::new(shellmate_core::platform::shortcut("cmd-enter"),interaction_ui::SendNow,Some("AiChildThread"))]);
 }
 pub struct SessionContext {
     pub session: Option<usize>,

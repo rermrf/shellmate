@@ -66,11 +66,13 @@ impl FilesPanel {
 
     fn render_breadcrumbs(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
         let mut crumbs=self.model.crumbs();
-        let home = self.local_home().and_then(std::path::Path::to_str)
+        let local_home = self.local_home().map(shellmate_core::platform::native_path);
+        let home = local_home.as_deref()
             .and_then(|home| crumbs.iter().position(|(_, dir)| dir == home).map(|index| (index, home.to_owned())));
         let (root_label,root_dir) = if let Some((index,home)) = home {
-            crumbs.drain(..=index); ("~",home)
-        } else { ("/","/".to_owned()) };
+            crumbs.drain(..=index); ("~".to_owned(),home)
+        } else if cfg!(windows) && self.is_local() && !crumbs.is_empty() { crumbs.remove(0) }
+        else { ("/".to_owned(),"/".to_owned()) };
         let full=self.model.cwd().to_string();
         let collapsed=full.chars().count()>38 || crumbs.len()>4;
         let piece=|index:usize,label:String,dir:String,strong:bool,cx:&mut Context<Self>| {
@@ -81,7 +83,7 @@ impl FilesPanel {
                 .child(div().truncate().child(label)).on_click(cx.listener(move |this,_,_,cx|this.go_to(&dir,cx)))
         };
         let mut path=div().flex().flex_1().min_w_0().items_center().gap(px(4.)).whitespace_nowrap().font_family(MONO_FONT).text_size(px(13.))
-            .child(piece(0,root_label.into(),root_dir,crumbs.is_empty(),cx));
+            .child(piece(0,root_label,root_dir,crumbs.is_empty(),cx));
         if collapsed && !crumbs.is_empty() {
             let entries=crumbs.clone();let this=cx.entity().downgrade();
             path=path.child(Button::new("hidden-path").ghost().compact().label("…").tooltip(full)
@@ -347,7 +349,7 @@ impl FilesPanel {
         let is_entry = matches!(row, Row::Entry(_));
         let actions = match row {
             Row::Entry(entry) if self.is_local() && selected && editing.is_none() => Some(div().flex().flex_none().gap(px(2.)).children([
-                ("row-finder", "在 Finder 中显示", Lucide::FolderOpen, MenuAction::Finder),
+                ("row-finder", if cfg!(windows) { "在资源管理器中显示" } else { "在 Finder 中显示" }, Lucide::FolderOpen, MenuAction::Finder),
                 ("row-default", "用默认应用打开", Lucide::ExternalLink, MenuAction::DefaultApp),
                 ("row-copy", "拷贝路径", Lucide::Copy, MenuAction::CopyPath),
             ].into_iter().map(|(id, label, icon, action)| {
@@ -774,12 +776,12 @@ impl FilesPanel {
                         .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)))
                         .child(item("menu-open", open_label, MenuAction::Open, open_enabled, false, cx))
                         .when(!self.is_local(), |menu| menu.child(item("menu-download", "下载", MenuAction::Download, ops, false, cx)))
-                        .when(self.is_local(), |menu| menu.child(item("menu-finder", "在 Finder 中显示", MenuAction::Finder, ops, false, cx))
+                        .when(self.is_local(), |menu| menu.child(item("menu-finder", if cfg!(windows) { "在资源管理器中显示" } else { "在 Finder 中显示" }, MenuAction::Finder, ops, false, cx))
                             .child(item("menu-default", "用默认应用打开", MenuAction::DefaultApp, ops, false, cx)))
                         .child(item("menu-rename", "重命名", MenuAction::Rename, ops, false, cx))
                         .child(item("menu-copy", if self.is_local() { "拷贝路径" } else { "复制路径" }, MenuAction::CopyPath, true, false, cx))
                         .child(item("menu-perm", "修改权限", MenuAction::Permissions, grid, false, cx))
-                        .child(item("menu-delete", if self.is_local() { "移到废纸篓" } else { "删除" }, MenuAction::Delete, ops, true, cx)),
+                        .child(item("menu-delete", if self.is_local() { if cfg!(windows) { "移到回收站" } else { "移到废纸篓" } } else { "删除" }, MenuAction::Delete, ops, true, cx)),
                 ),
             )
             .with_priority(2)

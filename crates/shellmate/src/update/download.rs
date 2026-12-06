@@ -14,12 +14,7 @@ use tokio::{
 use super::release::{Asset, Checksum, checksum_file};
 
 pub fn directory() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("SHELLMATE_CACHE_DIR") {
-        return Ok(path.into());
-    }
-    Ok(std::env::home_dir()
-        .context("找不到用户缓存目录")?
-        .join("Library/Caches/Shellmate/Updates"))
+    shellmate_core::platform::cache_dir().context("找不到用户缓存目录")
 }
 
 pub async fn checksum(client: &Client, source: Checksum, name: &str) -> Result<[u8; 32]> {
@@ -110,13 +105,13 @@ async fn transfer(
         "安装包名称无效"
     );
     let expected = checksum(client, source, &asset.name).await?;
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    #[cfg(unix)] use std::os::unix::fs::DirBuilderExt;
+    let mut builder=fs::DirBuilder::new();builder.recursive(true);
+    #[cfg(unix)] builder.mode(0o700);
+    builder.create(dir)
         .context("无法创建更新缓存目录")?;
-    let lock = fs::File::open(dir).context("无法打开更新缓存目录")?;
+    #[cfg(unix)] let lock = fs::File::open(dir).context("无法打开更新缓存目录")?;
+    #[cfg(windows)] let lock = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("update.lock")).context("无法打开更新缓存锁")?;
     let mut attempts = 0;
     loop {
         match lock.try_lock() {

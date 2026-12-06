@@ -35,7 +35,11 @@ pub const CONTEXT: &str = "FilesPanel";
 const CWD_IDLE: std::time::Duration = std::time::Duration::from_millis(300);
 
 /// The keystrokes of the panel (each is bound to the action of the same row in [`init`]).
+#[cfg(not(windows))]
 pub const KEYS: [&str; 6] = ["up", "down", "enter", "cmd-up", "cmd-backspace", "escape"];
+
+#[cfg(windows)]
+pub const KEYS: [&str; 6] = ["up", "down", "enter", "alt-up", "delete", "escape"];
 
 actions!(files, [FilesPrevious, FilesNext, FilesOpen, FilesParent, FilesDelete, FilesEscape]);
 
@@ -219,6 +223,7 @@ impl FilesPanel {
     pub fn is_local(&self) -> bool { self.local_home().is_some() }
 
     pub fn set_local(&mut self, home: PathBuf) {
+        self.model.local = true;
         self.session = Some(FileSource::Local(Arc::new(LocalFs::new(home))));
     }
 
@@ -890,9 +895,7 @@ impl FilesPanel {
 
     pub(super) fn path_action(&self, action: MenuAction, path: &str, window: &mut Window, cx: &mut Context<Self>) {
         match action {
-            MenuAction::Finder => if let Some(url) = objc2_foundation::NSURL::from_file_path(path) {
-                objc2_app_kit::NSWorkspace::sharedWorkspace().activateFileViewerSelectingURLs(&objc2_foundation::NSArray::from_retained_slice(&[url]));
-            },
+            MenuAction::Finder => cx.reveal_path(std::path::Path::new(path)),
             MenuAction::DefaultApp => cx.open_with_system(path.as_ref()),
             MenuAction::CopyPath => {
                 cx.write_to_clipboard(ClipboardItem::new_string(path.to_owned()));

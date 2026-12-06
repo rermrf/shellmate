@@ -29,6 +29,7 @@ use crate::theme::{self, ActivePalette, CARD_RADIUS};
 use crate::ui::{SegmentItem, card_shadow, dot, item_shadow, segmented, toolbar_button, window_drag_area};
 
 mod attention;
+#[cfg(windows)] mod window_controls;
 mod files;
 pub(crate) mod hub;
 mod transfer;
@@ -102,31 +103,31 @@ pub fn init(cx: &mut App) {
 pub(crate) fn bindings() -> Vec<KeyBinding> {
     use crate::menus::*;
     vec![
-        KeyBinding::new("cmd-t", NewLocalTerminal, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-n", NewWindow, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-t", DuplicateSession, Some(CONTEXT)),
-        KeyBinding::new("cmd-w", CloseTab, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-]", NextTab, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-[", PreviousTab, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-t"), NewLocalTerminal, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-shift-n"), NewWindow, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-shift-t"), DuplicateSession, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-w"), CloseTab, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-shift-]"), NextTab, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-shift-["), PreviousTab, Some(CONTEXT)),
         KeyBinding::new("ctrl-tab", NextTab, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-tab", PreviousTab, Some(CONTEXT)),
-        KeyBinding::new("cmd-ctrl-s", ToggleSidebar, Some(CONTEXT)),
-        KeyBinding::new("cmd-k", OpenPalette, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-ctrl-s"), ToggleSidebar, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-k"), OpenPalette, Some(CONTEXT)),
         // ⌃R stays with the shell's reverse search; the app's history has its own key.
-        KeyBinding::new("cmd-y", History, Some(CONTEXT)),
-        KeyBinding::new("cmd-,", Settings, Some(CONTEXT)),
-        KeyBinding::new("cmd-n", NewConnection, Some(CONTEXT)),
-        KeyBinding::new("cmd-d", ToggleSplit, Some(CONTEXT)),
-        KeyBinding::new("alt-cmd-1", ShowTerminal, Some(CONTEXT)),
-        KeyBinding::new("alt-cmd-2", ShowFiles, Some(CONTEXT)),
-        KeyBinding::new("alt-cmd-3", ShowForward, Some(CONTEXT)),
-        KeyBinding::new("alt-cmd-4", ShowMonitor, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-y"), History, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-,"), Settings, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-n"), NewConnection, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-d"), ToggleSplit, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("alt-cmd-1"), ShowTerminal, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("alt-cmd-2"), ShowFiles, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("alt-cmd-3"), ShowForward, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("alt-cmd-4"), ShowMonitor, Some(CONTEXT)),
         // The menu shows the first key of an action: ⌘= is the one without Shift, ⌘+ is the same key with it.
-        KeyBinding::new("cmd-=", IncreaseFontSize, Some(CONTEXT)),
-        KeyBinding::new("cmd-+", IncreaseFontSize, Some(CONTEXT)),
-        KeyBinding::new("cmd--", DecreaseFontSize, Some(CONTEXT)),
-        KeyBinding::new("cmd-0", ResetFontSize, Some(CONTEXT)),
-        KeyBinding::new("cmd-/", ShowShortcuts, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-="), IncreaseFontSize, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-+"), IncreaseFontSize, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd--"), DecreaseFontSize, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-0"), ResetFontSize, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-/"), ShowShortcuts, Some(CONTEXT)),
     ]
 }
 
@@ -950,7 +951,7 @@ impl Workspace {
         let pill_width = pill.as_ref().map_or(0., |label| {
             8. + 24. + AppIcon::Shield.size() + 6. + measure(label, 12.5, FontWeight::SEMIBOLD, window)
         });
-        let toolbar_width = 32. + pill_width
+        let toolbar_width = if cfg!(windows) { 138. } else { 0. } + 32. + pill_width
             + [("广播", 15.), ("AI", 14.), ("快捷命令", 14.)]
                 .iter()
                 .map(|(label, icon)| 24. + icon + 6. + measure(label, 12.5, FontWeight::SEMIBOLD, window))
@@ -1015,7 +1016,7 @@ impl Workspace {
                 }))
         });
 
-        let new_tab_tip = if self.active.is_some() { "复制当前会话 ⇧⌘T" } else { "新建本机终端 ⌘T" };
+        let new_tab_tip = if self.active.is_some() { if cfg!(windows) { "复制当前会话 Ctrl+Alt+T" } else { "复制当前会话 ⇧⌘T" } } else { if cfg!(windows) { "新建本机终端 Ctrl+Shift+T" } else { "新建本机终端 ⌘T" } };
         let new_tab = div()
             .id("new-tab")
             .size(px(crate::tabs::PLUS_WIDTH))
@@ -1139,7 +1140,7 @@ impl Workspace {
         let session = self.active.and_then(|ix| self.sessions.get(ix));
         let (title, subtitle) = match session {
             Some(s) => (s.title.clone(), self.session_subtitle(s, cx)),
-            None => ("没有打开的会话".into(), "从左侧选择主机，或按 ⌘T 打开本机终端".to_string()),
+            None => ("没有打开的会话".into(), (if cfg!(windows) { "从左侧选择主机，或按 Ctrl+Shift+T 打开本机终端" } else { "从左侧选择主机，或按 ⌘T 打开本机终端" }).to_string()),
         };
         let active_panel = session.map(|s| s.panel);
         let items = Panel::ALL
@@ -1313,10 +1314,10 @@ impl Workspace {
                     .child(pill("logs", "记录", "会话记录与回放", true).on_click(cx.listener(|this,_,w,cx|this.open_records(None,false,w,cx))))
                     .child(pill("command-records","本次执行","当前终端的命令、状态与用时",true).on_click(cx.listener(|this,_,w,cx|this.open_command_records(w,cx))))
                     .child(
-                        pill("history", "历史 ⌘Y", "跨主机命令历史", true)
+                        pill("history", if cfg!(windows) { "历史 Ctrl+Shift+Y" } else { "历史 ⌘Y" }, "跨主机命令历史", true)
                             .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),
                     )
-                    .child(pill("search", "搜索 ⌘F", "在输出中搜索", true).on_click(move |_, window, cx| {
+                    .child(pill("search", if cfg!(windows) { "搜索 Ctrl+Shift+F" } else { "搜索 ⌘F" }, "在输出中搜索", true).on_click(move |_, window, cx| {
                         view.update(cx, |v, cx| {
                             window.focus(&v.focus_handle(cx), cx);
                             v.toggle_search(&ToggleSearch, window, cx);
@@ -1345,7 +1346,7 @@ impl Workspace {
             .child(
                 Button::new("open-local")
                     .primary()
-                    .label("打开本机终端  ⌘T")
+                    .label(if cfg!(windows) { "打开本机终端  Ctrl+Shift+T" } else { "打开本机终端  ⌘T" })
                     .on_click(cx.listener(|this, _, window, cx| this.open_local(window, cx))),
             )
     }
@@ -1432,7 +1433,11 @@ impl Render for Workspace {
                     .flex_col()
                     .pr(px(12.))
                     .pb(px(12.))
-                    .child(self.render_tab_bar(_window,cx))
+                    .child(div().relative().when(cfg!(windows), |d| d.pr(px(138.))).child(self.render_tab_bar(_window,cx))
+                        .map(|d| {
+                            #[cfg(windows)] { d.child(window_controls::render(_window, cx)) }
+                            #[cfg(not(windows))] { d }
+                        }))
                     .child(self.render_header(cx))
                     .child(
                         div().flex_1().min_h_0().flex().child(body).children(self.drawer_slot(ai_width, cx)),
@@ -1478,7 +1483,7 @@ impl Render for Workspace {
 /// The number (1–9) of the tab a ⌘-digit keystroke selects.
 pub(crate) fn tab_number(keystroke: &gpui::Keystroke) -> Option<usize> {
     let m = &keystroke.modifiers;
-    if !m.platform || m.control || m.alt || m.shift {
+    if if cfg!(windows) { !m.alt || !m.control || m.platform || m.shift } else { !m.platform || m.control || m.alt || m.shift } {
         return None;
     }
     keystroke.key.parse::<usize>().ok().filter(|n| (1..=9).contains(n))
@@ -1500,14 +1505,15 @@ fn session_dot(session: &Session, p: &theme::Palette) -> gpui::Hsla {
 }
 
 fn user_at_host() -> String {
-    let user = std::env::var("USER").unwrap_or_else(|_| "user".into());
-    let mut buf = [0u8; 256];
-    // SAFETY: buffer is valid for its length; gethostname NUL-terminates on success.
-    let host = if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
-        let end = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
-        String::from_utf8_lossy(&buf[..end]).trim_end_matches(".local").to_string()
-    } else {
-        "localhost".into()
+    let user = std::env::var(if cfg!(windows) { "USERNAME" } else { "USER" }).unwrap_or_else(|_| "user".into());
+    #[cfg(windows)] let host=std::env::var("COMPUTERNAME").unwrap_or_else(|_|"localhost".into());
+    #[cfg(unix)] let host = {
+        let mut buf = [0u8; 256];
+        // SAFETY: buffer is valid for its length.
+        if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {
+            let end=buf.iter().position(|b|*b==0).unwrap_or(buf.len());
+            String::from_utf8_lossy(&buf[..end]).trim_end_matches(".local").to_string()
+        } else { "localhost".into() }
     };
     format!("{user}@{host}")
 }
@@ -1523,7 +1529,7 @@ fn local_terminal_summary<'a>(shell: &str, kinds: impl IntoIterator<Item = &'a S
 
 /// Abbreviates `$HOME` to `~`.
 fn tilde(path: &Path) -> String {
-    match std::env::var_os("HOME").map(std::path::PathBuf::from) {
+    match std::env::home_dir() {
         Some(home) if path.starts_with(&home) => {
             let rest = path.strip_prefix(&home).unwrap_or(path);
             if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", rest.display()) }

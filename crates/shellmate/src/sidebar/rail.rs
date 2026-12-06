@@ -82,7 +82,7 @@ impl Sidebar {
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> gpui::Div {
         let p = cx.palette().clone();
         let local_on = self.active == Active::Local;
-        let local = key("rail-local", AppIcon::LocalTerminal, 17., local_on, "本机终端 ⌘T", &p)
+        let local = key("rail-local", AppIcon::LocalTerminal, 17., local_on, if cfg!(windows) { "本机终端 Ctrl+Shift+T" } else { "本机终端 ⌘T" }, &p)
             .children(
                 self.local_alive
                     .then(|| div().absolute().right(px(7.)).bottom(px(6.)).size(px(6.)).rounded_full().bg(p.ok)),
@@ -106,7 +106,7 @@ impl Sidebar {
             // The traffic lights are the window's own, at the same place as with the sidebar open.
             .child(window_drag_area(div().id("rail-drag")).w_full().h(px(26.)))
             .child(
-                key("rail-expand", AppIcon::Sidebar, 16., true, "展开侧边栏 ⌃⌘S", &p)
+                key("rail-expand", AppIcon::Sidebar, 16., true, if cfg!(windows) { "展开侧边栏 Ctrl+Shift+S" } else { "展开侧边栏 ⌃⌘S" }, &p)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleSidebar))),
             )
             .child(
@@ -115,7 +115,7 @@ impl Sidebar {
                     .flex_col()
                     .gap(px(2.))
                     .child(
-                        key("rail-search", AppIcon::Search, 15., false, "命令面板 ⌘K", &p)
+                        key("rail-search", AppIcon::Search, 15., false, if cfg!(windows) { "命令面板 Ctrl+Shift+K" } else { "命令面板 ⌘K" }, &p)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::SearchHosts))),
                     )
                     .child(

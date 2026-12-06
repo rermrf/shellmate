@@ -24,7 +24,7 @@ enum Close {
 }
 
 fn close_behavior(prefs: &Preferences) -> Close {
-    if prefs.get(Preference::QuitOnWindowClose) {
+    if cfg!(windows) || prefs.get(Preference::QuitOnWindowClose) {
         Close::Quit
     } else if prefs.get(Preference::ShowStatusIcon) {
         Close::HideAsAccessory

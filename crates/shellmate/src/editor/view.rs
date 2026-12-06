@@ -27,7 +27,7 @@ pub const CONTEXT: &str = "Editor";
 actions!(editor, [EditorSave]);
 
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-s", EditorSave, Some(CONTEXT))]);
+    cx.bind_keys([KeyBinding::new(shellmate_core::platform::shortcut("cmd-s"), EditorSave, Some(CONTEXT))]);
 }
 
 /// What the editor tells the window.
@@ -602,7 +602,7 @@ impl Render for FileEditor {
                             .on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx))),
                     )
                     .child(
-                        button("editor-save", if self.local { "保存 ⌘S" } else { "保存并上传 ⌘S" }, true)
+                        button("editor-save", match (self.local, cfg!(windows)) { (true, true) => "保存 Ctrl+S", (false, true) => "保存并上传 Ctrl+S", (true, false) => "保存 ⌘S", (false, false) => "保存并上传 ⌘S" }, true)
                             .when(saving, |d| d.opacity(0.5).cursor_not_allowed())
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),

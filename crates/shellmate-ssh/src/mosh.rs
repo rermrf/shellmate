@@ -69,8 +69,8 @@ pub fn find_client() -> Result<PathBuf, String> {
     )
 }
 fn is_executable(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::metadata(path).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0) }
+    #[cfg(windows)] { path.is_file() && path.extension().is_some_and(|e|e.eq_ignore_ascii_case("exe")) }
 }
 /// Select a server-installed UTF-8 locale, preserving its exact spelling.
 pub fn select_locale(output: &str) -> Result<String, String> {

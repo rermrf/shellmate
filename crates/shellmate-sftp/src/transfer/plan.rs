@@ -1,7 +1,8 @@
 //! What an item is going to transfer: the selection walked into a list of directories and files.
 
-use std::os::unix::fs::MetadataExt as _;
+
 use std::path::{Path, PathBuf};
+use shellmate_core::platform::windows_name_supported;
 
 use super::{Skipped, TransferFailure};
 use crate::entry::EntryKind;
@@ -154,7 +155,7 @@ fn local_entry(top: usize, rel: Vec<String>, local: &Path, metadata: &std::fs::M
         rel,
         dir,
         size: if dir { 0 } else { metadata.len() },
-        mode: metadata.mode() & 0o777,
+        mode: shellmate_core::platform::mode(metadata) & 0o777,
         local: Some(local.to_path_buf()),
     }
 }
@@ -197,6 +198,13 @@ fn walk_local_dir(dir: &Path, top: usize, rel: &mut Vec<String>, walked: &mut Wa
 
 // ---- the server -----------------------------------------------------------------------------------
 
+/// A remote POSIX name must remain one ordinary component on the destination OS.
+/// In particular, Windows backslashes, drive prefixes and NTFS streams are not names.
+fn local_name_supported(name: &str) -> bool {
+    !name.is_empty() && !matches!(name, "." | "..") && !name.contains(['/', '\0'])
+        && (!cfg!(windows) || windows_name_supported(name))
+}
+
 /// Walks files and directories on the server, like [`walk_local`].
 pub(crate) async fn walk_remote(session: &SftpSession, selection: &[String]) -> Walked {
     let mut walked = Walked::default();
@@ -205,6 +213,10 @@ pub(crate) async fn walk_remote(session: &SftpSession, selection: &[String]) -> 
             walked.fail(source.clone(), "无法确定名称");
             continue;
         };
+        if !local_name_supported(name) {
+            walked.fail(source.clone(), "名称不受本机文件系统支持，请先在远程重命名");
+            continue;
+        }
         let entry = match session.stat(source).await {
             Ok(entry) => entry,
             Err(err) => {
@@ -255,6 +267,10 @@ fn walk_remote_dir<'a>(
             }
         };
         for child in children {
+            if !local_name_supported(&child.name) {
+                walked.fail(child.path, "名称不受本机文件系统支持，请先在远程重命名");
+                continue;
+            }
             let mut below = rel.clone();
             below.push(child.name.clone());
             let entry = |dir: bool| PlanEntry {
@@ -278,7 +294,7 @@ fn walk_remote_dir<'a>(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::{PermissionsExt as _, symlink};
 
@@ -398,5 +414,23 @@ mod tests {
         assert_eq!(plan.tops.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["a.txt", "c.txt"]);
         assert_eq!(plan.entries.iter().map(|e| e.top).collect::<Vec<_>>(), [0, 1]);
         assert_eq!((plan.total_files, plan.total_bytes), (2, 3));
+    }
+}
+
+#[cfg(test)]
+mod name_tests {
+    use super::*;
+    #[test]
+    fn downloads_cannot_escape_or_alias_a_windows_destination() {
+        for name in ["..", "../out", r"..\out", r"C:\out", "C:out", r"\server\share", "data:stream", "NUL.txt", "con", "COM¹.log", "LPT9", "con .txt", "file.", "file ", "a?b", "a\0b"] {
+            assert!(!windows_name_supported(name), "{name}");
+        }
+        for name in ["报告.txt", "space here", "COM10.txt", ".git", "console.log"] {
+            assert!(windows_name_supported(name), "{name}");
+            assert!(local_name_supported(name), "{name}");
+        }
+        if !cfg!(windows) {
+            assert!(local_name_supported(r"a\b:c"), "POSIX names stay valid on Unix");
+        }
     }
 }

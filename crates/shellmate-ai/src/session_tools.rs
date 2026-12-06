@@ -51,6 +51,10 @@ impl CommandSnapshot{
         }
     }
 }
+/// Tool schemas accept either OS syntax; the resolved target validates its own dialect.
+fn absolute_directory(path:&str)->bool {
+    path.starts_with('/') || (path.as_bytes().get(1)==Some(&b':') && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && matches!(path.as_bytes().get(2),Some(b'/'|b'\\'))) || path.starts_with(r"\\")
+}
 #[cfg(test)]
 mod command_snapshot_tests{
     use super::*;
@@ -166,12 +170,12 @@ fn wait_timeout() -> u64 {
 pub fn parse(name: &str, value: serde_json::Value) -> Result<Request, String> {
     if name == "open_terminal" {
         let a: Open=serde_json::from_value(value).map_err(|e|e.to_string())?;
-        if a.session_id.is_empty()||a.purpose.trim().is_empty()||a.purpose.len()>2000||a.cwd.as_ref().is_some_and(|s|!s.starts_with('/')||s.contains('\0')||s.len()>4096){return Err("需要有效终端引用、目的和绝对目录".into());}
+        if a.session_id.is_empty()||a.purpose.trim().is_empty()||a.purpose.len()>2000||a.cwd.as_ref().is_some_and(|s|!absolute_directory(s)||s.contains('\0')||s.len()>4096){return Err("需要有效终端引用、目的和绝对目录".into());}
         return Ok(Request::Open(a));
     }
     if name == "create_terminal" {
         let a:Create=serde_json::from_value(value).map_err(|_|"创建终端参数无效")?;
-        if a.session_id.is_empty()||a.command.trim().is_empty()||a.command.len()>16384||a.command.contains('\0')||a.purpose.trim().is_empty()||a.purpose.len()>2000||!valid_size(a.columns,a.rows)||a.cwd.as_ref().is_some_and(|p|!p.starts_with('/')||p.contains('\0')){return Err("需要有效目标、命令和目的；目录使用绝对路径，尺寸为 20–240 列、5–100 行".into());}
+        if a.session_id.is_empty()||a.command.trim().is_empty()||a.command.len()>16384||a.command.contains('\0')||a.purpose.trim().is_empty()||a.purpose.len()>2000||!valid_size(a.columns,a.rows)||a.cwd.as_ref().is_some_and(|p|!absolute_directory(p)||p.contains('\0')){return Err("需要有效目标、命令和目的；目录使用绝对路径，尺寸为 20–240 列、5–100 行".into());}
         return Ok(Request::Create(a));
     }
     if name == "manage_terminal" {

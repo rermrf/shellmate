@@ -1085,7 +1085,7 @@ fn date(seconds: i64) -> String {
     let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
     let t = seconds as libc::time_t;
     unsafe {
-        if libc::localtime_r(&t, tm.as_mut_ptr()).is_null() {
+        if shellmate_core::platform::localtime_r(&t, tm.as_mut_ptr()).is_null() {
             return "backup".into();
         }
         let tm = tm.assume_init();

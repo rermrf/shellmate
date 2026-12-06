@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Cold panel latency against the two real OpenSSH fixtures. From the workspace root:
 //!
 //! ```sh

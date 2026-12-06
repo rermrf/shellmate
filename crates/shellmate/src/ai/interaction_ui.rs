@@ -3,7 +3,7 @@ use shellmate_ai::interaction::{Intent, Phase};
 actions!(live_interaction, [SendNow]);
 pub(super) fn init(cx: &mut App) {
     cx.bind_keys([KeyBinding::new(
-        "cmd-enter",
+        shellmate_core::platform::shortcut("cmd-enter"),
         SendNow,
         Some("AiLiveInteraction"),
     )]);

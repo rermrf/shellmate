@@ -260,7 +260,7 @@ fn timestamp() -> String {
     let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
     // localtime_r writes only our own stack allocation.
     let tm = unsafe {
-        if libc::localtime_r(&secs, tm.as_mut_ptr()).is_null() {
+        if shellmate_core::platform::localtime_r(&secs, tm.as_mut_ptr()).is_null() {
             return "00:00:00.000".into();
         }
         tm.assume_init()

@@ -54,12 +54,12 @@ pub fn init(cx: &mut App) {
 
 pub fn bindings() -> Vec<KeyBinding> {
     vec![
-        KeyBinding::new("cmd-c", Copy, Some(CONTEXT)),
-        KeyBinding::new("cmd-v", Paste, Some(CONTEXT)),
-        KeyBinding::new("cmd-a", SelectAll, Some(CONTEXT)),
-        KeyBinding::new("cmd-f", ToggleSearch, Some(CONTEXT)),
-        KeyBinding::new("cmd-g", SearchUp, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-g", SearchDown, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-c"), Copy, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-v"), Paste, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-a"), SelectAll, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-f"), ToggleSearch, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-g"), SearchUp, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-shift-g"), SearchDown, Some(CONTEXT)),
         KeyBinding::new("escape", CloseSearch, Some("TerminalSearch")),
         // gpui-kit's Root binds tab/shift-tab to focus navigation, and bindings
         // win over key_down listeners, so the shell would never see Tab
@@ -68,9 +68,9 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-tab", SendBackTab, Some(CONTEXT)),
         KeyBinding::new("shift-pageup", ScrollPageUp, Some(CONTEXT)),
         KeyBinding::new("shift-pagedown", ScrollPageDown, Some(CONTEXT)),
-        KeyBinding::new("cmd-home", ScrollToTop, Some(CONTEXT)),
-        KeyBinding::new("cmd-end", ScrollToBottom, Some(CONTEXT)),
-        KeyBinding::new("cmd-shift-space",ToggleSuggestions,Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-home"), ScrollToTop, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-end"), ScrollToBottom, Some(CONTEXT)),
+        KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-shift-space"),ToggleSuggestions,Some(CONTEXT)),
     ]
 }
 

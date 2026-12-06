@@ -7,7 +7,8 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-#[path = "memory_fs.rs"]
+#[cfg_attr(unix, path = "memory_fs.rs")]
+#[cfg_attr(windows, path = "memory_fs_windows.rs")]
 mod disk;
 
 pub const FILE_BYTES: usize = 64 * 1024;
@@ -403,11 +404,11 @@ fn local_time(time: SystemTime) -> String {
     // SAFETY: localtime_r writes to our valid tm and strftime writes at most buffer.len().
     unsafe {
         let mut tm = std::mem::zeroed::<libc::tm>();
-        if libc::localtime_r(&seconds, &mut tm).is_null() {
+        if crate::platform::localtime_r(&seconds, &mut tm).is_null() {
             return String::new();
         }
         let mut buffer = [0u8; 64];
-        let n = libc::strftime(
+        let n = crate::platform::strftime(
             buffer.as_mut_ptr().cast(),
             buffer.len(),
             c"%Y-%m-%dT%H:%M:%S%z".as_ptr(),

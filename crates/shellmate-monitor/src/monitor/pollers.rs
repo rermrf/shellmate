@@ -614,7 +614,7 @@ pub(super) fn follow(inner: &Arc<Inner>, command: String) -> Follow {
     Follow { events: rx, _task: AbortOnDrop(task) }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use crate::docker::ContainerState;

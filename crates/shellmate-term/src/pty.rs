@@ -35,16 +35,13 @@ impl Default for PtyOptions {
 
 impl PtyOptions {
     pub fn shell_path(&self) -> String {
-        self.shell
-            .clone()
-            .or_else(|| std::env::var("SHELL").ok().filter(|s| !s.is_empty()))
-            .unwrap_or_else(|| "/bin/zsh".to_string())
+        self.shell.clone().unwrap_or_else(shellmate_core::platform::default_shell)
     }
 
     /// Display form, e.g. `/bin/zsh -l`.
     pub fn command_line(&self) -> String {
         let shell = self.shell_path();
-        if self.login {
+        if shellmate_core::platform::shell_login(&shell, self.login) {
             format!("{shell} -l")
         } else {
             shell
@@ -53,6 +50,8 @@ impl PtyOptions {
 }
 
 pub struct LocalPty {
+    #[cfg(windows)]
+    job: shellmate_core::platform::windows::Job,
     owned_program: bool,
     running: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pid: Option<u32>,
@@ -77,10 +76,10 @@ impl LocalPty {
         let integration = Self::integrate(&mut cmd, options.login).unwrap_or_else(|_| {
             log::warn!("shell integration startup unavailable; using ordinary shell"); None
         });
-        if integration.is_none() && options.login {
+        if integration.is_none() && shellmate_core::platform::shell_login(&options.shell_path(), options.login) {
             cmd.arg("-l");
         }
-        let home = std::env::var_os("HOME").map(PathBuf::from);
+        let home = std::env::home_dir();
         if let Some(cwd) = options.cwd.clone().or(home) {
             cmd.cwd(cwd);
         }
@@ -100,6 +99,15 @@ impl LocalPty {
 
     fn integrate(cmd: &mut CommandBuilder, login: bool) -> std::io::Result<Option<shellmate_core::shell_integration::StartupFiles>> {
         let name = cmd.get_argv().first().and_then(|p|std::path::Path::new(p).file_name()).and_then(|n|n.to_str()).unwrap_or("");
+        if shellmate_core::platform::shell_kind(name) == shellmate_core::platform::Shell::PowerShell {
+            cmd.arg("-NoLogo");
+            if cmd.get_env("SHELLMATE_SHELL_INTEGRATION")==Some(std::ffi::OsStr::new("0")) { return Ok(None); }
+            let files=shellmate_core::shell_integration::StartupFiles::create()?;
+            cmd.args(["-ExecutionPolicy", "Bypass", "-NoExit", "-Command"]);
+            // Dot-source after normal profiles; do not redirect PSReadLine history.
+            cmd.arg(format!(". '{}'", files.path().join("powershell.ps1").to_string_lossy().replace('\'', "''")));
+            return Ok(Some(files));
+        }
         if !matches!(name,"zsh"|"bash") || cmd.get_env("SHELLMATE_SHELL_INTEGRATION")==Some(std::ffi::OsStr::new("0")) { return Ok(None); }
         let zsh=name=="zsh";
         let files=shellmate_core::shell_integration::StartupFiles::create()?;
@@ -162,10 +170,20 @@ impl LocalPty {
             .context("无法设置 PTY 大小")?;
         let mut reader = pair.master.try_clone_reader().context("clone pty reader")?;
         let writer = pair.master.take_writer().context("take pty writer")?;
+        #[cfg(windows)]
+        let job = shellmate_core::platform::windows::Job::new()?;
         let mut child = pair
             .slave
             .spawn_command(cmd)
             .map_err(|_| anyhow::anyhow!("无法启动终端进程，请检查程序路径和权限"))?;
+        #[cfg(windows)]
+        {
+            let assigned = child.process_id().ok_or_else(|| std::io::Error::other("终端进程没有 PID"))
+                .and_then(|pid| job.assign_pid(pid));
+            if let Err(err) = assigned {
+                let _ = child.kill(); let _ = child.wait(); return Err(err.into());
+            }
+        }
         drop(pair.slave);
         let pid = child.process_id();
         let running=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -206,6 +224,7 @@ impl LocalPty {
             return Err(e.into());
         }
         Ok(Self {
+            #[cfg(windows)] job,
             _integration:None,
             owned_program:false,
             running,
@@ -273,6 +292,7 @@ impl TerminalBackend for LocalPty {
 
     fn close(&mut self) {
         if !self.running.swap(false,std::sync::atomic::Ordering::AcqRel){return;}
+        #[cfg(unix)]
         if self.owned_program && let Some(pid)=self.pid {
             // portable-pty creates a new session for this child. Never signal a
             // process group outside that owned session (including our own UI).
@@ -284,14 +304,15 @@ impl TerminalBackend for LocalPty {
                 }
             }
         }
+        #[cfg(windows)] self.job.terminate();
         let _ = self.killer.kill();
     }
 
     /// The process currently in the foreground of the terminal (the shell
     /// itself when idle, `vim`/`ssh`/... while they run).
     fn foreground_process(&self) -> Option<ProcessInfo> {
-        let pid = self.master.process_group_leader()?;
-        process_info(pid)
+        #[cfg(unix)] { let pid = self.master.process_group_leader()?; process_info(pid) }
+        #[cfg(windows)] { None }
     }
 
     fn close_activity(&self) -> shellmate_core::io::CloseActivity {
@@ -344,12 +365,15 @@ pub fn process_cwd(pid: i32) -> Option<PathBuf> {
     }).filter(|path| path.is_absolute())
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_os="macos"))]
+pub fn process_cwd(_pid:i32)->Option<PathBuf>{None}
+
+#[cfg(all(unix, not(target_os = "macos")))]
 fn process_info(_pid: i32) -> Option<ProcessInfo> {
     None
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     #[test]
     fn integrated_local_startup_keeps_the_foreground_shell_and_reports_markers() {
@@ -479,7 +503,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod owned_tests{
     use super::*;
     #[test]
@@ -491,5 +515,35 @@ mod owned_tests{
         pty.close();exit.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
         let deadline=std::time::Instant::now()+std::time::Duration::from_secs(3);
         while unsafe{libc::kill(-group,0)}==0{assert!(std::time::Instant::now()<deadline,"owned process group remained alive");std::thread::sleep(std::time::Duration::from_millis(10));}
+    }
+}
+
+#[cfg(all(test,windows))]
+mod windows_tests {
+    use super::*;
+    use std::{sync::{Arc,Mutex,mpsc},time::{Duration,Instant}};
+    #[test]
+    fn conpty_powershell_reports_directory_and_accepts_agent_commands(){
+        let temp=tempfile::tempdir().unwrap();
+        let output=Arc::new(Mutex::new(Vec::new()));let copy=output.clone();let (tx,rx)=mpsc::channel();
+        let mut pty=LocalPty::spawn(&PtyOptions{cwd:Some(temp.path().into()),..Default::default()},PtyDims::default(),move |b|copy.lock().unwrap().extend_from_slice(b),move |code|{let _=tx.send(code);}).unwrap();
+        let until=Instant::now()+Duration::from_secs(20);
+        while !output.lock().unwrap().windows(7).any(|b|b==b"]133;B\x07") {
+            assert!(Instant::now()<until,"PowerShell prompt integration did not start: {}",String::from_utf8_lossy(&output.lock().unwrap()));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let shell=shellmate_core::platform::default_shell();
+        pty.write(&crate::agent::command_line_for_shell("Write-Output 'windows-pty-ok'","windowsNonce",Some(&shell))).unwrap();
+        let until=Instant::now()+Duration::from_secs(10);
+        loop {
+            let bytes=output.lock().unwrap().clone();
+            if bytes.windows(b"\x1b]6973;windowsNonce;0\x07".len()).any(|b|b==b"\x1b]6973;windowsNonce;0\x07"){break;}
+            assert!(Instant::now()<until,"agent marker missing: {}",String::from_utf8_lossy(&bytes));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let bytes=output.lock().unwrap().clone();
+        let cwd=crate::osc7::Osc7Scanner::new().feed(&bytes).pop().unwrap();
+        assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(),temp.path().canonicalize().unwrap());
+        pty.resize(100,30,0,0).unwrap();pty.close();rx.recv_timeout(Duration::from_secs(5)).unwrap();
     }
 }

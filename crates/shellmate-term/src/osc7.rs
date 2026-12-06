@@ -128,6 +128,8 @@ fn parse_uri(payload: &[u8]) -> Option<String> {
     let path = &rest[rest.find('/')?..];
     let path = path.split(['?', '#']).next().unwrap_or(path);
     let decoded = percent_decode(path);
+    #[cfg(windows)]
+    let decoded = if decoded.len() >= 4 && decoded[0] == b'/' && decoded[1].is_ascii_alphabetic() && decoded[2] == b':' { decoded[1..].to_vec() } else { decoded };
     let decoded = String::from_utf8(decoded).ok()?;
     (!decoded.chars().any(char::is_control)).then_some(decoded)
 }

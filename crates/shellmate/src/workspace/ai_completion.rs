@@ -70,7 +70,11 @@ impl Workspace {
             return;
         };
         let kind = match &session.kind {
-            SessionKind::Local => "local",
+            SessionKind::Local => match session.terminal.read(cx).options().map(|o| shellmate_core::platform::shell_kind(&o.shell_path())) {
+                Some(shellmate_core::platform::Shell::PowerShell) => "powershell",
+                Some(shellmate_core::platform::Shell::Cmd) => "cmd",
+                _ => "local",
+            },
             SessionKind::Ssh(ssh) if ssh.mosh.is_none() => "ssh",
             _ => return,
         };

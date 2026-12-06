@@ -136,3 +136,17 @@ async fn tool_calls_and_truncated_responses_cannot_become_inline_text() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn powershell_completion_preserves_windows_paths_and_dialect() {
+    let cfg = config(false);
+    let http = SequencedHttpClient::new([MockHttpResponse::success_typed(
+        sse(false, r#"{"command":"Get-Item C:\\Windows"}"#, false), "text/event-stream",
+    )]);
+    let client = RigClient::with_http(&cfg, http.clone()).unwrap();
+    assert_eq!(client.inline_completion(r"Get-Item C:\", Some(r"C:\Users\demo"), "powershell").await.unwrap().as_deref(), Some("Windows"));
+    let requests = http.requests();
+    let text = String::from_utf8_lossy(&requests[0].body);
+    assert!(text.contains("PowerShell syntax"));
+    assert!(!text.contains("POSIX shell command"));
+}

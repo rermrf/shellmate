@@ -415,7 +415,7 @@ pub fn looks_like_otp(prompt: &str) -> bool {
 
 /// The login name used when a host has none: the local user.
 pub fn default_user() -> String {
-    std::env::var("USER").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "root".into())
+    std::env::var(if cfg!(windows){"USERNAME"}else{"USER"}).ok().filter(|u| !u.is_empty()).unwrap_or_else(|| "root".into())
 }
 
 /// Builds the route for a resolved chain, filling in saved secrets from `secrets`. Also returns
