@@ -39,13 +39,22 @@ jobs:
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }
           if ($failed) { exit 1 }
+  portable:
+    name: Windows portable package
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: ilammy/msvc-dev-cmd@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-x64-portable
+          cache-on-failure: true
       - name: Build portable application
-        id: portable
-        if: ${{ !cancelled() }}
         shell: pwsh
         run: ./scripts/build-windows.ps1
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && steps.portable.outcome == 'success' }}
         with:
           name: Shellmate-windows-x64
           path: |
