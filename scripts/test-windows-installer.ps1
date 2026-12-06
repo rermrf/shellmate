@@ -1,6 +1,6 @@
 # This integration test changes the disposable runner's per-user installation registration.
 [CmdletBinding()]
-param()
+param([string]$PackageDirectory='')
 $ErrorActionPreference='Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
     throw 'Run installer lifecycle tests only on a disposable GitHub Windows runner.'
@@ -17,7 +17,8 @@ $verbs=@('Directory','Directory\Background','Drive') | ForEach-Object { "HKCU:\S
 foreach ($path in @($registration,$programLink,$desktopLink)+$verbs) {
     if (Test-Path -LiteralPath $path) { throw "Test requires a clean user profile: $path" }
 }
-$package=Get-ChildItem (Join-Path $repo 'target/x86_64-pc-windows-msvc/release') -Filter '*-windows-x64-setup.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if (-not $PackageDirectory) { $PackageDirectory=Join-Path $repo 'target/x86_64-pc-windows-msvc/release' }
+$package=Get-ChildItem $PackageDirectory -Filter '*-windows-x64-setup.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $package) { throw 'Build the installer first' }
 New-Item -ItemType Directory -Path $root | Out-Null
 $data=Join-Path $env:LOCALAPPDATA "Shellmate/installer-test-$([Guid]::NewGuid()).txt"

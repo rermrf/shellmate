@@ -51,7 +51,7 @@
 
 ## 安装、升级与卸载
 
-`scripts/build-windows.ps1` 构建便携 ZIP，随后运行 `scripts/build-windows-installer.ps1` 生成 `Shellmate-<版本>-windows-x64-setup.exe` 和 SHA-256。后者下载固定版本 Inno Setup 7.1.1 官方编译器并校验固定哈希，工具缓存在 `target/installer-tools`。安装向导使用 Windows 原生现代样式和项目图标；应用内部仍共用 Flyme 12 界面。
+`scripts/build-windows.ps1` 构建便携 ZIP，随后运行 `scripts/build-windows-installer.ps1` 生成 `Shellmate-<版本>-windows-x64-setup.exe` 和 SHA-256。后者下载固定版本 Inno Setup 7.1.1 官方编译器并校验固定哈希，工具缓存在 `target/installer-tools`。Windows CI 先以临时系统可执行文件检查安装脚本，再构建主程序并对真实安装包重复验收；临时包不上传。安装向导使用 Windows 原生现代样式和项目图标；应用内部仍共用 Flyme 12 界面。
 
 默认仅安装到当前用户的 `%LOCALAPPDATA%\Programs\Shellmate`，不申请管理员权限。开始菜单快捷方式默认创建，桌面快捷方式默认不选；覆盖升级记住上一次选择和安装路径，使用固定 AppId，不重复创建卸载项。安装过程不自动开启资源管理器右键菜单，该功能仍由应用设置控制。
 

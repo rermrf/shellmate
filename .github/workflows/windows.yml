@@ -13,6 +13,23 @@ env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
 jobs:
+  installer:
+    name: Installer script lifecycle
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # A tiny Windows image catches packaging errors before compiling the full application.
+      # This fixture package is never uploaded; the actual product is tested again below.
+      - name: Verify installer with a disposable executable
+        shell: pwsh
+        run: |
+          $fixture=Join-Path $env:RUNNER_TEMP 'shellmate-installer-fixture'
+          New-Item -ItemType Directory $fixture | Out-Null
+          Copy-Item "$env:WINDIR/System32/where.exe" (Join-Path $fixture 'shellmate.exe')
+          ./scripts/build-windows-installer.ps1 -BuildDirectory $fixture
+          ./scripts/test-windows-installer.ps1 -PackageDirectory $fixture
   windows:
     runs-on: windows-2025
     timeout-minutes: 60
@@ -48,6 +65,7 @@ jobs:
           }
           if ($failed) { exit 1 }
   portable:
+    needs: installer
     name: Windows installer and portable package
     runs-on: windows-2025
     timeout-minutes: 60

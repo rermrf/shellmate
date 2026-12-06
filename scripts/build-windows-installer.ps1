@@ -1,9 +1,13 @@
 [CmdletBinding()]
-param([ValidateSet('debug','release')][string]$Profile='release')
+param(
+    [ValidateSet('debug','release')][string]$Profile='release',
+    [string]$BuildDirectory=''
+)
 $ErrorActionPreference='Stop'
 Push-Location (Split-Path $PSScriptRoot -Parent)
 try {
-    $root=Join-Path (Get-Location) "target/x86_64-pc-windows-msvc/$Profile"
+    $root=if ($BuildDirectory) { (Resolve-Path $BuildDirectory).Path }
+          else { Join-Path (Get-Location) "target/x86_64-pc-windows-msvc/$Profile" }
     if (-not (Test-Path (Join-Path $root 'shellmate.exe'))) {
         throw 'Run scripts/build-windows.ps1 first.'
     }
