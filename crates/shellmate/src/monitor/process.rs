@@ -468,6 +468,11 @@ pub struct Planned {
     pub confirm: Option<Confirm>,
 }
 
+/// The platform's supported way to end the process that owns a local port.
+pub fn port_end_action(probe: &Probe) -> ProcessAction {
+    if probe.local_windows() { ProcessAction::Kill } else { ProcessAction::Term }
+}
+
 /// What pressing `action` does to `process` on a server that was probed as `probe`.
 pub fn plan(action: ProcessAction, process: &Process, probe: &Probe) -> Option<Planned> {
     if probe.local_windows() {
@@ -548,7 +553,9 @@ mod tests {
         let actions = buttons(&process, Some(&probe));
         assert_eq!(actions.iter().map(|b| b.action).collect::<Vec<_>>(), [ProcessAction::Nice, ProcessAction::Kill]);
         assert!(actions.iter().all(|b| b.enabled));
-        let kill = plan(ProcessAction::Kill, &process, &probe).unwrap();
+        assert_eq!(port_end_action(&probe), ProcessAction::Kill);
+        assert_eq!(port_end_action(&Probe::unknown()), ProcessAction::Term);
+        let kill = plan(port_end_action(&probe), &process, &probe).unwrap();
         assert_eq!(kill.confirm.unwrap().label, "结束进程");
         assert!(plan(ProcessAction::Hup, &process, &probe).is_none());
         assert!(plan(ProcessAction::Term, &process, &probe).is_none());

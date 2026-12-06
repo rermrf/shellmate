@@ -157,6 +157,7 @@ async fn run(source: PortSource, protocol: Protocol) -> io::Result<ExecOutput> {
     const TIMEOUT: Duration = Duration::from_secs(4);
     const LIMIT: usize = 16 << 20;
     match source {
+        PortSource::Native => Err(io::Error::other("原生端口采集不使用 shell")),
         PortSource::Netstat => {
             let arg = if protocol == Protocol::Tcp { "tcp" } else { "udp" };
             runner::output_with_locale(Command::new("/usr/sbin/netstat").args(["-anv", "-p", arg]), TIMEOUT, LIMIT, runner::UTF8_LOCALE).await
@@ -175,6 +176,7 @@ async fn run(source: PortSource, protocol: Protocol) -> io::Result<ExecOutput> {
 
 fn decode(source: PortSource, protocol: Protocol, out: ExecOutput) -> io::Result<Vec<Listener>> {
     let tool = match source {
+        PortSource::Native => return Err(io::Error::other("原生端口采集不解析 shell 输出")),
         PortSource::Netstat => "netstat",
         PortSource::Lsof => "lsof",
     };
@@ -192,6 +194,7 @@ fn decode(source: PortSource, protocol: Protocol, out: ExecOutput) -> io::Result
         )));
     }
     match source {
+        PortSource::Native => Err(io::Error::other("原生端口采集不解析 shell 输出")),
         PortSource::Netstat => parse_netstat(&out.stdout_text(), protocol),
         PortSource::Lsof => Ok(parse_lsof(&out.stdout_text(), protocol)),
     }

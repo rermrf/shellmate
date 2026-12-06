@@ -43,7 +43,7 @@
 | 凭据 | 存入系统凭据存储（macOS 钥匙串 / Windows 凭据管理器），或主密码加密的本地库（Argon2id + XChaCha20-Poly1305），支持 Touch ID 解锁与闲置自动锁定 |
 | 文件 | SFTP 浏览、上传下载队列（可续传）、拖拽、内置文本编辑器（冲突检测、原子保存）、跟随终端目录 |
 | 端口转发 | 本地 / 远程 / 动态（SOCKS5）转发规则，按主机保存，随连接自动启动 |
-| 监控 | Linux 服务器免安装监控：概览、进程、systemd 服务、Docker / Podman；本机 macOS：概览、进程、监听端口、launchd 服务、Docker |
+| 监控 | Linux 服务器免安装监控：概览、进程、systemd 服务、Docker / Podman；本机 macOS：概览、进程、监听端口、launchd 服务、Docker；本机 Windows：概览、进程、监听端口 |
 | 效率 | 命令面板（含 `user@host` 快速连接）、快捷命令、广播输入、跨主机命令历史、危险命令发送确认 |
 | 会话记录 | 录制回放（asciicast v2，可导出 `.cast`）与纯文本会话日志 |
 | AI 助手 | OpenAI Chat Completions、Responses 与 Anthropic Messages；多对话并行、子代理、跨终端任务、网页搜索与读取、记忆和长任务管理；按审批规则执行命令 |
@@ -76,7 +76,7 @@
 
 默认使用 PATH 中的 PowerShell 7，否则使用系统 Windows PowerShell。本机复制和粘贴为 `Ctrl+Shift+C` / `Ctrl+Shift+V`，`Ctrl+C`、方向键和 `Ctrl+R` 保留给 Shell。用户配置与主机数据位于 `%LOCALAPPDATA%\Shellmate`，更新时退出程序后解压替换，不会覆盖数据。
 
-Windows 首版覆盖本机终端、SSH/SFTP、端口转发、远程 Linux 监控、串口/Telnet、AI 与独立 PTY。Finder、Touch ID、macOS 菜单栏图标与 macOS 本机监控属于平台专有功能；Windows 本机监控现支持 CPU、内存、磁盘、网络与进程列表，含结束进程和降低优先级；本机端口、服务、Docker 管理及托盘尚未提供。应用内更新检查会指向下载页，首版不自动替换正在运行的 exe。
+Windows 首版覆盖本机终端、SSH/SFTP、端口转发、远程 Linux 监控、串口/Telnet、AI 与独立 PTY。Finder、Touch ID、macOS 菜单栏图标与 macOS 本机监控属于平台专有功能；Windows 本机监控现支持 CPU、内存、磁盘、网络与进程列表，含结束进程和降低优先级；端口页支持 TCP/UDP、IPv4/IPv6、搜索与定位所属进程。Windows 服务、Docker 管理及托盘尚未提供。应用内更新检查会指向下载页，首版不自动替换正在运行的 exe。
 
 ## 快速上手
 

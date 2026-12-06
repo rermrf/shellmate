@@ -63,7 +63,8 @@ pub struct Listener {
     pub name: String,
     /// Login reported by lsof, when available without a process snapshot.
     pub user: Option<String>,
-    /// Process identity when known at sampling time; never act on a known recycled PID.
+    /// Process identity at sampling time. `Some(0)` is unverified and must never join a PID.
+    /// `None` allows legacy collectors to resolve identity from the current process snapshot.
     pub owner_start: Option<u64>,
 }
 
@@ -72,15 +73,16 @@ impl Listener {
     pub fn owner<'a>(&self, snapshot: Option<&'a Snapshot>) -> Option<&'a Process> {
         snapshot?
             .process(self.pid)
-            .filter(|proc| self.owner_start.is_none_or(|start| start == proc.start_time))
+            .filter(|proc| self.owner_start.is_none_or(|start| start != 0 && start == proc.start_time))
     }
 
     /// A usable host:port, including brackets around an IPv6 literal.
     pub fn endpoint(&self) -> String {
-        let host = self.addresses.iter().find(|addr| exposure(addr) == Exposure::Bound);
+        let host = self.addresses.iter().find(|addr| exposure(addr) != Exposure::All);
         match host {
             Some(host) if host.contains(':') => format!("[{host}]:{}", self.port),
             Some(host) => format!("{host}:{}", self.port),
+            None if self.family == Family::V6 => format!("[::1]:{}", self.port),
             None => format!("localhost:{}", self.port),
         }
     }
@@ -97,6 +99,8 @@ pub enum PortSource {
     /// System socket table, preferred when it contains listeners.
     #[default]
     Netstat,
+    /// Native Windows IP Helper socket tables.
+    Native,
     /// Per-process file descriptors visible to the current user.
     Lsof,
 }
@@ -131,8 +135,8 @@ mod tests {
             ("*", Exposure::All, "localhost:80", "http://localhost:80"),
             ("0.0.0.0", Exposure::All, "localhost:80", "http://localhost:80"),
             ("::", Exposure::All, "localhost:80", "http://localhost:80"),
-            ("::1", Exposure::Local, "localhost:80", "http://localhost:80"),
-            ("127.42.3.9", Exposure::Local, "localhost:80", "http://localhost:80"),
+            ("::1", Exposure::Local, "[::1]:80", "http://[::1]:80"),
+            ("127.42.3.9", Exposure::Local, "127.42.3.9:80", "http://127.42.3.9:80"),
             ("192.0.2.11", Exposure::Bound, "192.0.2.11:80", "http://192.0.2.11:80"),
             (
                 "2001:db8::1",
@@ -160,6 +164,11 @@ mod tests {
             assert_eq!(exposure(addr), scope);
             assert_eq!(row.endpoint(), endpoint);
             assert_eq!(row.browser_url().as_deref(), Some(url));
+            if scope == Exposure::All {
+                row.family = Family::V6;
+                assert_eq!(row.endpoint(), "[::1]:80");
+                assert_eq!(row.browser_url().as_deref(), Some("http://[::1]:80"));
+            }
             row.protocol = Protocol::Udp;
             assert!(row.browser_url().is_none());
         }

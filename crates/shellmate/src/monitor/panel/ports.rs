@@ -245,7 +245,7 @@ impl MonitorPanel {
         let key = owner.map(ProcKey::of);
         let end = owner
             .zip(self.data.probe.as_deref())
-            .and_then(|(proc, probe)| process::plan(ProcessAction::Term, proc, probe).map(|_| ProcKey::of(proc)));
+            .and_then(|(proc, probe)| process::plan(process::port_end_action(probe), proc, probe).map(|_| ProcKey::of(proc)));
         div()
             .flex()
             .flex_wrap()
@@ -491,6 +491,7 @@ mod tests {
         assert!(!filters.shows_user_limit(mixed));
         filters.udp = true;
         assert!(filters.shows_user_limit(mixed));
+        assert!(!filters.shows_user_limit(PortSources { tcp: PortSource::Native, udp: PortSource::Native }));
     }
 
     #[test]
@@ -552,5 +553,10 @@ mod tests {
         );
         row.owner_start = Some(owner.start_time + 1);
         assert!(row.owner(data.snapshot.as_deref()).is_none());
+        row.owner_start = Some(0);
+        assert!(row.owner(data.snapshot.as_deref()).is_none());
+        let mut unknown = data.snapshot.as_deref().unwrap().clone();
+        unknown.processes.iter_mut().find(|p| p.pid == row.pid).unwrap().start_time = 0;
+        assert!(row.owner(Some(&unknown)).is_none());
     }
 }

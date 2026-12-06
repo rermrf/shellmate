@@ -7,6 +7,8 @@
 //! [`shutdown`](Monitor::shutdown) or after the last clone is dropped.
 
 mod pollers;
+#[cfg(any(target_os = "macos", windows))]
+mod local_ports;
 #[cfg(target_os = "macos")]
 mod native;
 #[cfg(windows)]
@@ -210,7 +212,7 @@ struct State {
     engine: Option<Engine>,
     snapshot: Option<Arc<Snapshot>>,
     ports: Option<Arc<crate::ports::PortList>>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     ports_task: Option<AbortOnDrop>,
     #[cfg(target_os = "macos")]
     services_task: Option<(Focus, AbortOnDrop)>,
@@ -542,8 +544,8 @@ impl Monitor {
             probe: None,
             engine: None,
             snapshot: None,
-            ports: (local && cfg!(target_os = "macos")).then(Arc::default),
-            #[cfg(target_os = "macos")]
+            ports: (local && cfg!(any(target_os = "macos", windows))).then(Arc::default),
+            #[cfg(any(target_os = "macos", windows))]
             ports_task: None,
             #[cfg(target_os = "macos")]
             services_task: None,
@@ -582,7 +584,7 @@ impl Monitor {
         }
         let active = active && !state.window_hidden;
         let was_active = std::mem::replace(&mut state.active, active);
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if inner.local { inner.sync_native(&mut state); }
         if active {
             if !was_active {
@@ -619,7 +621,7 @@ impl Monitor {
         if !hidden { return; }
         inner.cancel_prefetch.send_replace(());
         state.active = false;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         if inner.local { inner.sync_native(&mut state); }
         state.grace = None;
         if state.run.take().is_some() {
@@ -675,8 +677,10 @@ impl Monitor {
     pub fn shutdown(&self) {
         let mut state = lock(&self.inner.state);
         state.closed = true;
+        #[cfg(any(target_os = "macos", windows))]
+        { state.ports_task = None; }
         #[cfg(target_os = "macos")]
-        { state.ports_task = None; state.services_task = None; }
+        { state.services_task = None; }
         self.inner.cancel_prefetch.send_replace(());
         *lock(&self.inner.slot) = None;
         // Dropped here, under the lock, so no task can start or report in between.
@@ -756,7 +760,7 @@ impl Monitor {
     /// Docker page is.
     pub fn set_focus(&self, focus: Focus) {
         if self.inner.focus.send_if_modified(|current| std::mem::replace(current, focus) != focus) {
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", windows))]
             if self.inner.local { self.inner.sync_native(&mut lock(&self.inner.state)); }
         }
     }

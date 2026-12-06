@@ -10,5 +10,6 @@ Shellmate for Windows (x64)
 本地终端复制/粘贴：Ctrl+Shift+C / Ctrl+Shift+V；Ctrl+C 保留为中断命令。
 
 本机监控支持 CPU、内存、磁盘、网络与进程；进程操作包含结束与降低优先级。
+端口页支持 TCP/UDP、IPv4/IPv6、搜索排序、复制地址、打开浏览器与结束所属进程。
 macOS 的 Finder、Touch ID 与菜单栏图标不适用于此版本；Windows 托盘暂未提供。
 远程 SSH、SFTP 和远程 Linux 监控不受此影响。

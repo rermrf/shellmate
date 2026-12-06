@@ -330,7 +330,11 @@ impl Workspace {
             MonitorPanelEvent::Process(action, key) => {
                 self.run_process_action(session_id, *action, *key, Confirmation::PerAction, window, cx)
             }
-            MonitorPanelEvent::EndPortProcess(key) => self.run_process_action(session_id, ProcessAction::Term, *key, Confirmation::AskTerm, window, cx),
+            MonitorPanelEvent::EndPortProcess(key) => {
+                let Some((_, monitor)) = self.monitor_of(session_id) else { return };
+                let Some(probe) = monitor.probe() else { return };
+                self.run_process_action(session_id, process::port_end_action(&probe), *key, Confirmation::AskTerm, window, cx);
+            }
             MonitorPanelEvent::AnalyzeDisk(mount) => match shellmate_monitor::commands::analyze_directory(mount) {
                 Ok(line) => self.open_command_tab(session_id, &format!("分析 {mount}"), line, true, window, cx),
                 Err(err) => window.push_notification(Notification::error(err.to_string()).title(TOAST_TITLE), cx),
@@ -563,7 +567,7 @@ impl Workspace {
             return;
         };
         let Some(planned) = process::plan(action, process, &probe) else { return };
-        let question = if confirmation == Confirmation::AskTerm {
+        let question = if confirmation == Confirmation::AskTerm && action == ProcessAction::Term {
             Some(process::Confirm { title: format!("结束进程 {}？", key.pid), text: format!("{}\n将发送 SIGTERM，请求进程退出。", process.command), label: "发送 SIGTERM" })
         } else { planned.confirm };
         if let Some(confirm) = question && confirmation != Confirmation::Accepted {

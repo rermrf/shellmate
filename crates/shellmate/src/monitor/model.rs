@@ -1252,8 +1252,9 @@ mod tests {
     fn windows_monitor_only_offers_implemented_pages() {
         let mut data = MonitorData::empty();
         data.probe = Some(Arc::new(Probe { local_hardware: Some("CPU".into()), kernel: "Windows 11".into(), ..Probe::unknown() }));
+        data.ports = Some(Arc::new(shellmate_monitor::ports::PortList::default()));
         let view = header(&data, Page::Overview, "本机");
-        assert_eq!(view.tabs.iter().map(|t| t.page).collect::<Vec<_>>(), [Page::Overview, Page::Processes]);
+        assert_eq!(view.tabs.iter().map(|t| t.page).collect::<Vec<_>>(), [Page::Overview, Page::Processes, Page::Ports]);
     }
 
     fn ubuntu_with_everything() -> Probe {

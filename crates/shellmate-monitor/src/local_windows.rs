@@ -6,6 +6,15 @@ use std::{
 };
 use sysinfo::{Disks, Networks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind, Users};
 
+#[cfg(windows)]
+pub(crate) mod ports;
+
+#[cfg(windows)]
+pub(crate) fn creation_seconds(time: windows_sys::Win32::Foundation::FILETIME) -> u64 {
+    ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime))
+        .saturating_sub(116_444_736_000_000_000) / 10_000_000
+}
+
 type Counters = BTreeMap<String, (u64, u64)>;
 
 fn push<T>(history: &mut Vec<T>, value: T) {

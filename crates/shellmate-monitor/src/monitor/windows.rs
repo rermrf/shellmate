@@ -7,6 +7,12 @@ use std::{
 };
 use windows_sys::Win32::{Foundation::FILETIME, System::Threading::*};
 
+impl Inner {
+    pub(super) fn sync_native(self: &Arc<Self>, state: &mut State) {
+        self.sync_ports(state);
+    }
+}
+
 impl Task {
     pub(super) async fn run_local(self) {
         let mut sampler = Sampler::default();
@@ -81,12 +87,6 @@ impl Monitor {
     }
 }
 
-fn creation_seconds(time: FILETIME) -> u64 {
-    ((u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime))
-        .saturating_sub(116_444_736_000_000_000)
-        / 10_000_000
-}
-
 fn process_action(pid: u32, expected: u64, lower_priority: bool) -> io::Result<()> {
     if pid <= 4 || pid == std::process::id() || expected == 0 {
         return Err(io::Error::other("不能操作此进程"));
@@ -114,7 +114,7 @@ fn process_action(pid: u32, expected: u64, lower_priority: bool) -> io::Result<(
         {
             return Err(io::Error::last_os_error());
         }
-        if creation_seconds(times[0]) != expected {
+        if crate::local_windows::creation_seconds(times[0]) != expected {
             return Err(io::Error::other(
                 "进程已退出或 PID 已被其他进程使用，请刷新后重试",
             ));
@@ -169,6 +169,54 @@ mod tests {
         assert!(rx.is_empty());
         monitor.shutdown();
     }
+    #[tokio::test]
+    async fn native_ports_follow_page_visibility_and_keep_cached_rows() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = async_channel::unbounded();
+        let monitor = Monitor::local(Handle::current(), tx);
+        assert!(monitor.ports().unwrap().rows.is_none());
+        monitor.set_active(true);
+        assert!(lock(&monitor.inner.state).ports_task.is_none());
+        monitor.set_focus(Focus::Ports);
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if matches!(rx.recv().await.unwrap(), MonitorEvent::Ports) {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let list = monitor.ports().unwrap();
+        assert!(list.error.is_none(), "{:?}", list.error);
+        let rows = list.rows.as_ref().unwrap();
+        assert!(rows.iter().any(|r| r.pid == std::process::id()
+            && r.port == port
+            && r.protocol == crate::ports::Protocol::Tcp
+            && r.family == crate::ports::Family::V4
+            && r.owner_start.is_some_and(|start| start > 0)));
+        monitor.set_focus(Focus::Processes);
+        assert!(lock(&monitor.inner.state).ports_task.is_none());
+        assert!(Arc::ptr_eq(
+            monitor.ports().unwrap().rows.as_ref().unwrap(),
+            rows
+        ));
+        monitor.set_focus(Focus::Ports);
+        assert!(lock(&monitor.inner.state).ports_task.is_some());
+        monitor.set_window_hidden(true);
+        assert!(lock(&monitor.inner.state).ports_task.is_none());
+        assert!(Arc::ptr_eq(
+            monitor.ports().unwrap().rows.as_ref().unwrap(),
+            rows
+        ));
+        monitor.set_window_hidden(false);
+        monitor.set_active(true);
+        assert!(lock(&monitor.inner.state).ports_task.is_some());
+        monitor.shutdown();
+        assert!(lock(&monitor.inner.state).ports_task.is_none());
+    }
+
     #[test]
     fn sampled_identity_can_lower_priority_and_end_its_own_fixture() {
         let mut child = std::process::Command::new("powershell.exe")
