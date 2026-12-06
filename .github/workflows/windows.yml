@@ -33,16 +33,12 @@ jobs:
       - name: Windows process and filesystem tests
         if: ${{ !cancelled() }}
         run: |
-          cargo test -p shellmate --locked local_process::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p shellmate --locked local_path::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p shellmate --locked files::local::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p shellmate --locked menus::shortcuts::tests
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test -p shellmate --locked monitor::
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $failed = $false
+          foreach ($suite in @('local_process::tests', 'local_path::tests', 'files::local::tests', 'menus::shortcuts::tests', 'monitor::')) {
+            cargo test -p shellmate --locked $suite
+            if ($LASTEXITCODE -ne 0) { $failed = $true }
+          }
+          if ($failed) { exit 1 }
       - name: Build portable application
         id: portable
         if: ${{ !cancelled() }}

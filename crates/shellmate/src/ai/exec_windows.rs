@@ -163,7 +163,12 @@ mod tests {
         spool.finish().unwrap();
         let text = std::fs::read_to_string(spool.path()).unwrap();
         assert!(text.contains("stderr-text"));
-        assert!(text.contains(cwd.to_str().unwrap()));
+        // Windows can return a different casing or expand a short path spelling.
+        // Compare the actual directory, keeping Unicode and whitespace in the fixture.
+        let expected = cwd.canonicalize().unwrap();
+        assert!(text.lines().filter(|line| !line.starts_with("[stderr] "))
+            .any(|line| std::path::Path::new(line).canonicalize().is_ok_and(|path| path == expected)),
+            "working directory missing from output: {text:?}; expected {expected:?}");
     }
     #[tokio::test]
     async fn cancellation_closes_the_owned_process_tree() {
