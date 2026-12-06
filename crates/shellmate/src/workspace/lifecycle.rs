@@ -233,7 +233,6 @@ impl Workspace {
         #[cfg(windows)]
         {
             if behavior == Close::HideToStatusIcon && windows_visibility::hide(window) {
-                self.remember_focus_actions(window, cx);
                 self.set_window_hidden(true, window, cx);
                 self.sync_menus(cx);
             } else {
