@@ -22,6 +22,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       # A tiny Windows image catches packaging errors before compiling the full application.
       # This fixture package is never uploaded; the actual product is tested again below.
+      - name: Compile desktop automation
+        shell: pwsh
+        run: ./scripts/test-windows-desktop.ps1 -ValidateOnly
       - name: Verify installer with a disposable executable
         shell: pwsh
         run: |
@@ -97,3 +100,25 @@ jobs:
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64.zip.sha256
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64-setup.exe
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64-setup.exe.sha256
+
+  desktop:
+    needs: portable
+    name: Windows desktop smoke test
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: Shellmate-windows-x64
+          path: target/windows-dist
+      - name: Exercise release application on Windows desktop
+        shell: pwsh
+        run: ./scripts/test-windows-desktop.ps1
+      - name: Save desktop evidence
+        if: ${{ always() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: Shellmate-windows-desktop
+          path: target/windows-desktop
+          if-no-files-found: warn
