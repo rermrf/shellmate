@@ -16,8 +16,9 @@ function global:prompt {
     }
     [Console]::Write("${esc}]133;A$bel")
     $text = & $global:__ShellmatePrompt
-    [Console]::Write([string]::Join('', $text))
-    "${esc}]133;B$bel"
+    # Return prompt text through PowerShell's Unicode host output. Console.Write converts
+    # through the active OEM code page and loses CJK characters on English Windows.
+    ([string]::Join('', $text)) + "${esc}]133;B$bel"
 }
 # Wrap the normal reader instead of replacing Enter/Up/Ctrl+R or the history options.
 if (Get-Command PSConsoleHostReadLine -ErrorAction SilentlyContinue) {

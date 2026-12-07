@@ -1546,6 +1546,7 @@ mod sink_tests {
             }
         };
         wait(&mut pty, &|| output.lock().windows(7).any(|b| b == b"]133;B\x07"), "PowerShell prompt integration did not start");
+        assert!(String::from_utf8_lossy(&output.lock()).contains("中文 空格"), "PowerShell prompt lost Unicode text: {}", String::from_utf8_lossy(&output.lock()));
         pty.write(b"[Console]::Write(\"$([char]27)[?1049h\")\r").unwrap();
         wait(&mut pty, &|| f.term.lock().mode().contains(TermMode::ALT_SCREEN), "alternate screen did not open");
         std::thread::sleep(Duration::from_millis(350));
