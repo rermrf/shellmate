@@ -4,7 +4,9 @@ use gpui::App;
 use serde_json::json;
 
 pub fn scene(name: &str, cx: &mut App) {
-    let filename = if cfg!(target_arch = "aarch64") {
+    let filename = if cfg!(windows) {
+        "Shellmate-0.1.9-windows-x64.zip"
+    } else if cfg!(target_arch = "aarch64") {
         "Shellmate-0.1.9-arm64.dmg"
     } else {
         "Shellmate-0.1.9-universal.dmg"

@@ -329,6 +329,22 @@ impl Workspace {
         }
     }
 
+    #[cfg(windows)]
+    pub(crate) fn request_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_window(window, cx);
+        let impact = self.quit_impact(cx);
+        if impact.needs_confirmation() && self.hub.preferences.borrow().get(Preference::ConfirmQuit) {
+            if self.hub.quit_dialog.borrow().as_ref().and_then(WeakEntity::upgrade).is_none() {
+                let restores = self.hub.saver.borrow().enabled();
+                *self.hub.quit_dialog.borrow_mut() = Some(QuitDialog::open_update(
+                    impact, restores, cx.weak_entity(), window, cx,
+                ));
+            }
+        } else {
+            crate::updater::restart_confirmed(impact, cx);
+        }
+    }
+
     pub(super) fn confirm_quit(
         &mut self,
         message: String,

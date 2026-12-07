@@ -56,11 +56,13 @@ jobs:
         run: cargo test -p shellmate --test windows-launch --locked
       - name: Windows maintenance lifecycle
         run: cargo test -p shellmate --test windows-maintenance --locked
+      - name: Windows updater lifecycle
+        run: cargo test -p shellmate --test windows-update --locked
       - name: Windows process and filesystem tests
         if: ${{ !cancelled() }}
         run: |
           $failed = $false
-          foreach ($suite in @('local_process::tests', 'local_path::tests', 'files::local::tests', 'menus::shortcuts::tests', 'monitor::', 'workspace::status_item::', 'workspace::lifecycle::', 'startup_windows::')) {
+          foreach ($suite in @('local_process::tests', 'local_path::tests', 'files::local::tests', 'menus::shortcuts::tests', 'monitor::', 'workspace::status_item::', 'workspace::lifecycle::', 'startup_windows::', 'update::')) {
             cargo test -p shellmate --bin shellmate --locked $suite
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }

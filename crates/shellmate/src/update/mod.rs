@@ -1,4 +1,4 @@
-//! Release discovery, transfer and macOS bundle installation. No application/UI state.
+//! Release discovery, transfer and platform-specific installation. No application/UI state.
 pub(crate) mod check;
 pub(crate) mod download;
 #[cfg_attr(windows, path="install_windows.rs")]
@@ -14,5 +14,5 @@ pub(crate) const LOCK_ATTEMPTS: u32 = 100;
 pub(crate) const LOCK_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 pub const DOWNLOAD_PAGE: &str = "https://github.com/rermrf/shellmate/releases/latest";
 
-#[cfg(all(test, target_os="macos"))]
+#[cfg(test)]
 mod tests;

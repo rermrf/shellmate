@@ -8,11 +8,8 @@ use crate::{
     update,
 };
 use gpui::{
-    App, Context, FontWeight, Render, Window,
-    component::WindowExt as _,
-    div, img,
-    prelude::*,
-    px, relative,
+    App, Context, FontWeight, Render, Window, component::WindowExt as _, div, img, prelude::*, px,
+    relative,
 };
 
 pub fn manual(window: &mut Window, cx: &mut App) {
@@ -52,7 +49,25 @@ fn page(cx: &mut App) {
 fn primary(cx: &mut App) -> bool {
     match cx.global::<Updater>().phase {
         Phase::Available => start_download(cx),
-        Phase::Ready => restart(cx),
+        Phase::Ready => {
+            #[cfg(windows)]
+            {
+                if let Some(staged) = cx
+                    .global::<Updater>()
+                    .staged
+                    .as_ref()
+                    .filter(|s| s.portable())
+                {
+                    let path = staged.package.clone();
+                    cx.reveal_path(&path);
+                    return false;
+                }
+                restart(cx);
+                return true;
+            }
+            #[cfg(not(windows))]
+            restart(cx);
+        }
         Phase::Fallback(_) => {
             page(cx);
             return true;
@@ -97,8 +112,12 @@ impl Render for UpdateDialog {
                 update::VERSION,
                 r.published.split('T').next().unwrap_or(&r.published)
             );
-            if let Some(asset) = r.asset(cfg!(target_arch = "aarch64")) {
-                let arch = if asset.name.ends_with("-arm64.dmg") {
+            if let Some(asset) = super::release_asset(r) {
+                let arch = if asset.name.ends_with("-windows-x64-setup.exe") {
+                    "Windows x64 安装"
+                } else if asset.name.ends_with("-windows-x64.zip") {
+                    "Windows x64 便携"
+                } else if asset.name.ends_with("-arm64.dmg") {
                     "arm64"
                 } else {
                     "通用"
@@ -172,7 +191,11 @@ impl Render for UpdateDialog {
                                         .child("已是最新版本"),
                                 )
                                 .child(dialogs::hint(
-                                    format!("Shellmate {} · {}", update::VERSION, last_check(s.prefs.last)),
+                                    format!(
+                                        "Shellmate {} · {}",
+                                        update::VERSION,
+                                        last_check(s.prefs.last)
+                                    ),
                                     p,
                                 )),
                         ),
@@ -241,9 +264,24 @@ impl Render for UpdateDialog {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child("更新已准备好"),
                 );
+                #[cfg(windows)]
+                if s.staged.as_ref().is_some_and(|staged| staged.portable()) {
+                    body = body.child(dialogs::hint(
+                        "退出 Shellmate 后解压替换程序文件，连接配置和会话数据会保留。",
+                        p,
+                    ));
+                    buttons.push(close("稍后"));
+                    buttons.push(submit("打开文件位置"));
+                    return body.child(dialogs::actions(buttons));
+                }
                 let count: usize = crate::workspace::Hub::windows(cx)
                     .iter()
-                    .filter_map(|entry| entry.workspace.upgrade().map(|w| w.read(cx).live_session_count()))
+                    .filter_map(|entry| {
+                        entry
+                            .workspace
+                            .upgrade()
+                            .map(|w| w.read(cx).live_session_count())
+                    })
                     .sum();
                 #[cfg(debug_assertions)]
                 let count = if crate::prototype_fixture() { 2 } else { count };
@@ -257,6 +295,7 @@ impl Render for UpdateDialog {
                         body = body.child(dialogs::hint(crate::dialogs::quit::RESTORE_NOTE, p));
                     }
                 }
+                #[cfg(not(windows))]
                 buttons.push(
                     action("update-on-quit", "退出时安装", Tone::Plain).on_click(|_, w, cx| {
                         cx.global_mut::<Updater>().at_quit = true;
@@ -264,7 +303,18 @@ impl Render for UpdateDialog {
                         cx.refresh_windows();
                     }),
                 );
-                buttons.push(submit("立即重启"));
+                buttons.push(submit(if cfg!(windows) {
+                    "安装并重启"
+                } else {
+                    "立即重启"
+                }));
+            }
+            #[cfg(windows)]
+            Phase::Installing => {
+                body = body.child(dialogs::hint(
+                    "正在准备安装，完成后将重新打开 Shellmate…",
+                    p,
+                ))
             }
             Phase::Error(message) | Phase::CheckFailed(message) => {
                 body = body.child(dialogs::notice(Notice::Error, message.clone(), p));
@@ -366,8 +416,13 @@ pub fn settings(cx: &App) -> impl IntoElement {
                                     .child(format!("新版本 {version} 可用")),
                             )
                             .child(
-                                dialogs::button("settings-open-update", "查看更新", Tone::Primary, true)
-                                    .on_click(|_, w, cx| open(w, cx)),
+                                dialogs::button(
+                                    "settings-open-update",
+                                    "查看更新",
+                                    Tone::Primary,
+                                    true,
+                                )
+                                .on_click(|_, w, cx| open(w, cx)),
                             ),
                     )
                 }),

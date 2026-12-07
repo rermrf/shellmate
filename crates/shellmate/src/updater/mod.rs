@@ -33,6 +33,8 @@ enum Phase {
     Downloading(u64, u64),
     Verifying,
     Ready,
+    #[cfg(windows)]
+    Installing,
     CheckFailed(String),
     Error(String),
     Fallback(String),
@@ -48,6 +50,7 @@ pub struct Updater {
     checking: Option<bool>,
     cancel: Option<oneshot::Sender<()>>,
     staged: Option<install::Staged>,
+    #[cfg(not(windows))]
     at_quit: bool,
 }
 
@@ -83,6 +86,7 @@ pub fn init(store: SharedStore, cx: &mut App) {
         checking: None,
         cancel: None,
         staged: None,
+        #[cfg(not(windows))]
         at_quit: false,
     };
     if let Ok(release) = Release::parse(&state.cache.json) {
@@ -90,6 +94,7 @@ pub fn init(store: SharedStore, cx: &mut App) {
     }
     let enabled = state.api.is_some();
     cx.set_global(state);
+    #[cfg(not(windows))]
     cx.on_app_quit(|cx| {
         let state = cx.global_mut::<Updater>();
         if let Some(staged) = state.staged.take()
@@ -101,6 +106,11 @@ pub fn init(store: SharedStore, cx: &mut App) {
         async {}
     })
     .detach();
+    #[cfg(windows)]
+    if let Some(failure) = install::take_failure() {
+        cx.global_mut::<Updater>().phase = Phase::CheckFailed(failure);
+        crate::workspace::Hub::update(cx, |_, window, cx| dialog::open(window, cx));
+    }
     if enabled {
         cx.spawn(async |cx| {
             let mut delay = 10;
@@ -125,7 +135,7 @@ impl Updater {
                 self.phase = Phase::Idle;
                 return;
             }
-            self.phase = match release.asset(cfg!(target_arch = "aarch64")) {
+            self.phase = match release_asset(&release) {
                 None => Phase::Fallback("此版本没有适用于本机的安装包，请前往下载页。".into()),
                 Some(asset) => match release.checksum(asset) {
                     Ok(_) => Phase::Available,
@@ -149,6 +159,10 @@ impl Updater {
     }
 
     fn busy(&self) -> bool {
+        #[cfg(windows)]
+        if matches!(self.phase, Phase::Installing) {
+            return true;
+        }
         matches!(
             self.phase,
             Phase::Downloading(..) | Phase::Verifying | Phase::Ready
@@ -156,7 +170,9 @@ impl Updater {
     }
 
     pub(crate) fn available_version(&self) -> Option<String> {
-        self.release.as_ref().map(|release| release.version.to_string())
+        self.release
+            .as_ref()
+            .map(|release| release.version.to_string())
     }
 
     pub fn pill(&self) -> Option<String> {
@@ -167,7 +183,13 @@ impl Updater {
         Some(match self.phase {
             Phase::Downloading(n, total) => format!("下载中 {}%", percent(n, total)),
             Phase::Verifying => "下载中 100%".into(),
+            #[cfg(windows)]
+            Phase::Ready if self.staged.as_ref().is_some_and(install::Staged::portable) => {
+                "新版已下载".into()
+            }
             Phase::Ready => "重启以更新".into(),
+            #[cfg(windows)]
+            Phase::Installing => "正在准备安装".into(),
             _ => format!("新版本 {version}"),
         })
     }
@@ -264,8 +286,7 @@ fn start_download(cx: &mut App) {
     };
     let prepared = (|| {
         anyhow::ensure!(s.api.is_some(), "此构建未启用在线更新，请前往下载页。");
-        let asset = release
-            .asset(cfg!(target_arch = "aarch64"))
+        let asset = release_asset(&release)
             .context("此版本没有适用于本机的安装包")?
             .clone();
         let source = release.checksum(&asset)?;
@@ -281,7 +302,7 @@ fn start_download(cx: &mut App) {
         }
     };
     let size = asset.size;
-    let (stop, cancel) = oneshot::channel();
+    let (stop, mut cancel) = oneshot::channel();
     // Coalesce progress events when the UI is between frames.
     let (progress, mut events) = watch::channel(Some((0, size)));
     s.cancel = Some(stop);
@@ -292,10 +313,16 @@ fn start_download(cx: &mut App) {
         return;
     };
     let work = rt.spawn(async move {
+        let client = check::client()?;
+        // Resolve once; staging and the independent updater retain the same trusted digest.
+        let expected = tokio::select! {
+            result = download::checksum(&client, source, &asset.name) => result?,
+            _ = &mut cancel => return Ok(None),
+        };
         let path = download::download(
-            &check::client()?,
+            &client,
             &asset,
-            source,
+            update::release::Checksum::Digest(expected),
             &download::directory()?,
             cancel,
             |n, total| {
@@ -306,7 +333,21 @@ fn start_download(cx: &mut App) {
         let Some(path) = path else { return Ok(None) };
         progress.send_replace(None);
         tokio::task::spawn_blocking(move || {
-            install::stage(&path, bundle, release.version.clone(), requirement)
+            #[cfg(not(windows))]
+            {
+                install::stage(&path, bundle, release.version.clone(), requirement)
+            }
+            #[cfg(windows)]
+            {
+                install::stage_download(
+                    &path,
+                    bundle,
+                    release.version.clone(),
+                    requirement,
+                    expected,
+                    size,
+                )
+            }
         })
         .await
         .context("校验服务中断")?
@@ -348,6 +389,7 @@ fn start_download(cx: &mut App) {
     cx.refresh_windows();
 }
 
+#[cfg(not(windows))]
 fn restart(cx: &mut App) {
     let s = cx.global_mut::<Updater>();
     let Some(staged) = s.staged.take() else {
@@ -364,5 +406,75 @@ fn restart(cx: &mut App) {
     } else {
         crate::workspace::Hub::quit(cx);
     }
+    cx.refresh_windows();
+}
+
+fn release_asset(release: &Release) -> Option<&update::release::Asset> {
+    #[cfg(windows)]
+    {
+        release.windows_asset(install::installed().unwrap_or(false))
+    }
+    #[cfg(not(windows))]
+    {
+        release.asset(cfg!(target_arch = "aarch64"))
+    }
+}
+
+#[cfg(windows)]
+fn restart(cx: &mut App) {
+    if matches!(cx.global::<Updater>().phase, Phase::Ready) {
+        crate::workspace::Hub::update(cx, crate::workspace::Workspace::request_update);
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn restart_confirmed(
+    reviewed: crate::workspace::close_guard::CloseImpact,
+    cx: &mut App,
+) {
+    let s = cx.global_mut::<Updater>();
+    if !matches!(s.phase, Phase::Ready) {
+        return;
+    }
+    let Some(staged) = s.staged.clone() else {
+        return;
+    };
+    let Some(rt) = crate::runtime::get(cx) else {
+        cx.global_mut::<Updater>().phase = Phase::Error("更新服务暂不可用".into());
+        crate::workspace::Hub::update(cx, |_, window, cx| dialog::open(window, cx));
+        return;
+    };
+    cx.global_mut::<Updater>().phase = Phase::Installing;
+    let work = rt.handle().spawn_blocking(move || staged.handoff());
+    cx.spawn(async move |cx| {
+        let result = work.await.context("更新进程准备中断").and_then(|r| r);
+        cx.update(|cx| {
+            let current = crate::workspace::Hub::windows(cx)
+                .first()
+                .and_then(|entry| entry.workspace.upgrade())
+                .map(|w| w.read(cx).quit_impact(cx));
+            if current
+                .as_ref()
+                .is_some_and(|current| !current.covered_by(&reviewed))
+            {
+                drop(result);
+                cx.global_mut::<Updater>().phase = Phase::Ready;
+                crate::workspace::Hub::update(cx, crate::workspace::Workspace::request_update);
+                return;
+            }
+            match result.and_then(|handoff| handoff.commit()) {
+                Ok(()) => {
+                    crate::workspace::Hub::save_snapshot_now(cx);
+                    crate::workspace::Hub::quit(cx);
+                }
+                Err(error) => {
+                    cx.global_mut::<Updater>().phase = Phase::Error(format!("{error:#}"));
+                    crate::workspace::Hub::update(cx, |_, window, cx| dialog::open(window, cx));
+                }
+            }
+            cx.refresh_windows();
+        });
+    })
+    .detach();
     cx.refresh_windows();
 }

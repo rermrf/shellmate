@@ -48,7 +48,7 @@
 | 会话记录 | 录制回放（asciicast v2，可导出 `.cast`）与纯文本会话日志 |
 | AI 助手 | OpenAI Chat Completions、Responses 与 Anthropic Messages；多对话并行、子代理、跨终端任务、网页搜索与读取、记忆和长任务管理；按审批规则执行命令 |
 | 备份 | 加密配置包导出与导入（含导入前差异预览） |
-| 更新 | 应用内检查、下载并安装新版本；校验安装包的 SHA-256 与代码签名 |
+| 更新 | 应用内检查与下载；macOS 和 Windows 安装版支持重启安装，Windows 便携版下载 ZIP；校验 SHA-256，macOS 另核对代码签名 |
 
 ## 安装
 
@@ -78,9 +78,9 @@
 
 重复启动会恢复已有窗口；`Shellmate.exe --cwd "D:\项目\demo"` 会在指定目录新增终端。可在「设置 → 本机终端」开启资源管理器右键菜单；移动便携版后，完全退出旧实例并从新位置启动，即可更新入口，删除前可关闭入口。
 
-默认使用 PATH 中的 PowerShell 7，否则使用系统 Windows PowerShell。本机复制和粘贴为 `Ctrl+Shift+C` / `Ctrl+Shift+V`，`Ctrl+C`、方向键和 `Ctrl+R` 保留给 Shell。用户配置与主机数据位于 `%LOCALAPPDATA%\Shellmate`，更新时退出程序后解压替换，不会覆盖数据。
+默认使用 PATH 中的 PowerShell 7，否则使用系统 Windows PowerShell。本机复制和粘贴为 `Ctrl+Shift+C` / `Ctrl+Shift+V`，`Ctrl+C`、方向键和 `Ctrl+R` 保留给 Shell。用户配置与主机数据位于 `%LOCALAPPDATA%\Shellmate`，更新程序不会覆盖这些数据。
 
-Windows 首版覆盖本机终端、SSH/SFTP、端口转发、远程 Linux 监控、串口/Telnet、AI 与独立 PTY。Finder、Touch ID、macOS 菜单栏图标与 macOS 本机监控属于平台专有功能；Windows 本机监控现支持 CPU、内存、磁盘、网络与进程列表，含结束进程和降低优先级；端口页支持 TCP/UDP、IPv4/IPv6、搜索与定位所属进程。服务页支持原生服务列表、搜索与筛选，以及按权限启动、停止和重启服务。Docker 页支持本机容器列表、资源统计、日志、启停、删除、镜像清理与容器终端；需先安装并启动 Docker Desktop，远程 Docker context 不纳入本机监控。Windows 托盘支持恢复窗口、切换会话和退出；默认关闭最后一个窗口后保持后台运行，可在设置中改为退出，最小化按钮仍进入任务栏。应用内更新检查会指向下载页，首版不自动替换正在运行的 exe。
+Windows 首版覆盖本机终端、SSH/SFTP、端口转发、远程 Linux 监控、串口/Telnet、AI 与独立 PTY。Finder、Touch ID、macOS 菜单栏图标与 macOS 本机监控属于平台专有功能；Windows 本机监控现支持 CPU、内存、磁盘、网络与进程列表，含结束进程和降低优先级；端口页支持 TCP/UDP、IPv4/IPv6、搜索与定位所属进程。服务页支持原生服务列表、搜索与筛选，以及按权限启动、停止和重启服务。Docker 页支持本机容器列表、资源统计、日志、启停、删除、镜像清理与容器终端；需先安装并启动 Docker Desktop，远程 Docker context 不纳入本机监控。Windows 托盘支持恢复窗口、切换会话和退出；默认关闭最后一个窗口后保持后台运行，可在设置中改为退出，最小化按钮仍进入任务栏。应用内更新沿用同一套界面：安装版下载并校验后选择「安装并重启」，确认退出后由独立更新进程安装并重新打开；取消退出保留下载，不会在以后退出时自动安装。便携版下载并校验 ZIP 后选择「打开文件位置」，退出应用再解压替换，不会自动转成安装版。
 
 ## 快速上手
 
@@ -350,7 +350,7 @@ SHELLMATE_E2E_KEY=/path/to/key cargo test -p shellmate-sftp --test sftp e2e -- -
 
 - `.github/workflows/ci.yml`：推送到 `main` 和提交 PR 时，在 macOS 上运行 clippy（警告视为错误）与全部测试，并编译访达扩展（Swift，位于 `macos/FinderExtension`，不在 cargo 工作区内，由 `scripts/build-finder-extension.sh` 编译）。
 - `.github/workflows/windows.yml`：Windows MSVC 严格 Clippy、共享库与 Windows 进程/路径测试、便携包构建。
-- `.github/workflows/release.yml`：推送 `v*` 标签（必须与 `Cargo.toml` 中的版本一致）后，编译 Apple 芯片版与 Apple 芯片 + Intel 通用版两个 dmg、Windows x64 便携 zip 及各自的 SHA-256，用仓库 Secrets 中的证书签名并核对它在受信任清单里，然后创建**草稿** Release；确认更新说明后在 GitHub 上手动发布。发布后，已安装的版本就能通过应用内更新收到它。
+- `.github/workflows/release.yml`：推送 `v*` 标签（必须与 `Cargo.toml` 中的版本一致）后，编译 Apple 芯片版与 Apple 芯片 + Intel 通用版两个 dmg、Windows x64 安装包、便携 zip 及各自的 SHA-256，用仓库 Secrets 中的证书签名并核对它在受信任清单里，然后创建**草稿** Release；确认更新说明后在 GitHub 上手动发布。发布后，已安装的版本就能通过应用内更新收到它。
 
 发版步骤：
 

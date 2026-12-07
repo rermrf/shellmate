@@ -98,6 +98,15 @@ fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
 
     #[cfg(windows)]
+    if let Some(result) = update::install::handle_cli() {
+        if let Err(error) = result {
+            log::error!("Windows update: {error:#}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    #[cfg(windows)]
     if let Some(result) = startup_windows::maintenance::handle_cli() {
         if let Err(error) = result {
             log::error!("{error}");

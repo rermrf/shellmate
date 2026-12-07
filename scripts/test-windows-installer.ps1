@@ -72,7 +72,9 @@ try {
     Check-Data
     $locked.Dispose(); $locked=$null
     # Upgrade keeps registration, previous tasks and foreign shortcuts; no duplicate product entry.
-    Run-Setup $package.FullName
+    # The in-app updater denies writes/deletion of the verified setup until installation completes.
+    $verifiedPackage=[IO.File]::Open($package.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+    try { Run-Setup $package.FullName } finally { $verifiedPackage.Dispose() }
     Assert-True ((Get-FileHash $exe).Hash -eq $expectedHash) 'Upgrade failed'
     Assert-True ((Get-Shortcut $programLink).Path -eq $foreign) 'Upgrade overwrote foreign shortcut'
     Assert-True (Test-Path $desktopLink) 'Upgrade forgot previous desktop choice'

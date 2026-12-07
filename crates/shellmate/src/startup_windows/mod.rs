@@ -139,3 +139,7 @@ pub(crate) fn show_error(error: &str) {
         );
     }
 }
+
+pub(crate) fn request_maintenance_quit(executable: &std::path::Path) -> Result<(), String> {
+    broker::request_quit(executable)
+}

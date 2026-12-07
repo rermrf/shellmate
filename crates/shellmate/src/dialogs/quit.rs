@@ -14,6 +14,8 @@ pub(crate) struct QuitDialog {
     restores: bool,
     workspace: WeakEntity<Workspace>,
     remember: bool,
+    #[cfg(windows)]
+    update: bool,
     error: Option<String>,
 }
 
@@ -32,11 +34,34 @@ impl QuitDialog {
             restores,
             workspace,
             remember: false,
+            #[cfg(windows)]
+            update: false,
             error: None,
         });
         let weak = body.downgrade();
         super::open(window, cx, "退出 Shellmate？", 460., body);
         weak
+    }
+    #[cfg(windows)]
+    pub(crate) fn open_update(
+        review: CloseImpact,
+        restores: bool,
+        workspace: WeakEntity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> WeakEntity<Self> {
+        let dialog = Self::open(
+            review.message(),
+            Some(review),
+            restores,
+            workspace,
+            window,
+            cx,
+        );
+        if let Some(dialog) = dialog.upgrade() {
+            dialog.update(cx, |s, _| s.update = true);
+        }
+        dialog
     }
 }
 
@@ -65,6 +90,11 @@ impl DialogBody for QuitDialog {
             cx.notify();
             return false;
         }
+        #[cfg(windows)]
+        if self.update {
+            crate::updater::restart_confirmed(self.review.clone().unwrap_or_default(), cx);
+            return true;
+        }
         crate::workspace::Hub::quit(cx);
         true
     }
@@ -74,6 +104,13 @@ impl DialogBody for QuitDialog {
 impl Render for QuitDialog {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        let label = "退出";
+        #[cfg(windows)]
+        let label = if self.update {
+            "安装并重启"
+        } else {
+            label
+        };
         stack()
             .child(hint(self.message.clone(), &p))
             .children(self.restores.then(|| hint(RESTORE_NOTE, &p)))
@@ -90,7 +127,7 @@ impl Render for QuitDialog {
             .child(actions(vec![
                 button("quit-cancel", "取消", Tone::Plain, true)
                     .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
-                button("quit-confirm", "退出", Tone::Danger, true)
+                button("quit-confirm", label, Tone::Danger, true)
                     .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx))),
             ]))
     }
@@ -100,6 +137,9 @@ impl Render for QuitDialog {
 mod tests {
     #[test]
     fn the_restore_note_says_what_the_next_launch_does() {
-        assert_eq!(super::RESTORE_NOTE, "重启后会恢复窗口和标签，正在运行的程序会结束");
+        assert_eq!(
+            super::RESTORE_NOTE,
+            "重启后会恢复窗口和标签，正在运行的程序会结束"
+        );
     }
 }

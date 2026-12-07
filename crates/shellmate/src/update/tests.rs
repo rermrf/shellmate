@@ -1,20 +1,26 @@
 use super::{
     check::{self, Cache, Outcome},
-    download, install,
+    download,
     release::{Asset, Checksum, Release, checksum_file},
 };
 use reqwest::Client;
+#[cfg(target_os = "macos")]
 use semver::Version;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{fs, path::Path, process::Command, time::Duration};
+use std::{fs, path::Path, time::Duration};
+#[cfg(target_os = "macos")]
+use {super::install, std::process::Command};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
     sync::oneshot,
 };
 
+#[cfg(target_os = "macos")]
 const NAME: &str = "Shellmate-0.1.9-arm64.dmg";
+#[cfg(windows)]
+const NAME: &str = "Shellmate-0.1.9-windows-x64-setup.exe";
 const UNIVERSAL: &str = "Shellmate-0.1.9-universal.dmg";
 const DATA: &[u8] = b"fixture disk image";
 
@@ -33,6 +39,7 @@ fn fixture(api: &str, bytes: &[u8]) -> Value {
     }]})
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn github_release_versions_and_assets() {
     let mut value = fixture("http://127.0.0.1", DATA);
@@ -80,7 +87,11 @@ fn digest_precedes_named_checksum_and_invalid_values_fail_closed() {
     let mut v = fixture("http://127.0.0.1", DATA);
     let parse = |v: &Value| {
         let r = Release::parse(&v.to_string()).unwrap();
-        r.checksum(r.asset(true).unwrap())
+        #[cfg(target_os = "macos")]
+        let asset = r.asset(true).unwrap();
+        #[cfg(windows)]
+        let asset = r.windows_asset(true).unwrap();
+        r.checksum(asset)
     };
     assert!(matches!(parse(&v).unwrap(),Checksum::Digest(h) if h==hash(DATA)));
     for bad in ["sha256:0102", "sha1:abcd"] {
@@ -345,10 +356,12 @@ async fn cancelling_stalled_download_removes_partial_file() {
     .await
     .unwrap();
     assert!(result.is_none());
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert!(!dir.path().join(format!("{NAME}.part")).exists());
+    assert!(!dir.path().join(NAME).exists());
     server.await.unwrap();
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn swap_preserves_custom_bundle_name_and_rolls_back() {
     let dir = tempfile::tempdir().unwrap();
@@ -371,6 +384,7 @@ fn swap_preserves_custom_bundle_name_and_rolls_back() {
     assert!(!partial.exists() && !old.exists());
 }
 
+#[cfg(target_os = "macos")]
 fn fake_bundle(path: &Path, version: &str) {
     let executable = path.join("Contents/MacOS/Shellmate");
     fs::create_dir_all(executable.parent().unwrap()).unwrap();
@@ -391,6 +405,7 @@ fn fake_bundle(path: &Path, version: &str) {
     .unwrap();
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn locate_validates_enclosing_bundle_and_translocation() {
     let dir = tempfile::tempdir().unwrap();
@@ -417,6 +432,7 @@ fn locate_validates_enclosing_bundle_and_translocation() {
     assert!(install::locate(&exe).is_err());
 }
 
+#[cfg(target_os = "macos")]
 #[tokio::test]
 #[ignore = "requires macOS disk image mounting and a loopback listener; see P15 report"]
 async fn dmg_end_to_end() {
@@ -512,9 +528,10 @@ async fn verified_cache_survives_an_interrupted_previous_download() {
     .unwrap();
     assert_eq!(result, Some(path));
     assert_eq!(progress, [(asset.size, asset.size)]);
-    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    assert!(!dir.path().join(format!("{NAME}.part")).exists());
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn signed_bundle_is_staged_early_and_reverified_before_swap() {
     let temp = tempfile::tempdir().unwrap();
@@ -585,6 +602,7 @@ fn signed_bundle_is_staged_early_and_reverified_before_swap() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn trusted_certificate_list_allows_comments_and_successors() {
     let list = "# trusted\n8725A95483477EA813F288B237718BAEBDF96FEA  current\n\n\
@@ -596,6 +614,7 @@ fn trusted_certificate_list_allows_comments_and_successors() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn trusted_certificate_list_rejects_placeholders_and_typos() {
     for list in [
@@ -609,6 +628,7 @@ fn trusted_certificate_list_rejects_placeholders_and_typos() {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn shipped_trusted_certificate_list_is_valid() {
     let list = include_str!("../../assets/signing/trusted-certificates.txt");

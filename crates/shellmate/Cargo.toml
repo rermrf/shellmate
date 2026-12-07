@@ -73,3 +73,7 @@ harness = false
 [[test]]
 name = "windows-maintenance"
 harness = false
+
+[[test]]
+name = "windows-update"
+harness = false

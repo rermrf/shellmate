@@ -76,15 +76,23 @@ impl Release {
         self.version.pre.is_empty() && self.version.cmp_precedence(current).is_gt()
     }
 
+    #[cfg(not(windows))]
     pub fn asset(&self, arm: bool) -> Option<&Asset> {
         let find = |arch| {
-            let name = if cfg!(windows) { format!("Shellmate-{}-windows-{arch}.zip",self.version) } else { format!("Shellmate-{}-{arch}.dmg", self.version) };
+            let name = format!("Shellmate-{}-{arch}.dmg", self.version);
             self.assets.iter().find(|a| a.name == name)
         };
         if arm && let Some(asset) = find("arm64") {
             return Some(asset);
         }
-        find(if cfg!(windows) { "x64" } else { "universal" })
+        find("universal")
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn windows_asset(&self, installed: bool) -> Option<&Asset> {
+        let suffix = if installed { "-setup.exe" } else { ".zip" };
+        let name = format!("Shellmate-{}-windows-x64{suffix}", self.version);
+        self.assets.iter().find(|asset| asset.name == name)
     }
 
     pub fn checksum(&self, asset: &Asset) -> Result<Checksum> {
@@ -123,4 +131,45 @@ pub fn checksum_file(text: &str, name: &str) -> Result<[u8; 32]> {
         .context("校验文件格式无效")?;
     ensure!(filename == name, "校验文件与安装包名称不符");
     parse_hash(hash)
+}
+
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+    #[test]
+    fn installed_and_portable_assets_never_fall_back_to_each_other() {
+        let mut release = Release {
+            version: Version::new(99, 0, 0),
+            name: String::new(),
+            body: String::new(),
+            page: String::new(),
+            published: String::new(),
+            assets: vec![],
+        };
+        for name in [
+            "Shellmate-99.0.0-windows-x64.zip",
+            "Shellmate-99.0.0-windows-x64-setup.exe",
+            "Shellmate-99.0.0-arm64.dmg",
+        ] {
+            release.assets.push(Asset {
+                name: name.into(),
+                size: 1,
+                url: "https://example.invalid/".into(),
+                digest: None,
+            });
+        }
+        assert!(
+            release
+                .windows_asset(true)
+                .unwrap()
+                .name
+                .ends_with("-setup.exe")
+        );
+        assert!(release.windows_asset(false).unwrap().name.ends_with(".zip"));
+        release.assets.remove(1);
+        assert!(release.windows_asset(true).is_none());
+        assert!(release.windows_asset(false).is_some());
+        release.assets.remove(0);
+        assert!(release.windows_asset(false).is_none());
+    }
 }
