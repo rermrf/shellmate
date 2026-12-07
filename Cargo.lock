@@ -7787,6 +7787,7 @@ dependencies = [
  "alacritty_terminal",
  "anyhow",
  "async-channel",
+ "dunce",
  "gpui-kit",
  "libc",
  "log",

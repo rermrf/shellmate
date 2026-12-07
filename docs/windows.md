@@ -9,7 +9,7 @@
 | 窗口 | GPUI caption hitbox；系统拖动、最大化、Snap 与关闭事件，保留应用的任务关闭确认 |
 | 托盘 | Windows 原生通知区域图标；左键恢复窗口，右键打开共用会话菜单；Explorer 重启后重新注册 |
 | 启动与目录打开 | 同一用户、登录会话和配置库复用已有实例；`--cwd` 新建指定目录终端；资源管理器右键入口按用户开启 |
-| 本机终端 | portable-pty 的 ConPTY；优先 PowerShell 7，回退 Windows PowerShell；不传 POSIX `-l` |
+| 本机终端 | portable-pty 的 ConPTY；优先 PowerShell 7，回退 Windows PowerShell；不传 POSIX `-l`；规范化后的普通本机目录先转换为 Shell 兼容路径，保留特殊路径语义 |
 | Shell 集成 | 正常加载用户 profile，再挂接 prompt / PSReadLine，发送 OSC 7、133；不替换用户历史路径或上下键 |
 | 后台命令 | PowerShell / cmd / POSIX 分别生成参数；Windows suspended spawn → Job Object → resume，取消时结束整个任务树 |
 | 独立 PTY | 与本机终端相同 ConPTY，Job Object 清理；保持既有可见查看器、TUI 输入和停止流程 |

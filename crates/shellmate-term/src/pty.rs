@@ -81,6 +81,11 @@ impl LocalPty {
         }
         let home = std::env::home_dir();
         if let Some(cwd) = options.cwd.clone().or(home) {
+            // canonicalize() adds a verbatim prefix on Windows. PowerShell exposes that as
+            // a provider-qualified location and its normal prompt can fail to render.
+            // Simplify only paths whose Win32 spelling keeps the same meaning.
+            #[cfg(windows)]
+            let cwd = dunce::simplified(&cwd);
             cmd.cwd(cwd);
         }
         cmd.env("TERM", "xterm-256color");

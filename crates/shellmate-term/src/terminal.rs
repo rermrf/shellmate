@@ -1516,12 +1516,16 @@ mod sink_tests {
     fn check_powershell_conpty(shell: String) {
         let f = fixture(1);
         let temp = tempfile::tempdir().unwrap();
+        let directory = temp.path().join("中文 空格 & ' % #");
+        std::fs::create_dir(&directory).unwrap();
+        // Startup routing resolves the real filesystem path before opening the terminal.
+        let canonical_directory = directory.canonicalize().unwrap();
         let output = Arc::new(Mutex::new(Vec::new()));
         let copy = output.clone();
         let sink = f.sink.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         let mut pty = LocalPty::spawn(
-            &PtyOptions { shell: Some(shell.clone()), cwd: Some(temp.path().into()), ..Default::default() },
+            &PtyOptions { shell: Some(shell.clone()), cwd: Some(canonical_directory.clone()), ..Default::default() },
             TerminalSize::default().dims(),
             move |bytes| { copy.lock().extend_from_slice(bytes); sink.output(bytes); },
             move |code| { let _ = tx.send(code); },
@@ -1559,7 +1563,8 @@ mod sink_tests {
         assert!(String::from_utf8_lossy(&handle.snapshot().bytes).contains("windows-pty-ok"));
         assert!(!String::from_utf8_lossy(&handle.snapshot().bytes).contains("unexpected-execution"));
         let cwd = crate::osc7::Osc7Scanner::new().feed(&output.lock()).pop().unwrap();
-        assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(), temp.path().canonicalize().unwrap());
+        assert_eq!(std::path::Path::new(&cwd).canonicalize().unwrap(), canonical_directory);
+        assert!(!cwd.contains("FileSystem::") && !cwd.starts_with(r"\\?\"), "provider path leaked into OSC 7: {cwd}");
         pty.resize(100, 30, 0, 0).unwrap();
         pty.close();
         rx.recv_timeout(Duration::from_secs(5)).unwrap();

@@ -40,6 +40,7 @@ namespace ShellmateDesktop {
         [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr window, IntPtr dc);
         [DllImport("gdi32.dll")] static extern IntPtr CreateCompatibleDC(IntPtr dc);
         [DllImport("gdi32.dll")] static extern bool DeleteDC(IntPtr dc);
+        [DllImport("gdi32.dll")] static extern bool GdiFlush();
         [DllImport("gdi32.dll")] static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapInfo info, uint usage, out IntPtr bits, IntPtr section, uint offset);
         [DllImport("gdi32.dll")] static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
         [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr obj);
@@ -118,6 +119,8 @@ namespace ShellmateDesktop {
                 previous = SelectObject(memory, bitmap);
                 if (!BitBlt(memory, 0, 0, width, height, screen, x, y, 0x40cc0020))
                     throw new Exception("Desktop capture failed");
+                // Synchronize GDI before accessing the DIB memory directly.
+                if (!GdiFlush()) throw new Exception("Desktop capture did not finish drawing");
                 byte[] bytes = new byte[checked(width * height * 4)];
                 Marshal.Copy(pixels, bytes, 0, bytes.Length);
                 var colors = new HashSet<int>();

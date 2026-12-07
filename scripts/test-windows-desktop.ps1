@@ -100,6 +100,18 @@ try {
         Start-Sleep -Seconds 2
         Shot "$theme-main"
         Pass "$theme-startup-and-render"
+        $initialMarker=Join-Path $root "$theme-initial-directory.json"
+        $initialLiteral=$initialMarker.Replace("'","''")
+        [ShellmateDesktop.Native]::Text($script:hwnd,"@{cwd=(Get-Location).Path} | ConvertTo-Json -Compress | Set-Content -LiteralPath '$initialLiteral' -Encoding utf8")
+        [ShellmateDesktop.Native]::Key($script:hwnd,13)
+        Wait-For {
+            try {
+                $script:initial=Get-Content -LiteralPath $initialMarker -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+                return $null -ne $script:initial.cwd
+            } catch { return $false }
+        } 'Cold startup terminal command' 20
+        Assert-True ($script:initial.cwd -eq $first) "Wrong initial directory: $($script:initial.cwd)"
+        Pass "$theme-cold-start-unicode-cwd"
         [ShellmateDesktop.Native]::Post($script:hwnd,0x112,0xf030)
         Wait-For { [ShellmateDesktop.Native]::IsZoomed($script:hwnd) } 'Maximize'
         Shot "$theme-maximized"
