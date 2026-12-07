@@ -107,10 +107,7 @@ pub fn init(store: SharedStore, cx: &mut App) {
     })
     .detach();
     #[cfg(windows)]
-    if let Some(failure) = install::take_failure() {
-        cx.global_mut::<Updater>().phase = Phase::CheckFailed(failure);
-        crate::workspace::Hub::update(cx, |_, window, cx| dialog::open(window, cx));
-    }
+    report_install_failure(cx);
     if enabled {
         cx.spawn(async |cx| {
             let mut delay = 10;
@@ -477,4 +474,13 @@ pub(crate) fn restart_confirmed(
     })
     .detach();
     cx.refresh_windows();
+}
+
+#[cfg(windows)]
+pub(crate) fn report_install_failure(cx: &mut App) {
+    if let Some(failure) = install::take_failure() {
+        cx.global_mut::<Updater>().phase = Phase::CheckFailed(failure);
+        crate::workspace::Hub::update(cx, |_, window, cx| dialog::open(window, cx));
+        cx.refresh_windows();
+    }
 }

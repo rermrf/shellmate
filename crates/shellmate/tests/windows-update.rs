@@ -141,6 +141,11 @@ mod native {
             .unwrap();
         assert!(status.success(), "cross-profile updater lock failed");
         assert!(staged.handoff().is_err(), "duplicate updater accepted");
+        if mode == "unconfirmed" {
+            fs::write(root.join("cancelled"), []).unwrap();
+            // Simulate the original process exiting without running Handoff::drop or committing.
+            std::process::exit(0);
+        }
         if mode == "cancel" {
             drop(handoff);
             fs::write(root.join("cancelled"), []).unwrap();
@@ -192,7 +197,7 @@ mod native {
         if args.first().is_some_and(|s| {
             matches!(
                 s.to_str(),
-                Some("parent" | "cancel" | "tampered" | "duplicate")
+                Some("parent" | "cancel" | "tampered" | "duplicate" | "unconfirmed")
             )
         }) {
             parent(Path::new(&args[1]), args[0].to_str().unwrap());
@@ -218,7 +223,7 @@ mod native {
             "use a disposable Windows CI runner"
         );
         let temp = tempfile::tempdir().unwrap();
-        for mode in ["tampered", "cancel", "success", "failure"] {
+        for mode in ["tampered", "cancel", "unconfirmed", "success", "failure"] {
             let root = temp.path().join(format!("中文 空格 {mode}"));
             let app = root.join("app");
             fs::create_dir_all(&app).unwrap();
@@ -241,7 +246,7 @@ mod native {
             }
             let mut child = Process(
                 Command::new(&installed)
-                    .arg(if matches!(mode, "cancel" | "tampered") {
+                    .arg(if matches!(mode, "cancel" | "tampered" | "unconfirmed") {
                         mode
                     } else {
                         "parent"
@@ -250,9 +255,17 @@ mod native {
                     .spawn()
                     .unwrap(),
             );
-            if matches!(mode, "cancel" | "tampered") {
+            if matches!(mode, "cancel" | "tampered" | "unconfirmed") {
                 wait(|| child.0.try_wait().unwrap().is_some());
                 assert!(root.join("cancelled").exists());
+                if mode == "unconfirmed" {
+                    wait(|| {
+                        fs::read_dir(&cache).unwrap().flatten().any(|entry| {
+                            fs::read_to_string(entry.path().join("error.txt"))
+                                .is_ok_and(|error| error.contains("更新未确认"))
+                        })
+                    });
+                }
                 assert!(!root.join("installer-argv.json").exists());
                 assert!(!root.join("reopened").exists());
             } else {
@@ -281,7 +294,7 @@ mod native {
             wait(|| fs::remove_dir_all(&cache).is_ok() || !cache.exists());
         }
         println!(
-            "Windows update lifecycle passed: acknowledgement, cancellation, tampering rejection, cross-profile duplicate exclusion, parent exit, Unicode argv, installer failure and relaunch"
+            "Windows update lifecycle passed: acknowledgement, cancellation, uncommitted parent exit, tampering rejection, cross-profile duplicate exclusion, parent exit, Unicode argv, installer failure and relaunch"
         );
     }
 }

@@ -303,6 +303,8 @@ impl Render for UpdateDialog {
                         cx.refresh_windows();
                     }),
                 );
+                #[cfg(windows)]
+                buttons.push(close("稍后"));
                 buttons.push(submit(if cfg!(windows) {
                     "安装并重启"
                 } else {

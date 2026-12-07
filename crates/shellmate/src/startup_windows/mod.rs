@@ -88,7 +88,12 @@ pub(crate) fn listen(
                 continue;
             }
             // A slow network share must not block a subsequent request to restore the window.
-            cx.update(crate::workspace::Hub::reopen);
+            cx.update(|cx| {
+                crate::workspace::Hub::reopen(cx);
+                // A user can reopen this profile while the helper is awaiting other profiles.
+                // Relaunch may then route here instead of constructing a new application.
+                crate::updater::report_install_failure(cx);
+            });
             if request.directory() && directory_sender.try_send(request).is_err() {
                 cx.update(|cx| {
                     crate::workspace::open_urls::open_directory(

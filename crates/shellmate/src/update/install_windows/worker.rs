@@ -351,6 +351,7 @@ pub(crate) fn handle_cli() -> Option<Result<()>> {
         let result = run(&dir);
         if let Err(e) = &result {
             let _ = fs::write(dir.join("error.txt"), format!("{e:#}"));
+            let _ = fs::write(dir.join("finished"), b"finished");
             if dir.join("commit").is_file() {
                 let message: Vec<u16> = format!("更新未完成：{e:#}\n请重新打开 Shellmate 后重试。")
                     .encode_utf16()
