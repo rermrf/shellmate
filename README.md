@@ -35,7 +35,7 @@
 
 | 方面 | 内容 |
 |---|---|
-| 连接 | SSH、Mosh、Telnet、串口、本机终端；ProxyJump 跳板机；密码、私钥、ssh-agent、键盘交互（含双因素验证码） |
+| 连接 | SSH、Mosh、Telnet、串口、本机终端；ProxyJump 跳板机、系统代理与指定 SOCKS5 / HTTP CONNECT 代理；密码、私钥、ssh-agent、键盘交互（含双因素验证码） |
 | 终端 | 基于 alacritty_terminal 的真彩终端；中文宽字符；滚动缓冲搜索；括号粘贴；选中即复制；分屏；标签显示程序设置的标题；字号可调、按窗口缩放 |
 | 提醒与恢复 | 后台标签响铃或发出通知（OSC 9 / OSC 777）、本机长命令结束时提醒，Shellmate 不在前台时发系统通知；重启后恢复窗口和标签 |
 | 多窗口 | 标签可拖动排序、拖出成独立窗口、拖进其他窗口合并；连接和终端内容在窗口间移动时保持不断 |
@@ -46,7 +46,7 @@
 | 监控 | Linux 服务器免安装监控：概览、进程、systemd 服务、Docker / Podman；本机 macOS：概览、进程、监听端口、launchd 服务、Docker |
 | 效率 | 命令面板（含 `user@host` 快速连接）、快捷命令、广播输入、跨主机命令历史、危险命令发送确认 |
 | 会话记录 | 录制回放（asciicast v2，可导出 `.cast`）与纯文本会话日志 |
-| AI 助手 | OpenAI Chat Completions、Responses 与 Anthropic Messages；多对话并行、子代理、跨终端任务、网页搜索与读取、记忆和长任务管理；按审批规则执行命令 |
+| AI 助手 | OpenAI Chat Completions、Responses 与 Anthropic Messages；多对话并行、子代理、跨终端任务、网页搜索与读取（Tavily / SearXNG）、从 Base URL 获取模型列表、记忆和长任务管理；按审批规则执行命令 |
 | 备份 | 加密配置包导出与导入（含导入前差异预览） |
 | 更新 | 应用内检查、下载并安装新版本；校验安装包的 SHA-256 与代码签名 |
 
@@ -67,6 +67,8 @@
 
    dmg 里也附带了一份「首次打开说明」。
 3. 之后的版本可以在应用内更新：Shellmate 启动后和每天会自动检查一次（可在「设置 › 软件更新」关闭），也可以在菜单「Shellmate › 检查更新…」手动检查。有新版本时，标签栏右侧会出现提示，点开即可下载并重启更新。
+
+Windows 版本仍在开发中，本次正式发布仅提供 macOS 安装包。
 
 使用 Mosh 需要本机安装 `mosh-client`（例如 `brew install mosh`），远端安装 `mosh-server`。
 
