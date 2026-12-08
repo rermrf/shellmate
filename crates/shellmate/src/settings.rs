@@ -25,6 +25,7 @@ const LOCAL_TERMINAL: usize = 3;
 pub struct SettingsWindow {
     workspace: WeakEntity<Workspace>,
     preferences: Preferences,
+    proxy: Entity<crate::proxy_settings::ProxyEditor>,
     ai: Entity<crate::ai::settings::AiSettings>,
     section: usize,
     finder_enabled: Option<bool>,
@@ -82,6 +83,7 @@ impl SettingsWindow {
                     cx.notify();
                 }).detach();
             }
+            let proxy=cx.new(|cx|crate::proxy_settings::ProxyEditor::global(db.clone(),window,cx));
             let ai=cx.new(|cx|crate::ai::settings::AiSettings::new(workspace.clone(),db,credentials.clone(),window,cx));
             ai.update(cx,|a,cx|a.refresh_key(cx));
             cx.observe_window_activation(window, |s: &mut Self, w, cx| {
@@ -93,7 +95,7 @@ impl SettingsWindow {
                 }
             }).detach();
             Self {
-                ai, workspace,
+                ai, workspace, proxy,
                 preferences,
                 section,
                 finder_enabled: if section == LOCAL_TERMINAL { crate::finder::enabled() } else { None },
@@ -219,10 +221,21 @@ impl SettingsWindow {
         self.ai.update(cx, crate::ai::settings::AiSettings::fixture_advanced);
     }
     #[cfg(debug_assertions)]
+    pub fn fixture_ai_models(&self, scene: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.ai.update(cx, |s, cx| s.fixture_models(scene, window, cx));
+    }
+    #[cfg(debug_assertions)]
+    pub fn fixture_ai_searxng(&self, scene:&str, w:&mut Window, cx:&mut Context<Self>) { self.ai.update(cx, |s,cx|s.fixture_searxng(scene,w,cx)); }
+    #[cfg(debug_assertions)]
     pub fn fixture_ai_web(&self,cx:&mut Context<Self>){self.ai.update(cx,crate::ai::settings::AiSettings::fixture_web);}
     #[cfg(debug_assertions)]
     pub fn fixture_scroll_bottom(&self, window: &mut Window) {
         crate::proto::scroll_after_layout(self.scroll.clone(), |handle| f32::from(handle.max_offset().y), window);
+    }
+    #[cfg(debug_assertions)]
+    pub fn fixture_scroll_searxng(&self, window:&mut Window, cx:&App) {
+        let top = self.ai.read(cx).fixture_web_top();
+        crate::proto::scroll_after_layout(self.scroll.clone(), move |handle| top.get().map_or(0., |y| f32::from(y - handle.bounds().origin.y - handle.offset().y)), window);
     }
     #[cfg(debug_assertions)]
     pub fn fixture_scroll_web(&self,window:&mut Window){crate::proto::scroll_after_layout(self.scroll.clone(),|handle|(f32::from(handle.max_offset().y)-300.).max(0.),window);}
@@ -707,6 +720,9 @@ impl Render for SettingsWindow {
                             .into(),
                         )),
                 );
+            }
+            if self.section == 4 {
+                content = content.child(div().flex_none().rounded(px(18.)).bg(p.card).p(px(18.)).child(self.proxy.clone()));
             }
             let keys: &[P] = match self.section {
                 2 => &[

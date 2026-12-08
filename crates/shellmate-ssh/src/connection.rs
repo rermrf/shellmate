@@ -121,12 +121,15 @@ impl Connection {
             port: route.target.port,
             reason: "SSH 运行时未启动".into(),
         })?;
-        let Route { via, target } = route;
+        let Route { via, target, proxy } = route;
+        let policy = proxy.effective(&options.default_proxy).map_err(SshError::Proxy)?;
+        let proxy = crate::proxy::resolve(policy, &via.first().unwrap_or(&target).host, via.first().unwrap_or(&target).port).await?;
+        if let Some(proxy) = &proxy { options.emit(ConnectEvent::ProxySelected { description: proxy.endpoint.label() }); }
         let mut previous: Option<Connection> = None;
         let total = via.len() + 1;
         for (index, hop) in via.into_iter().chain(std::iter::once(target)).enumerate() {
             let is_jump = index + 1 < total;
-            previous = Some(connect_hop(&hop, previous.take(), is_jump, options, &runtime, watchdog).await?);
+            previous = Some(connect_hop(&hop, previous.take(), is_jump, options, &runtime, watchdog, proxy.as_ref()).await?);
         }
         previous.ok_or(SshError::NoAuthMethod)
     }
@@ -230,6 +233,7 @@ impl std::fmt::Debug for Connection {
 
 /// Opens the transport to `host` (TCP, or a direct-tcpip channel of `via`),
 /// then verifies its key and authenticates.
+#[allow(clippy::too_many_arguments)]
 async fn connect_hop(
     host: &SshHost,
     via: Option<Connection>,
@@ -237,6 +241,7 @@ async fn connect_hop(
     options: &ConnectOptions,
     runtime: &runtime::Handle,
     watchdog: &Watchdog,
+    proxy: Option<&crate::proxy::ResolvedProxy>,
 ) -> Result<Connection, SshError> {
     options.emit(ConnectEvent::Connecting {
         host: host.host.clone(),
@@ -246,25 +251,27 @@ async fn connect_hop(
 
     match via {
         None => {
-            let connect = TcpStream::connect((host.host.as_str(), host.port));
+            let connect = async {
+                match proxy {
+                    Some(proxy) => crate::proxy::connect(proxy, &host.host, host.port).await,
+                    None => TcpStream::connect((host.host.as_str(), host.port)).await.map_err(|err| SshError::Connect {
+                        host: host.host.clone(), port: host.port, reason: describe_io(&err),
+                    }),
+                }
+            };
             let stream = match tokio::time::timeout(options.connect_timeout, connect).await {
                 Err(_) => {
+                    if let Some(proxy) = proxy { return Err(SshError::ProxyUnavailable(format!("{}：连接或握手超时", proxy.endpoint.label()))); }
                     return Err(SshError::ConnectTimeout {
                         host: host.host.clone(),
                         port: host.port,
                         secs: options.connect_timeout.as_secs(),
                     });
                 }
-                Ok(Err(err)) => {
-                    return Err(SshError::Connect {
-                        host: host.host.clone(),
-                        port: host.port,
-                        reason: describe_io(&err),
-                    });
-                }
+                Ok(Err(err)) => return Err(err),
                 Ok(Ok(stream)) => stream,
             };
-            let peer=stream.peer_addr().ok();
+            let peer=if proxy.is_none() {stream.peer_addr().ok()} else {None};
             let _ = stream.set_nodelay(true);
             handshake(stream, host, None, options, runtime, watchdog, peer).await.map_err(|err| as_jump_error(err, host, is_jump))
         }

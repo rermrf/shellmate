@@ -1,3 +1,5 @@
+#[path = "settings_models.rs"]
+mod models;
 #[path = "settings_memory.rs"]
 mod memory;
 #[path = "settings_limits.rs"]
@@ -18,6 +20,7 @@ use shellmate_ai::{ApiProtocol, Event, ReasoningLevel, RigClient};
 use shellmate_store::{CredentialStore, SecretKey, SecretStore, SharedStore, ai::Settings};
 use std::sync::Arc;
 pub struct AiSettings {
+    models: models::Fields,
     inline:inline::Fields,
     web:web::Fields,
     limits: limits::Fields,
@@ -51,18 +54,25 @@ impl AiSettings {
         let model = cx.new(|cx| InputState::new(w, cx).default_value(s.model.clone()).placeholder("gpt-4o-mini / deepseek-chat / qwen…"));
         let limits = limits::Fields::new(&s, w, cx);
         let base=cx.new(|cx|InputState::new(w,cx).default_value(s.provider.base_url()).placeholder(protocol.default_url()));
+        let key = cx.new(|cx| PasswordInput::new("输入 API Key", Surface::Card, w, cx));
         let mut subscriptions = vec![cx.subscribe_in(&model, w, |s: &mut Self, _, event: &gpui::component::input::InputEvent, w, cx| {
             if matches!(event, gpui::component::input::InputEvent::Change) {
                 s.reload_model_limits(w, cx);
             }
         })];
         subscriptions.push(cx.subscribe_in(&base,w,|s:&mut Self,_,event:&gpui::component::input::InputEvent,w,cx|{
-            if matches!(event,gpui::component::input::InputEvent::Change){s.reload_inline_model(w,cx);}
+            if matches!(event,gpui::component::input::InputEvent::Change){s.models.invalidate();s.reload_inline_model(w,cx);cx.notify();}
         }));
+        subscriptions.push(cx.subscribe(&key, |s: &mut Self, _, event: &crate::security::password::PasswordEvent, cx| {
+            if matches!(event, crate::security::password::PasswordEvent::Changed) { s.models.invalidate(); cx.notify(); }
+        }));
+        let web = web::Fields::new(&db, w, cx);
+        subscriptions.extend(web.subscriptions(w, cx));
         for input in &limits.inputs { subscriptions.push(cx.subscribe(input, |_: &mut Self, _, _: &gpui::component::input::InputEvent, cx| cx.notify())); }
         Self {
+            models: models::Fields::default(),
             inline:inline::Fields::new(&db,&s.provider,w,cx),
-            web:web::Fields::new(w,cx),
+            web,
             limits,
             _subscriptions: subscriptions,
             workspace,
@@ -72,7 +82,7 @@ impl AiSettings {
             base,
             model,
             reasoning: s.reasoning,
-            key: cx.new(|cx| PasswordInput::new("输入 API Key", Surface::Card, w, cx)),
+            key,
             key_saved: false,
             replace: false,
             save: s.save_conversations,
@@ -96,6 +106,7 @@ impl AiSettings {
     }
     fn select_provider(&mut self, protocol: ApiProtocol, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.provider == protocol { return; }
+        self.models.invalidate();
         self.provider = protocol;
         let saved = self.db.borrow().ai_settings_for_provider(protocol);
         let (base, reasoning, model) = saved.map(|saved| (saved.provider.base_url().to_owned(), saved.reasoning, saved.model))
@@ -175,6 +186,7 @@ impl AiSettings {
         if self.busy {
             return;
         }
+        self.models.invalidate();
         let settings = self.values(cx);
         self.limits.normalize_inputs(&settings, w, cx);
         if settings.provider.validate_endpoint().is_err() {
@@ -245,6 +257,7 @@ impl AiSettings {
         cx.notify();
     }
     fn remove_key(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.models.invalidate();
         let this = cx.entity().downgrade();
         let account = self.values(cx).key_account();
         let credentials = self.credentials.clone();
@@ -263,6 +276,7 @@ impl AiSettings {
                 cx.spawn(async move |cx| {
                     let result = task.await;
                     this.update(cx, |s, cx| {
+                        s.models.invalidate();
                         s.result = Some(
                             if result.is_ok() {
                                 "API Key 已移除"
@@ -393,7 +407,7 @@ impl Render for AiSettings {
         let mut form = settings_card(cx)
             .child(settings_row("API 协议", "按服务提供的接口选择", provider.flex_wrap().max_w_full(), cx))
             .child(div().py(px(12.)).child(crate::dialogs::field("Base URL", &p, field_input(&self.base, Surface::Card, true))))
-            .child(div().py(px(12.)).child(crate::dialogs::field("模型", &p, field_input(&self.model, Surface::Card, true))));
+            .child(self.model_field(cx));
         if self.key_saved && !self.replace {
             form = form.child(
                 div()

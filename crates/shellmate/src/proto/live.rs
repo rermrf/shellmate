@@ -6,6 +6,7 @@ pub const SCENES: &[&str] = &[
     "ai-multi-recovery","ai-multi-conversations","ai-multi-targets","ai-multi-compare",
     "ai-tools-unified",
     "ai-tools-expanded",
+    "ai-web-searxng",
     "ai-web-search",
     "ai-web-fetch",
     "ai-web-fallback",
@@ -38,7 +39,7 @@ pub fn base(scene: &str) -> Option<&'static str> {
         "ai-images"|"ai-thinking"|"ai-thinking-live"|"ai-thinking-child"=>"ai-chat",
         "ai-multi-recovery"|"ai-multi-conversations"|"ai-multi-targets"|"ai-multi-compare"=>"ai-chat",
         "ai-tools-unified" | "ai-tools-expanded" => "ai-chat",
-        "ai-web-search" | "ai-web-fetch" | "ai-web-fallback" | "ai-web-error" => "ai-chat",
+        "ai-web-searxng" | "ai-web-search" | "ai-web-fetch" | "ai-web-fallback" | "ai-web-error" => "ai-chat",
         "ai-child-thread"
         | "ai-child-running"
         | "ai-child-approval"

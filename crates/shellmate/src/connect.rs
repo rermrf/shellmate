@@ -479,6 +479,7 @@ pub async fn connect_attempt(
     secrets: Arc<dyn SecretStore>,
     bridge: Arc<UiBridge>,
     tabs: Vec<(usize, PtyDims)>,
+    default_proxy: Result<shellmate_core::ProxyConfig, String>,
 ) -> Result<Connected, ConnectFailure> {
     let attempt = async {
         bridge.unlock_store(secrets.as_ref(),"连接主机").await?;
@@ -494,8 +495,9 @@ pub async fn connect_attempt(
         bridge.set_known_passwords(known);
 
         let events = bridge.clone();
-        let options =
+        let mut options =
             ConnectOptions::new(bridge.clone(), bridge.clone()).with_event_handler(move |event| events.event(event));
+        options.default_proxy = if route.proxy == shellmate_core::ProxyConfig::Inherit {default_proxy.map_err(SshError::Proxy)?} else {shellmate_core::ProxyConfig::Direct};
         if chain.last().is_some_and(|h|h.protocol==shellmate_core::Protocol::Mosh) {
             shellmate_ssh::mosh::validate_direct(chain.len()!=1 || !chain[0].jump.is_empty()).map_err(SshError::Unsupported)?;
             shellmate_ssh::mosh::find_client().map_err(SshError::Unsupported)?;
@@ -528,6 +530,7 @@ pub async fn test_connection(
     chain: Vec<Host>,
     secrets: Arc<dyn SecretStore>,
     bridge: Arc<UiBridge>,
+    default_proxy: Result<shellmate_core::ProxyConfig, String>,
 ) -> Result<(Option<AuthMethod>, SaveReport), ConnectFailure> {
     let mosh=chain.last().is_some_and(|h|h.protocol==shellmate_core::Protocol::Mosh);
     let attempt = async {
@@ -544,7 +547,8 @@ pub async fn test_connection(
         bridge.apply_form(&mut route, &mut known);
         bridge.set_known_passwords(known);
         let events = bridge.clone();
-        let options = ConnectOptions::new(bridge.clone(), bridge.clone()).with_event_handler(move |e| events.event(e));
+        let mut options = ConnectOptions::new(bridge.clone(), bridge.clone()).with_event_handler(move |e| events.event(e));
+        options.default_proxy = if route.proxy == shellmate_core::ProxyConfig::Inherit {default_proxy.map_err(SshError::Proxy)?} else {shellmate_core::ProxyConfig::Direct};
         if mosh {
             let connection=Connection::connect(route,options).await?;
             shellmate_ssh::mosh::prerequisites(&connection).await.map_err(SshError::Unsupported)?;
@@ -595,6 +599,7 @@ pub fn names_by_address(chain: &[Host]) -> HashMap<String, String> {
 /// The terminal line for a connection event, in the prototype's wording.
 pub fn format_event(event: &ConnectEvent, names: &HashMap<String, String>) -> String {
     match event {
+        ConnectEvent::ProxySelected { description } => format!("{DIM}→ 网络代理 · {description}"),
         ConnectEvent::Connecting { host, port, via } => {
             let via = via
                 .as_ref()

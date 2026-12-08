@@ -87,10 +87,10 @@ pub const SCENES: &[&str] = &[
     "ai-live-queue", "ai-live-waiting", "ai-live-approval", "ai-live-restored", "ai-live-target", "ai-live-btw",
     "ai-timing-running", "ai-timing-waiting", "ai-timing-done", "ai-timing-paused", "ai-timing-interrupted",
     "ai-child-thread","ai-child-running","ai-child-approval","ai-child-restored","ai-child-long-prompt",
-    "ai-web-search","ai-web-fetch","ai-web-fallback","ai-web-error",
+    "ai-web-searxng","ai-web-search","ai-web-fetch","ai-web-fallback","ai-web-error",
     "ai-tools-unified","ai-tools-expanded",
     "ai-multi-recovery","ai-multi-conversations","ai-multi-targets","ai-multi-compare",
-    "set-ai-web",
+    "set-ai-web", "set-ai-searxng", "set-ai-searxng-auth", "set-ai-searxng-error", "set-ai-models", "set-ai-models-loading", "set-ai-models-error",
     "ai-output-short", "ai-output-expanded", "ai-output-history", "ai-output-missing", "ai-output-retained", "ai-output-running", "ai-output-giant",
     "ai-slash", "ai-slash-filter", "ai-slash-context", "ai-slash-tasks", "set-ai-advanced",
     "ai-compacted", "ai-compacted-open", "ai-compacting", "ai-compacted-tier1",
@@ -123,7 +123,7 @@ pub const SCENES: &[&str] = &[
     "set-term",
     "set-term-scrolled",
     "set-local",
-    "set-conn",
+    "set-conn", "set-proxy", "host-proxy",
     "set-conn-close-window",
     "host-new", "host-new-focus",
     "rail", "rail-mid", "rail-mid-expand", "drawer-mid", "drawer-swap-mid", "mon-ov-reflow-mid",
@@ -259,14 +259,15 @@ pub fn reading(scene: &str, dark: bool) -> &'static readings::Reading {
         match scene {
             _ if monitor::PORT_SCENES.contains(&scene) || monitor::SERVICE_SCENES.contains(&scene) => "local",
             s if s.starts_with("update-") || matches!(s, "settings-update" | "main-update-pill" | "quit-confirm" | "shortcuts" | "tab-attention" | "tab-attention-menu" | "close-window-dialog" | "tabmenu-move" | "tabmenu-single" | "tab-list-scroll") => "main",
-            "settings-window" | "set-conn-close-window" => "set-conn",
+            "settings-window" | "set-conn-close-window" | "set-proxy" => "set-conn",
             "rail-mid" | "rail-mid-expand" => "main",
             "drawer-mid" => "ai",
             "drawer-swap-mid" => "cmds",
             "mon-ov-reflow-mid" => "mon-ov",
             "set-cred-focus" | "set-cred-typed" => "set-cred-master",
-            "set-ai-replace" => "set-ai",
-            "host-new-focus" => "host-new",
+            "ai-web-searxng" => "ai-web-search",
+                    "set-ai-searxng" | "set-ai-searxng-auth" | "set-ai-searxng-error" | "set-ai-replace" | "set-ai-models" | "set-ai-models-loading" | "set-ai-models-error" => "set-ai",
+            "host-new-focus" | "host-proxy" => "host-new",
             "files-local" | "files-local-trash" | "mon-local" | "mon-local-proc" | "mon-local-disks" => "local",
             _ => scene,
         }
@@ -326,7 +327,7 @@ mod tests {
     #[test]
     fn fixtures_are_complete_and_deterministic() {
         assert_eq!(DATA["HOSTS"].a().len(), 11);
-        assert_eq!(SCENES.len(), 184 + PAGE_SCROLL_SCENES.len());
+        assert_eq!(SCENES.len(), 193 + PAGE_SCROLL_SCENES.len());
         for scene in ["drawer-mid", "drawer-swap-mid", "mon-ov-reflow-mid"] {
             assert!(SCENES.contains(&scene));
         }
@@ -340,14 +341,15 @@ mod tests {
                     if *scene == "side-scrolled" { "main" } else { scene.strip_suffix("-scrolled").unwrap() }
                 } else { match *scene {
                     s if s.starts_with("update-") || matches!(s, "settings-update" | "main-update-pill" | "quit-confirm" | "shortcuts" | "tab-attention" | "tab-attention-menu" | "close-window-dialog" | "tabmenu-move" | "tabmenu-single" | "tab-list-scroll") => "main",
-                    "settings-window" | "set-conn-close-window" => "set-conn",
+                    "settings-window" | "set-conn-close-window" | "set-proxy" => "set-conn",
                     "rail-mid" | "rail-mid-expand" => "main",
                     "drawer-mid" => "ai",
                     "drawer-swap-mid" => "cmds",
                     "mon-ov-reflow-mid" => "mon-ov",
                     "set-cred-focus" | "set-cred-typed" => "set-cred-master",
-                    "set-ai-replace" => "set-ai",
-                    "host-new-focus" => "host-new",
+                    "ai-web-searxng" => "ai-web-search",
+                    "set-ai-searxng" | "set-ai-searxng-auth" | "set-ai-searxng-error" | "set-ai-replace" | "set-ai-models" | "set-ai-models-loading" | "set-ai-models-error" => "set-ai",
+                    "host-new-focus" | "host-proxy" => "host-new",
                     "files-local" | "files-local-trash" | "mon-local" | "mon-local-proc" | "mon-local-disks" => "local",
                     _ => scene,
                 } };

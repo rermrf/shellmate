@@ -27,6 +27,7 @@ pub struct ImportNotes {
     pub skipped_patterns: Vec<String>,
     /// Number of `Match` blocks that were skipped.
     pub match_blocks: usize,
+    pub proxy_commands: usize,
     /// Port forwardings the importable hosts have (they become rules).
     pub forwards: usize,
     /// Forwardings of those hosts that cannot be imported.
@@ -48,6 +49,9 @@ impl ImportNotes {
         }
         if self.match_blocks > 0 {
             lines.push(format!("已忽略 {} 个 Match 块。", self.match_blocks));
+        }
+        if self.proxy_commands > 0 {
+            lines.push(format!("发现 {} 条 ProxyCommand，Shellmate 不会执行或导入这些命令。依赖它们的主机需在导入后配置网络代理或跳板机，否则连接方式会不同。", self.proxy_commands));
         }
         if self.forwards > 0 {
             lines.push(format!("这些主机带有 {} 条端口转发（LocalForward 等），导入时一并生成规则。", self.forwards));
@@ -313,12 +317,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn proxy_command_is_reported_without_executing_or_echoing_the_command() {
+        let notes=ImportNotes {proxy_commands:2,..Default::default()};
+        let lines=notes.lines();assert_eq!(lines.len(),1);assert!(lines[0].contains("2 条 ProxyCommand"));assert!(lines[0].contains("不会执行或导入"));
+    }
+    #[test]
     fn notes_describe_what_was_not_imported() {
         assert!(ImportNotes::default().lines().is_empty());
         let notes = ImportNotes {
             includes: vec!["~/.ssh/config.d/*".into(), "extra.conf".into()],
             skipped_patterns: vec!["*.corp.io".into(), "!bastion".into()],
             match_blocks: 2,
+            proxy_commands: 0,
             forwards: 3,
             skipped_forwards: 1,
         };

@@ -70,6 +70,7 @@ pub fn sample_book() -> HostBook {
     let hosts = specs
         .into_iter()
         .map(|s| Host {
+            proxy: crate::ProxyConfig::Inherit,
             id: HostId::from_raw(s.id),
             name: s.name.into(),
             addr: s.addr.into(),

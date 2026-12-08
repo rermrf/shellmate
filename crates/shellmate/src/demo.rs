@@ -529,6 +529,7 @@ pub fn run(name: &str, workspace: &Entity<Workspace>, window: &mut Window, cx: &
                 includes: parsed.includes,
                 skipped_patterns: parsed.skipped_patterns,
                 match_blocks: parsed.match_blocks,
+                    proxy_commands: parsed.proxy_commands,
                 forwards: importable.clone().map(|row| row.forwards.len()).sum(),
                 skipped_forwards: importable.map(|row| row.skipped_forwards).sum(),
             };

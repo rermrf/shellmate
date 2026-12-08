@@ -1,6 +1,8 @@
 //! Public web access shared by the parent and its children. No terminal channel.
 #[path = "web_html.rs"]
 mod html;
+#[path = "web_searxng.rs"]
+pub mod searxng;
 use futures::future::BoxFuture;
 use shellmate_ai::web::{Fetch, Hit, Request, ResultData, Search};
 use shellmate_store::{SecretKey, SecretStore, SharedStore};
@@ -23,6 +25,14 @@ pub(super) struct Response {
     body: String,
 }
 pub(super) trait Transport: Send + Sync {
+    fn instance<'a>(
+        &'a self,
+        _: &'a searxng::Config,
+        _: &'a Search,
+        _: Option<reqwest::header::HeaderValue>,
+    ) -> BoxFuture<'a, Result<Response, searxng::Error>> {
+        Box::pin(async { Err(searxng::Error::Network) })
+    }
     fn request<'a>(
         &'a self,
         url: &'a str,
@@ -93,6 +103,15 @@ impl reqwest::dns::Resolve for PublicDns {
     }
 }
 impl Transport for Network {
+    fn instance<'a>(
+        &'a self,
+        config: &'a searxng::Config,
+        args: &'a Search,
+        auth: Option<reqwest::header::HeaderValue>,
+    ) -> BoxFuture<'a, Result<Response, searxng::Error>> {
+        Box::pin(searxng::request(config, args, auth))
+    }
+
     fn request<'a>(
         &'a self,
         url: &'a str,
@@ -263,9 +282,65 @@ impl Service {
         .map_err(|_| "网页工具超时，请稍后重试")?
     }
     async fn search(&self, args: Search) -> Result<ResultData, String> {
-        let fallback = self.db.borrow().setting(FALLBACK).ok().flatten().as_deref() != Some("0");
+        let selected = self
+            .db
+            .borrow()
+            .setting(searxng::PROVIDER)
+            .map_err(|_| "无法读取搜索服务设置")?
+            .unwrap_or_else(|| "tavily".into());
+        if !matches!(selected.as_str(), "tavily" | "searxng") {
+            return Err("搜索服务配置无效，请重新选择".into());
+        }
+        let config = if selected == "searxng" {
+            Some(searxng::Config::load(&self.db)?)
+        } else {
+            None
+        };
+        let fallback = config.as_ref().map(|c| c.fallback).unwrap_or_else(|| {
+            self.db.borrow().setting(FALLBACK).ok().flatten().as_deref() != Some("0")
+        });
+        let account = match &config {
+            Some(config) => config.account().map_err(|e| e.to_string())?,
+            None => Some(KEY.into()),
+        };
+        let key = if let Some(account) = account {
+            let credentials = self.credentials.clone();
+            Some(
+                tokio::task::spawn_blocking(move || credentials.get(&SecretKey::Account(account)))
+                    .await
+                    .map_err(|_| "无法读取搜索凭据")?
+                    .map_err(|_| "无法读取搜索凭据，请解锁凭据存储后重试")?
+                    .filter(|k| !k.is_empty())
+                    .ok_or(if config.is_some() {
+                        "请在 AI 设置中保存当前 SearXNG 实例的访问凭据"
+                    } else {
+                        "请在 AI 设置中保存 Tavily API Key 后搜索"
+                    })?,
+            )
+        } else {
+            None
+        };
+        let auth = config
+            .as_ref()
+            .map(|c| c.authorization(key.as_ref().map(|k| k.expose())))
+            .transpose()
+            .map_err(|e| e.to_string())?
+            .flatten();
+        // Credentials are read before the cache lookup: deleting/replacing a
+        // credential must also affect cached searches. Never retain it in keys.
+        use sha2::{Digest, Sha256};
+        let identity = format!(
+            "{selected}:{fallback}:{}",
+            serde_json::to_string(&config).unwrap()
+        );
+        let mut digest = Sha256::new();
+        digest.update(identity.as_bytes());
+        if let Some(key) = &key {
+            digest.update(key.expose().as_bytes());
+        }
         let cache_key = format!(
-            "search:{fallback}:{}",
+            "search:{}:{}",
+            hex::encode(digest.finalize()),
             serde_json::to_string(&args).unwrap()
         );
         let _serial = self.serial.lock().await;
@@ -275,22 +350,49 @@ impl Service {
             }
             return Ok(data);
         }
-        let credentials = self.credentials.clone();
-        let key =
-            tokio::task::spawn_blocking(move || credentials.get(&SecretKey::Account(KEY.into())))
+        let (results, provider, note) = if let Some(config) = config {
+            match self
+                .transport
+                .instance(&config, &args, auth)
                 .await
-                .map_err(|_| "无法读取搜索密钥")?
-                .map_err(|_| "无法读取搜索密钥，请解锁凭据存储后重试")?;
-        let Some(key) = key.filter(|k| !k.is_empty()) else {
-            return Err("请在 AI 设置中保存 Tavily API Key 后搜索".into());
+                .and_then(|r| searxng::parse(r, &args))
+            {
+                Ok(page) => (page.results, "SearXNG", page.note),
+                Err(e) if fallback && e.fallback() => (
+                    self.duck(&args).await?,
+                    "DuckDuckGo",
+                    Some("SearXNG 暂不可用，已使用备用搜索".into()),
+                ),
+                Err(e) => return Err(e.to_string()),
+            }
+        } else {
+            self.tavily(&args, key.as_ref().unwrap().expose(), fallback)
+                .await?
         };
+        let data = ResultData::Search {
+            query: args.query,
+            provider: provider.into(),
+            results,
+            searched_at: crate::ai::now(),
+            cached: false,
+            note,
+        };
+        self.cache(cache_key, Cached::Search(data.clone()));
+        Ok(data)
+    }
+    async fn tavily(
+        &self,
+        args: &Search,
+        key: &str,
+        fallback: bool,
+    ) -> Result<(Vec<Hit>, &'static str, Option<String>), String> {
         let payload = serde_json::json!({"query":args.query,"max_results":args.max_results,"include_domains":args.include_domains,"search_depth":"basic","auto_parameters":false,"include_answer":false,"include_raw_content":false});
         let primary = self
             .transport
             .request(
                 "https://api.tavily.com/search",
                 Some(serde_json::to_vec(&payload).unwrap()),
-                Some(key.expose()),
+                Some(key),
             )
             .await;
         let (results, provider, note) = match primary {
@@ -319,43 +421,22 @@ impl Service {
                 return Err("Tavily API Key 无效或无权限，请检查设置".into());
             }
             Ok(r) if matches!(r.status, 429 | 432 | 433 | 500..=599) && fallback => (
-                self.duck(&args).await?,
+                self.duck(args).await?,
                 "DuckDuckGo",
                 Some("Tavily 暂不可用或额度受限，已使用备用搜索".into()),
             ),
             Err(_) if fallback => (
-                self.duck(&args).await?,
+                self.duck(args).await?,
                 "DuckDuckGo",
                 Some("Tavily 网络请求失败，已使用备用搜索".into()),
             ),
             Ok(r) => return Err(format!("Tavily 搜索失败（HTTP {}）", r.status)),
             Err(e) => return Err(e),
         };
-        let data = ResultData::Search {
-            query: args.query,
-            provider: provider.into(),
-            results,
-            searched_at: crate::ai::now(),
-            cached: false,
-            note,
-        };
-        self.cache(cache_key, Cached::Search(data.clone()));
-        Ok(data)
+        Ok((results, provider, note))
     }
     async fn duck(&self, args: &Search) -> Result<Vec<Hit>, String> {
-        let query = if args.include_domains.is_empty() {
-            args.query.clone()
-        } else {
-            format!(
-                "{} ({})",
-                args.query,
-                args.include_domains
-                    .iter()
-                    .map(|d| format!("site:{d}"))
-                    .collect::<Vec<_>>()
-                    .join(" OR ")
-            )
-        };
+        let query = domain_query(args);
         let mut url = reqwest::Url::parse("https://lite.duckduckgo.com/lite/").unwrap();
         url.query_pairs_mut().append_pair("q", &query);
         let r = self.transport.request(url.as_str(), None, None).await?;
@@ -453,6 +534,21 @@ impl Service {
 }
 fn trim(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
+}
+fn domain_query(args: &Search) -> String {
+    if args.include_domains.is_empty() {
+        args.query.clone()
+    } else {
+        format!(
+            "{} ({})",
+            args.query,
+            args.include_domains
+                .iter()
+                .map(|d| format!("site:{d}"))
+                .collect::<Vec<_>>()
+                .join(" OR ")
+        )
+    }
 }
 fn domain_allowed(url: &str, domains: &[String]) -> bool {
     domains.is_empty()

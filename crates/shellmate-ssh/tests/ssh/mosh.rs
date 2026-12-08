@@ -191,6 +191,7 @@ async fn jump_connection_is_refused_before_bootstrap() {
     };
     let connection = Connection::connect(
         Route {
+            proxy: shellmate_core::ProxyConfig::Direct,
             via: vec![host(jump.port)],
             target: host(server.port),
         },

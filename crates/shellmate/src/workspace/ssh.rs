@@ -357,6 +357,10 @@ impl Workspace {
         }
     }
 
+    fn pool_key(&self, chain: &[Host]) -> PoolKey {
+        PoolKey::of(chain, &connect::default_user()).with_default_proxy(self.editor_proxy())
+    }
+
     fn new_group(
         &mut self,
         chain: &[Host],
@@ -365,7 +369,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> usize {
         let id = self.hub.group_ids.allocate();
-        let key = PoolKey::of(chain, &connect::default_user());
+        let key = self.pool_key(chain);
         self.hub.groups.borrow_mut().push(ConnGroup::new(id, key, machine, memory));
         self.attach_link(id, cx);
         self.attach_forwarder(id, cx);
@@ -454,7 +458,7 @@ impl Workspace {
         if !self.leave_pending(id, window, cx) {
             return;
         }
-        let key = PoolKey::of(&chain, &connect::default_user());
+        let key = self.pool_key(&chain);
         let shared = self
             .hub
             .groups
@@ -633,7 +637,8 @@ impl Workspace {
             { bridge.supply_form(endpoint, credential); }
         }
         let names = Rc::new(connect::names_by_address(&chain));
-        let join = runtime.spawn(connect::connect_attempt(chain.clone(), self.hub.secrets.clone(), bridge, tabs));
+        let default_proxy = self.hub.store.borrow().ssh_proxy().map_err(|e|e.to_string());
+        let join = runtime.spawn(connect::connect_attempt(chain.clone(), self.hub.secrets.clone(), bridge, tabs, default_proxy));
         let abort = join.abort_handle();
 
         let pump_rx = rx.clone();
@@ -661,7 +666,7 @@ impl Workspace {
             super::Route::Group(group_id).deliver(cx, |this, window, cx| this.on_attempt_result(group_id, outcome, window, cx));
         });
 
-        let key = PoolKey::of(&chain, &connect::default_user());
+        let key = self.pool_key(&chain);
         if let Some(mut group) = self.group_mut(group_id) {
             group.key = key;
             group.prompt = Prompt::None;
@@ -1155,7 +1160,7 @@ impl Workspace {
             return;
         };
         let Some((host, chain)) = self.resolve_for_connect(&host_id, window, cx) else { return };
-        let key = PoolKey::of(&chain, &connect::default_user());
+        let key = self.pool_key(&chain);
         let live = self
             .group_mut(source_group)
             .filter(|group| group.key == key)
@@ -1318,7 +1323,7 @@ impl Workspace {
         let Some((host, chain)) = self.resolve_for_connect(&host_id, window, cx) else { return };
 
         let title = self.unique_session_name(&host.name, cx);
-        let key = PoolKey::of(&chain, &connect::default_user());
+        let key = self.pool_key(&chain);
         // Same host, same route as the connection the source tab is on, and that connection is up.
         let reusable = self
             .group_mut(source_group)

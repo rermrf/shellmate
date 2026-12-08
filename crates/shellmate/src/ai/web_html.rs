@@ -37,6 +37,30 @@ fn text(node: &Handle) -> String {
     });
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+pub(super) fn plain(body: &str) -> String {
+    fn append(node: &Handle, depth: usize, out: &mut String) {
+        if depth > 128 || matches!(name(node), "script" | "style" | "noscript") {
+            return;
+        }
+        if let NodeData::Text { contents } = &node.data {
+            out.push_str(&contents.borrow());
+        }
+        let block = matches!(name(node), "p" | "div" | "br" | "li" | "h1" | "h2" | "h3");
+        if block {
+            out.push(' ');
+        }
+        for child in node.children.borrow().iter() {
+            append(child, depth + 1, out);
+        }
+        if block {
+            out.push(' ');
+        }
+    }
+    let doc = parse_document(RcDom::default(), Default::default()).one(body);
+    let mut out = String::new();
+    append(&doc.document, 0, &mut out);
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
 pub fn challenge(body: &str) -> bool {
     let b = body.to_lowercase();
     [

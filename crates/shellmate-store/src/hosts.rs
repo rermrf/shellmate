@@ -165,6 +165,8 @@ const MIGRATIONS: &[&str] = &[
         target_key TEXT NOT NULL, host_id TEXT, role TEXT NOT NULL, snapshot_json TEXT NOT NULL,
         PRIMARY KEY(conversation_id,target_key)
     );",
+    // v13: per-host network proxy; existing hosts follow the direct application default.
+    "ALTER TABLE hosts ADD COLUMN proxy_json TEXT NOT NULL DEFAULT '{\"mode\":\"inherit\"}';",
 ];
 
 /// The host library.
@@ -452,10 +454,11 @@ struct RawHost {
     identity_file: Option<String>,
     last_connected_at: Option<i64>,
     serial: shellmate_core::SerialSettings,
+    proxy_json: String,
 }
 
 const HOST_COLUMNS: &str =
-    "id, name, addr, port, username, group_id, favorite, protocol, auth, identity_file, last_connected_at, serial_baud, serial_bits, serial_parity, serial_stop, serial_flow, serial_newline";
+    "id, name, addr, port, username, group_id, favorite, protocol, auth, identity_file, last_connected_at, serial_baud, serial_bits, serial_parity, serial_stop, serial_flow, serial_newline, proxy_json";
 
 fn raw_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawHost> {
     Ok(RawHost {
@@ -470,6 +473,7 @@ fn raw_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawHost> {
         auth: row.get(8)?,
         identity_file: row.get(9)?,
         last_connected_at: row.get(10)?,
+        proxy_json: row.get(17)?,
         serial: shellmate_core::SerialSettings {
             baud: row.get(11)?, data_bits: row.get(12)?,
             parity: row.get::<_, String>(13)?.chars().next().unwrap_or('N'),
@@ -510,6 +514,7 @@ pub(crate) fn load_hosts(conn: &Connection, only: Option<&HostId>) -> Result<Vec
                 identity_file: raw.identity_file.map(PathBuf::from),
                 last_connected_at: raw.last_connected_at,
                 serial: raw.serial,
+                proxy: serde_json::from_str(&raw.proxy_json).map_err(|_| StoreError::Corrupt("SSH 代理配置无效".into()))?,
             })
         })
         .collect()
@@ -598,6 +603,9 @@ fn write_host_row(tx: &Transaction<'_>, host: &Host) -> Result<()> {
             host.last_connected_at,
         ],
     )?;
+    host.proxy.validate().map_err(StoreError::Corrupt)?;
+    let proxy = serde_json::to_string(&host.proxy).map_err(|e| StoreError::Corrupt(e.to_string()))?;
+    tx.execute("UPDATE hosts SET proxy_json=?2 WHERE id=?1", params![host.id.as_str(), proxy])?;
     host.serial.validate().map_err(|e| StoreError::Corrupt(e.into()))?;
     tx.execute("UPDATE hosts SET serial_baud=?2, serial_bits=?3, serial_parity=?4, serial_stop=?5, serial_flow=?6, serial_newline=?7 WHERE id=?1",
         params![host.id.as_str(), host.serial.baud, host.serial.data_bits, host.serial.parity.to_string(), host.serial.stop_bits, host.serial.flow, host.serial.newline.label()])?;
@@ -722,8 +730,10 @@ mod tests {
     fn v5_to_v6_retains_ssh_and_round_trips_telnet_and_serial() {
         let mut conn=Connection::open_in_memory().unwrap();migrate(&mut conn,&MIGRATIONS[..5]).unwrap();
         conn.execute("INSERT INTO hosts(id,name,addr,port,protocol,auth) VALUES('old','ssh','example.test',22,'ssh','agent')",[]).unwrap();
-        let mut store=HostStore::from_connection(conn).unwrap();assert_eq!(store.schema_version().unwrap(),12);
+        let mut store=HostStore::from_connection(conn).unwrap();assert_eq!(store.schema_version().unwrap(),13);
         let old=store.host(&HostId::from_raw("old")).unwrap().unwrap();assert_eq!(old.protocol,Protocol::Ssh);assert_eq!(old.serial,shellmate_core::SerialSettings::default());
+        assert_eq!(old.proxy, shellmate_core::ProxyConfig::Inherit);
+        assert_eq!(store.ssh_proxy().unwrap(), shellmate_core::ProxyConfig::Direct);
         let mut serial=Host::new("ESP32","/dev/cu.fixture");serial.protocol=Protocol::Serial;serial.port=0;
         serial.serial=shellmate_core::SerialSettings{baud:460800,data_bits:7,parity:'E',stop_bits:2,flow:"hardware".into(),newline:shellmate_core::Newline::Lf};
         let mut telnet=Host::new("router","192.0.2.1");telnet.protocol=Protocol::Telnet;telnet.auth=AuthMethod::Password;telnet.port=23;telnet.user=Some("admin".into());
@@ -822,9 +832,9 @@ mod tests {
     #[test]
     fn a_newer_database_is_refused() {
         let mut conn = Connection::open_in_memory().unwrap();
-        conn.pragma_update(None, "user_version", 13).unwrap();
+        conn.pragma_update(None, "user_version", 14).unwrap();
         let err = migrate(&mut conn, MIGRATIONS).unwrap_err();
-        assert!(matches!(err, StoreError::TooNew { found: 13, supported: 12 }), "{err}");
-        assert_eq!(err.to_string(), "主机库版本较新（v13），当前 Shellmate 只支持到 v12，请升级后再试");
+        assert!(matches!(err, StoreError::TooNew { found: 14, supported: 13 }), "{err}");
+        assert_eq!(err.to_string(), "主机库版本较新（v14），当前 Shellmate 只支持到 v13，请升级后再试");
     }
 }

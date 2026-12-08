@@ -14,3 +14,5 @@ mod pool;
 mod shell;
 mod support;
 mod watchdog;
+
+mod proxy;

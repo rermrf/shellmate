@@ -64,6 +64,7 @@ fn focus_scroll_delta(top: f32, bottom: f32, field_top: f32, field_bottom: f32) 
 
 /// The form for one host.
 pub struct HostEditor {
+    proxy: Entity<crate::proxy_settings::ProxyEditor>,
     ai_note: Entity<TextareaState>,
     ai_note_load_error: Option<String>,
     workspace: WeakEntity<Workspace>,
@@ -206,8 +207,12 @@ impl HostEditor {
             if crate::prototype_fixture() {
                 passphrase.update(cx, |s, cx| s.set_value("fixture-only", window, cx));
             }
-            let mut subscriptions = vec![cx.subscribe(&ai_note,|s: &mut Self,_,event: &InputEvent,cx|{if matches!(event,InputEvent::Change){s.ai_note_load_error=None;}cx.notify();})];
-            for input in [&name, &addr, &port, &user, &group, &identity, &password, &passphrase, &baud] {
+            let proxy=cx.new(|cx|crate::proxy_settings::ProxyEditor::new(source.map(|h|h.proxy.clone()).unwrap_or_default(),None,window,cx));
+            let mut subscriptions = vec![cx.subscribe_in(&proxy,window,|s:&mut Self,_,event:&crate::proxy_settings::ProxyEvent,w,cx|match event {
+                crate::proxy_settings::ProxyEvent::Changed=>{s.invalidate_test();s.error=None;cx.notify();},
+                crate::proxy_settings::ProxyEvent::Submit=>s.submit(w,cx),
+            }),cx.subscribe(&ai_note,|s: &mut Self,_,event: &InputEvent,cx|{if matches!(event,InputEvent::Change){s.ai_note_load_error=None;}cx.notify();})];
+            for input in [&name, &addr, &port, &user, &group, &identity, &password, &passphrase, &baud].into_iter().cloned().chain(proxy.read(cx).inputs()) {
                 let input = input.clone();
                 let focus = input.focus_handle(cx);
                 subscriptions.push(cx.on_focus(&focus, window, move |_: &mut Self, window, cx| {
@@ -268,6 +273,7 @@ impl HostEditor {
                 },
             ));
             Self {
+                proxy,
                 ai_note,
                 ai_note_load_error: note.as_ref().err().cloned(),
                 base: original.clone().unwrap_or_else(|| {
@@ -313,6 +319,9 @@ impl HostEditor {
             let scene = std::env::var("SHELLMATE_DEMO").unwrap_or_default();
             if crate::proto::request(&scene).0 == "proto:host-new-focus" {
                 crate::proto::focus_after_layout(body.name.focus_handle(cx), window);
+            } else if scene.starts_with("proto:host-proxy") {
+                let inset = if f32::from(window.viewport_size().height) < 700. {100.} else {0.};
+                crate::proto::scroll_after_layout(body.form_scroll.clone(), move |handle| (f32::from(handle.max_offset().y)-inset).max(0.), window);
             } else if scene.starts_with("proto:host-editor-ai-note") {
                 crate::proto::scroll_after_layout(body.form_scroll.clone(), |handle| f32::from(handle.max_offset().y), window);
             } else if scene.starts_with("proto:host-serial") {
@@ -375,6 +384,7 @@ impl HostEditor {
             password: value(&self.password),
             auth: self.auth,
             jumps: self.jumps.clone(),
+            proxy: self.proxy.read(cx).value(cx),
         }
     }
 
@@ -543,7 +553,8 @@ impl HostEditor {
                 credential,
             );
         }
-        let join = runtime.spawn(connect::test_connection(chain, secrets, bridge));
+        let default_proxy = self.workspace.update(cx, |w, _| w.editor_proxy()).unwrap_or_else(|_| Err("窗口已关闭".into()));
+        let join = runtime.spawn(connect::test_connection(chain, secrets, bridge, default_proxy));
         self.test_abort = Some(join.abort_handle());
         let credentials=self.workspace.update(cx,|w,_|w.credentials()).ok();
         let pump = cx.spawn_in(window, async move |this, cx| {
@@ -1061,6 +1072,7 @@ impl Render for HostEditor {
                             .child(toggle),
                     )
 )
+                    .when(self.protocol==Protocol::Ssh,|d|d.child(self.proxy.clone()))
                     .when(matches!(self.protocol,Protocol::Ssh|Protocol::Mosh),|d|d.child(self.render_jumps(&p,cx)))
                     .when(self.protocol==Protocol::Mosh,|d|d.child(div().flex_none().text_size(px(12.5)).line_height(px(20.)).text_color(p.tx2).child("需要服务器开放 UDP 60000–61000")))
                     .child(div().flex_none().flex().flex_col().gap(px(6.))

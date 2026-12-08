@@ -53,7 +53,8 @@ pub fn classify(err: &SshError) -> Failure {
     match err {
         _ if err.is_cancelled() => Failure::Stop(text),
         SshError::Jump { source, .. } => classify(source),
-        SshError::Connect { .. }
+        SshError::ProxyUnavailable(_)
+        | SshError::Connect { .. }
         | SshError::ConnectTimeout { .. }
         | SshError::Timeout { .. }
         | SshError::Handshake(_)
@@ -226,6 +227,11 @@ pub fn gave_up_text(reason: &str, attempts: u32, retried: bool) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn proxy_network_failures_retry_but_configuration_and_auth_do_not() {
+        assert!(matches!(classify(&SshError::ProxyUnavailable("连接被拒绝".into())),Failure::Retry(_)));
+        assert!(matches!(classify(&SshError::Proxy("代理认证失败".into())),Failure::Stop(_)));
+    }
 
     fn retry(reason: &str) -> Input {
         Input::Failed(Failure::Retry(reason.into()))

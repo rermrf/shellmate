@@ -186,6 +186,7 @@ pub struct EditorFields {
     pub password: String,
     pub auth: AuthMethod,
     pub jumps: Vec<HostId>,
+    pub proxy: shellmate_core::ProxyConfig,
 }
 
 /// Expands a leading `~` against `home`.
@@ -221,6 +222,8 @@ pub fn build_draft(fields: &EditorFields, original: Option<&Host>, home: Option<
     }};
 
     let mut host = original.cloned().unwrap_or_else(|| Host::new(name, addr));
+    if fields.protocol==shellmate_core::Protocol::Ssh {fields.proxy.validate()?;}
+    host.proxy = fields.proxy.clone();
     host.name = name.to_string();
     host.addr = addr.to_string();
     host.port = port;
