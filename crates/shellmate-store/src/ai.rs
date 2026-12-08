@@ -347,7 +347,7 @@ mod tests {
         conn.execute("INSERT INTO ai_messages VALUES('a','c1','assistant','回答','','[{\"command\":\"ls\",\"explanation\":\"列表\",\"risk\":\"low\"}]',2,1,0)", []).unwrap();
         drop(conn);
         let db = HostStore::open(&path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 12);
+        assert_eq!(db.schema_version().unwrap(), 13);
         let c = db.ai_conversation("c1").unwrap().unwrap();
         assert!(
             matches!(&c.conversation.turns()[0].answer.as_ref().unwrap().items[..], [AnswerItem::Text(text),AnswerItem::Command(card)] if text=="回答" && card.command=="ls")
@@ -362,7 +362,7 @@ mod tests {
             .unwrap();
         assert_eq!(legacy, (String::new(), "[]".into(), 2));
         drop(db);
-        assert_eq!(HostStore::open(path).unwrap().schema_version().unwrap(), 12);
+        assert_eq!(HostStore::open(path).unwrap().schema_version().unwrap(), 13);
     }
     #[test]
     fn ordered_steps_round_trip_preserves_content_and_caps_output() {
@@ -616,7 +616,7 @@ mod tests {
         db.save_ai_conversation(&loaded).unwrap();
         let nonzero: i64 = db.conn.query_row("SELECT count(*) FROM ai_messages WHERE redactions<>0", [], |r| r.get(0)).unwrap();
         assert_eq!(nonzero, 1, "v10 saves leave v9 rows untouched");
-        assert_eq!(db.schema_version().unwrap(), 12);
+        assert_eq!(db.schema_version().unwrap(), 13);
     }
     #[test]
     fn crud_cascade_and_save_off() {
@@ -655,7 +655,7 @@ mod tests {
             .unwrap();
         drop(conn);
         let db = HostStore::open(path).unwrap();
-        assert_eq!(db.schema_version().unwrap(), 12);
+        assert_eq!(db.schema_version().unwrap(), 13);
         assert_eq!(db.setting("fixture").unwrap().as_deref(), Some("kept"));
         assert!(db.ai_conversations().unwrap().is_empty());
     }

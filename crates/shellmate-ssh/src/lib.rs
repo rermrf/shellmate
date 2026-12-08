@@ -39,3 +39,5 @@ pub use runtime::SshRuntime;
 pub use shell::{PendingShell, ShellChannel, TERM};
 pub use subsystem::SubsystemStream;
 pub use shellmate_core::Secret;
+
+mod proxy;

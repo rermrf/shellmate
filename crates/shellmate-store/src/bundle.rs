@@ -74,6 +74,7 @@ impl Kind {
                 "serial_stop",
                 "serial_flow",
                 "serial_newline",
+                "proxy_json",
             ],
             Self::CommandGroup => &["name", "sort"],
             Self::Command => &["group_id", "name", "command", "sort"],
@@ -266,7 +267,10 @@ impl Bundle {
             if !seen.insert((kind, id.clone())) {
                 return Err("配置包含重复项目标识".into());
             }
-            let fields = row["fields"].as_object().ok_or("项目内容无效")?.clone();
+            let mut fields = row["fields"].as_object().ok_or("项目内容无效")?.clone();
+            if kind == Kind::Host {
+                fields.entry("proxy_json").or_insert_with(|| Value::String(r#"{"mode":"inherit"}"#.into()));
+            }
             let secret = row["secret"].as_str().map(Secret::new);
             let item = Item {
                 kind,
@@ -564,6 +568,7 @@ impl CredentialStore {
             .iter()
             .try_for_each(|h| {
                 h.serial.validate().map_err(str::to_owned)?;
+                h.proxy.validate()?;
                 super::hosts::resolve(&tx, &h.id)
                     .map(|_| ())
                     .map_err(|e| e.to_string())
@@ -696,6 +701,7 @@ fn field_label(field: &str) -> &str {
         "serial_stop" => "停止位",
         "serial_flow" => "流控",
         "serial_newline" => "换行",
+        "proxy_json" => "网络代理",
         "jumps" => "跳板",
         "tone" => "颜色",
         "sort" => "顺序",
@@ -1048,6 +1054,19 @@ mod tests {
         )
         .unwrap();
         (db, m)
+    }
+    #[test]
+    fn proxy_roundtrips_and_old_bundles_inherit_the_default() {
+        let (db,manager)=populated();let mut host=db.borrow().hosts().unwrap().remove(0);
+        host.proxy=shellmate_core::ProxyConfig::Custom {endpoint:shellmate_core::ProxyEndpoint {kind:shellmate_core::ProxyKind::Socks5,host:"127.0.0.1".into(),port:1080}};
+        db.borrow_mut().save_host(&host).unwrap();
+        let mut bundle=manager.export_bundle(Contents::default()).unwrap();
+        let read=|bundle:&Bundle| Bundle::decrypt("Bundle9!Meadow",&bundle.encrypt("Bundle9!Meadow",fast()).unwrap()).unwrap();
+        let (_,_,recipient)=setup();let preview=recipient.preview_bundle(read(&bundle)).unwrap();recipient.apply_bundle(&preview).unwrap();
+        assert_eq!(recipient.db.borrow().hosts().unwrap()[0].proxy,host.proxy);
+        for item in &mut bundle.items {if item.kind==Kind::Host {item.fields.remove("proxy_json");}}
+        let (_,_,recipient)=setup();let preview=recipient.preview_bundle(read(&bundle)).unwrap();recipient.apply_bundle(&preview).unwrap();
+        assert_eq!(recipient.db.borrow().hosts().unwrap()[0].proxy,shellmate_core::ProxyConfig::Inherit);
     }
     #[test]
     fn all_content_roundtrip_and_corruption() {

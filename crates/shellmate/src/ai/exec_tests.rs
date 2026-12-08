@@ -610,6 +610,7 @@ async fn ssh_background_docker_uname_nonzero_timeout_stderr() {
     }
     let temp = Temp::new();
     let options = ConnectOptions {
+        default_proxy: shellmate_core::ProxyConfig::Direct,
         verifier: Arc::new(Trust),
         prompter: Arc::new(NoInteraction),
         known_hosts: temp.0.join("known_hosts"),

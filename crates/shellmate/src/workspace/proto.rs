@@ -432,7 +432,7 @@ impl Workspace {
             | "ai-live-queue" | "ai-live-waiting" | "ai-live-approval" | "ai-live-restored" | "ai-live-target" | "ai-live-btw"
             | "ai-timing-running" | "ai-timing-waiting" | "ai-timing-done" | "ai-timing-paused" | "ai-timing-interrupted"
             | "ai-child-thread" | "ai-child-running" | "ai-child-approval" | "ai-child-restored" | "ai-child-long-prompt"
-            | "ai-web-search" | "ai-web-fetch" | "ai-web-fallback" | "ai-web-error"
+            | "ai-web-searxng" | "ai-web-search" | "ai-web-fetch" | "ai-web-fallback" | "ai-web-error"
             | "ai-tools-unified" | "ai-tools-expanded" | "ai-question" | "ai-question-async" | "ai-question-child" | "ai-question-restored" | "ai-images" | "ai-thinking" | "ai-thinking-live" | "ai-thinking-child"
             | "ai-multi-recovery"|"ai-multi-conversations" | "ai-multi-targets" | "ai-multi-compare"
             | "ai-unconfigured" | "ai-slash" | "ai-slash-filter" | "ai-slash-context" | "ai-slash-tasks" => {
@@ -464,6 +464,21 @@ impl Workspace {
                 if fixture.advanced { view.update(cx, |settings, cx| settings.fixture_ai_advanced(cx)); }
                 if scene=="set-ai-web"{view.update(cx,|settings,_|settings.fixture_scroll_web(window));}
                 else if fixture.scroll_to_bottom { view.update(cx, |settings, _| settings.fixture_scroll_bottom(window)); }
+            }
+            "set-ai-searxng" | "set-ai-searxng-auth" | "set-ai-searxng-error" => {
+                use crate::ai::web::searxng::{Auth, Config, PROVIDER};
+                let fixture = crate::proto::slash::settings_scene("set-ai").unwrap();
+                self.hub.store.borrow_mut().save_ai_settings(&fixture.settings).unwrap();
+                self.hub.store.borrow_mut().set_setting(PROVIDER, "searxng").unwrap();
+                Config { base_url: "http://127.0.0.1:8080".into(), auth: if scene == "set-ai-searxng-auth" {Auth::Basic} else {Auth::None}, username:"search-user".into(), fallback:false }.save(&self.hub.store).unwrap();
+                let view = settings(5, window, cx);
+                view.update(cx, |s, cx| { s.fixture_ai_searxng(scene, window, cx); s.fixture_scroll_searxng(window, cx); });
+            }
+            "set-ai-models" | "set-ai-models-loading" | "set-ai-models-error" => {
+                let fixture = crate::proto::slash::settings_scene("set-ai").unwrap();
+                self.hub.store.borrow_mut().save_ai_settings(&fixture.settings).unwrap();
+                let view = settings(5, window, cx);
+                view.update(cx, |s, cx| s.fixture_ai_models(scene, window, cx));
             }
             "set-ai-responses" => {
                 self.hub.store.borrow_mut().save_ai_settings(&shellmate_store::ai::Settings {
@@ -498,6 +513,15 @@ impl Workspace {
             "set-conn-close-window" => {
                 self.set_close_window_preference(shellmate_store::CloseWindowWithSessions::Disconnect, cx).unwrap();
                 self.open_settings(4, window, cx);
+            }
+            "set-proxy" => {
+                self.hub.store.borrow_mut().set_ssh_proxy(&shellmate_core::ProxyConfig::Custom {endpoint:shellmate_core::ProxyEndpoint {kind:shellmate_core::ProxyKind::Socks5,host:"127.0.0.1".into(),port:7890}}).unwrap();
+                self.open_settings(4,window,cx);
+            }
+            "host-proxy" => {
+                let book=self.book();let mut host=book.hosts[0].clone();
+                host.proxy=shellmate_core::ProxyConfig::Custom {endpoint:shellmate_core::ProxyEndpoint {kind:shellmate_core::ProxyKind::HttpConnect,host:"127.0.0.1".into(),port:7890}};
+                crate::dialogs::host_editor::HostEditor::open(cx.entity().downgrade(),crate::dialogs::host_editor::EditorMode::Edit(host),&book,&self.memory_root(),window,cx);
             }
             "set-conn" | "settings-window" => self.open_settings(4, window, cx),
             _ => {}

@@ -6,6 +6,26 @@ struct Mock {
     requests: Mutex<Vec<(String, Option<serde_json::Value>, bool)>>,
 }
 impl Transport for Mock {
+    fn instance<'a>(
+        &'a self,
+        config: &'a searxng::Config,
+        args: &'a Search,
+        auth: Option<reqwest::header::HeaderValue>,
+    ) -> BoxFuture<'a, Result<Response, searxng::Error>> {
+        Box::pin(async move {
+            self.requests.lock().unwrap().push((
+                config.endpoint()?.into(),
+                Some(serde_json::to_value(args).unwrap()),
+                auth.is_some(),
+            ));
+            self.responses
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected instance request")
+                .map_err(|_| searxng::Error::Network)
+        })
+    }
     fn request<'a>(
         &'a self,
         url: &'a str,
@@ -278,7 +298,8 @@ async fn child_uses_shared_web_service_and_fetch_output_survives_history_reopen(
             args_json: serde_json::json!({"url":"https://example.com/docs"}),
         },
         result: LoggedResult {
-            attachments: Vec::new(), inline: result.inline,
+            attachments: Vec::new(),
+            inline: result.inline,
             output_id: Some(id.clone()),
             is_error: false,
             cleared: false,
@@ -380,3 +401,6 @@ async fn urgent_input_cancels_web_tool_without_retry_or_waiting_for_timeout() {
     assert!(result.is_error && result.inline.contains("已取消"));
     assert_eq!(active.load(Ordering::SeqCst), 0);
 }
+
+#[path = "web_searxng_tests.rs"]
+mod searxng_tests;

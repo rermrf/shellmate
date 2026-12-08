@@ -132,6 +132,8 @@ fn auth_chain(configured: AuthMethod) -> Vec<AuthMethod> {
 /// The path to a server: optional jump hosts (ProxyJump) and the target.
 #[derive(Clone, Debug)]
 pub struct Route {
+    /// Proxy for the first hop of this entire route.
+    pub proxy: shellmate_core::ProxyConfig,
     /// Jump hosts in connection order. Every hop is verified and authenticated.
     pub via: Vec<SshHost>,
     /// The server the session finally runs on.
@@ -141,7 +143,7 @@ pub struct Route {
 impl Route {
     /// Connects to `target` directly.
     pub fn direct(target: SshHost) -> Self {
-        Self { via: Vec::new(), target }
+        Self { via: Vec::new(), target, proxy: shellmate_core::ProxyConfig::Direct }
     }
 
     /// Builds the route from a resolved connection chain (jump hosts first, the
@@ -155,7 +157,7 @@ impl Route {
         let (target, via) = hosts.split_last().ok_or_else(|| SshError::Unsupported("没有可连接的主机".into()))?;
         let mut convert = |host: &Host| SshHost::from_host(host, default_user, secrets(host));
         let via = via.iter().map(&mut convert).collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { via, target: convert(target)? })
+        Ok(Self { via, target: convert(target)?, proxy: if target.protocol == Protocol::Ssh {target.proxy.clone()} else {shellmate_core::ProxyConfig::Direct} })
     }
 
     /// Goes through `jump` first (appended after earlier jump hosts).
@@ -170,6 +172,8 @@ impl Route {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(missing_docs)] // the fields of the struct variants are named after what they hold
 pub enum ConnectEvent {
+    /// Selected network proxy (address only; no credentials).
+    ProxySelected { description: String },
     /// Opening the transport to a hop; `via` is the previous hop, if any.
     Connecting { host: String, port: u16, via: Option<String> },
     /// The hop's host key was accepted. `saved` is false if `known_hosts`
@@ -186,6 +190,8 @@ pub type EventCallback = Arc<dyn Fn(ConnectEvent) + Send + Sync>;
 /// Environment and callbacks of a connection attempt.
 #[derive(Clone)]
 pub struct ConnectOptions {
+    /// App default used for inherited route policies.
+    pub default_proxy: shellmate_core::ProxyConfig,
     /// Asked about new and changed host keys.
     pub verifier: Arc<dyn HostKeyVerifier>,
     /// Asked for passwords, passphrases and keyboard-interactive answers.
@@ -221,6 +227,7 @@ impl ConnectOptions {
             known_hosts: KnownHosts::default_path(),
             ssh_dir,
             agent_socket: None,
+            default_proxy: shellmate_core::ProxyConfig::Direct,
             connect_timeout: Duration::from_secs(15),
             connect_watchdog: Duration::from_secs(20),
             keepalive_interval: Duration::from_secs(30),

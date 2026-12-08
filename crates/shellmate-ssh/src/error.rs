@@ -8,6 +8,12 @@ use shellmate_core::AuthMethod;
 #[derive(Debug, thiserror::Error)]
 #[allow(missing_docs)] // the fields of the struct variants are named after what they hold
 pub enum SshError {
+    /// A configured proxy failed; never retry by connecting directly.
+    #[error("网络代理连接失败：{0}")]
+    Proxy(String),
+    /// Temporary network/proxy failure that may recover on reconnect.
+    #[error("网络代理连接失败：{0}")]
+    ProxyUnavailable(String),
     /// The TCP connection could not be established.
     #[error("无法连接 {host}:{port}：{reason}")]
     Connect { host: String, port: u16, reason: String },

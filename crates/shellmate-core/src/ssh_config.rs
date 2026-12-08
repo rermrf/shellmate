@@ -83,6 +83,8 @@ pub struct ParsedConfig {
     pub skipped_patterns: Vec<String>,
     /// Number of `Match` blocks that were skipped.
     pub match_blocks: usize,
+    /// ProxyCommand directives not executed or imported (except `none`).
+    pub proxy_commands: usize,
 }
 
 /// Settings collected from one or several blocks; `None` means "not set".
@@ -179,6 +181,7 @@ pub fn parse_ssh_config(text: &str, home: Option<&Path>) -> ParsedConfig {
                     }
                 }
             }
+            "proxycommand" if !args.first().is_some_and(|v| v.eq_ignore_ascii_case("none")) => { parsed.proxy_commands += 1; }
             key @ ("hostname" | "user" | "port" | "identityfile" | "proxyjump") => {
                 // A jump list may be written with spaces around the commas: take it whole.
                 let value = if key == "proxyjump" { Some(args.join(",")) } else { args.into_iter().next() };
@@ -574,6 +577,7 @@ mod tests {
         let parsed = parse(
             "Host a\n  Port notaport\n  ForwardAgent yes\n  ProxyCommand ssh -W %h:%p x\n  User u\n  Port 2222\n",
         );
+        assert_eq!(parsed.proxy_commands, 1);
         let a = entry(&parsed, "a");
         assert_eq!((a.port, a.user.as_deref()), (Some(2222), Some("u")), "a bad Port does not block a later valid one");
     }

@@ -33,6 +33,7 @@ use crate::reconnect::{Phase, Reconnect};
 pub struct PoolKey {
     host: HostId,
     route: Vec<Endpoint>,
+    proxy: Result<shellmate_core::ProxyConfig, String>,
 }
 
 impl PoolKey {
@@ -41,11 +42,18 @@ impl PoolKey {
         &self.host
     }
 
+    /// Resolve inheritance before comparing a prospective connection to an existing one.
+    pub fn with_default_proxy(mut self, default: Result<shellmate_core::ProxyConfig, String>) -> Self {
+        if self.proxy == Ok(shellmate_core::ProxyConfig::Inherit) { self.proxy = default; }
+        self
+    }
+
     /// The key of the resolved `chain` (jump hosts first, the target last).
     pub fn of(chain: &[Host], default_user: &str) -> Self {
         Self {
             host: chain.last().map(|host| host.id.clone()).unwrap_or_else(HostId::generate),
             route: chain.iter().map(|host| Endpoint::of(host, default_user)).collect(),
+            proxy: Ok(chain.last().filter(|h|h.protocol==shellmate_core::Protocol::Ssh).map(|h|h.proxy.clone()).unwrap_or(shellmate_core::ProxyConfig::Direct)),
         }
     }
 }
@@ -283,6 +291,18 @@ mod tests {
         assert_ne!(direct, PoolKey::of(&[other_port], "me"));
     }
 
+    #[test]
+    fn network_proxy_changes_prevent_reusing_the_old_connection() {
+        use shellmate_core::ProxyConfig;
+        let mut target=host("db");let jump=host("jump");
+        let key=|target:&Host,default|PoolKey::of(&[jump.clone(),target.clone()],"me").with_default_proxy(Ok(default));
+        let direct=key(&target,ProxyConfig::Direct);
+        assert_ne!(direct,key(&target,ProxyConfig::System));
+        target.proxy=ProxyConfig::Direct;
+        assert_eq!(direct,key(&target,ProxyConfig::System),"explicit direct ignores the default");
+        target.proxy=ProxyConfig::System;
+        assert_ne!(direct,key(&target,ProxyConfig::Direct),"target override is part of the route");
+    }
     #[test]
     fn the_login_name_counts_and_the_default_user_is_resolved() {
         let mut db = host("db");

@@ -96,6 +96,10 @@ impl Workspace {
         library::editor_route(&self.hub.book.borrow(),host)
     }
 
+    pub(crate) fn editor_proxy(&self) -> Result<shellmate_core::ProxyConfig, String> {
+        self.hub.store.borrow().ssh_proxy().map_err(|e| e.to_string())
+    }
+
     pub(crate) fn editor_secrets(&self) -> std::sync::Arc<dyn shellmate_store::SecretStore> {
         self.hub.secrets.clone()
     }
@@ -116,6 +120,7 @@ impl Workspace {
                     includes: parsed.includes,
                     skipped_patterns: parsed.skipped_patterns,
                     match_blocks: parsed.match_blocks,
+                    proxy_commands: parsed.proxy_commands,
                     forwards: importable.clone().map(|row| row.forwards.len()).sum(),
                     skipped_forwards: importable.map(|row| row.skipped_forwards).sum(),
                 };

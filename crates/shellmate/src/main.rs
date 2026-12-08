@@ -31,6 +31,7 @@ mod theme;
 mod ui;
 mod workspace;
 mod settings;
+mod proxy_settings;
 mod records;
 mod command_output;
 mod menus;

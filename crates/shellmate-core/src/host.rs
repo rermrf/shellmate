@@ -172,6 +172,8 @@ pub struct Host {
     pub identity_file: Option<PathBuf>,
     /// ProxyJump chain, first hop first. Each jump host may have jump hosts of its own.
     pub jump: Vec<HostId>,
+    /// Network proxy policy of the entire SSH route.
+    pub proxy: crate::ProxyConfig,
     /// Unix time (seconds) of the last connection.
     pub last_connected_at: Option<i64>,
 }
@@ -193,6 +195,7 @@ impl Host {
             serial: Default::default(),
             identity_file: None,
             jump: Vec::new(),
+            proxy: crate::ProxyConfig::Inherit,
             last_connected_at: None,
         }
     }

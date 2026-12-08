@@ -52,7 +52,7 @@ fn migration_v9_v10_keeps_display_ids_timestamps_and_old_rows_unchanged() {
     v9(&mut conn, &json);
     drop(conn);
     let mut db = HostStore::open(&path).unwrap();
-    assert_eq!(db.schema_version().unwrap(), 12);
+    assert_eq!(db.schema_version().unwrap(), 13);
     let loaded = db.ai_conversation("legacy").unwrap().unwrap();
     assert_eq!(loaded.conversation.turns()[0].user.question, "question");
     assert_eq!(loaded.conversation.turns()[0].user.context.text, "snapshot");
