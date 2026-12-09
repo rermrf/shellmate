@@ -350,3 +350,84 @@ async fn a_followed_command_hands_over_its_lines_and_stops_with_the_follow() {
     drop(connection);
     until("the SSH connection to close", || *lock(&server.state.open_connections) == 0).await;
 }
+
+#[tokio::test]
+async fn resource_inventories_follow_focus_preserve_errors_and_refresh_from_events() {
+    let (server, fake) = server(probe(false, Some("user"), "alice docker")).await;
+    fake.answer("docker ps", &docker_reply());
+    fake.answer("docker image ls", "sha256:a\nsha256:a\n");
+    fake.answer("docker image inspect", r#"{"Id":"sha256:a","RepoTags":["app:v1","app:latest"],"Size":1024}"#);
+    fake.answer("docker volume ls", "db\n");
+    fake.answer("docker volume inspect", r#"{"Name":"db","Driver":"local","Mountpoint":"/var/lib/docker/volumes/db/_data"}"#);
+    fake.answer("docker network ls", "net-app\n");
+    fake.answer("docker network inspect", r#"{"Id":"net-app","Name":"app","Driver":"bridge","Scope":"local","IPAM":{"Config":[{"Subnet":"172.28.0.0/16","Gateway":"172.28.0.1"}]},"Containers":{}}"#);
+    fake.stream("docker events");
+    let connection = connect(&server, &Env::new()).await;
+    let (monitor, events) = monitor(Options { poll_visible: Duration::from_secs(60), poll_hidden: Duration::from_secs(60), ..options() });
+    monitor.connection_restored(&connection);
+    monitor.set_active(true);
+    next_event(&events, "containers", |event| matches!(event, MonitorEvent::Docker(_)).then_some(())).await;
+    assert_eq!(fake.count("docker image ls"), 0);
+    assert_eq!(fake.count("docker volume ls"), 0);
+    monitor.set_focus(Focus::DockerImages);
+    let view = next_event(&events, "images", |event| match event { MonitorEvent::Docker(view) if view.resources.images.items.is_some() => Some(view.clone()), _ => None }).await;
+    assert_eq!(view.resources.images.items.as_ref().unwrap().len(), 1);
+    assert_eq!(view.resources.images.items.as_ref().unwrap()[0].tags.len(), 2);
+    assert_eq!(fake.count("docker volume ls"), 0, "inactive inventories are not polled");
+    assert_eq!(fake.count("docker network ls"), 0, "network inventory waits for its page");
+    assert!(!lock(&fake.actions).iter().any(|cmd| cmd.contains("sha256:a sha256:a")), "inspect IDs are deduplicated");
+    fake.fail("docker image inspect", "image disappeared\n");
+    monitor.refresh(Topic::Docker);
+    let broken = next_event(&events, "stale images", |event| match event { MonitorEvent::Docker(view) if view.resources.images.error.is_some() => Some(view.clone()), _ => None }).await;
+    assert_eq!(broken.resources.images.items, view.resources.images.items);
+    lock(&fake.failures).clear();
+    fake.answer("docker image ls", "");
+    fake.push("docker events", r#"{"Type":"image","Action":"delete"}"#);
+    next_event(&events, "empty inventory after image event", |event| match event { MonitorEvent::Docker(view) if view.resources.images.items.as_ref().is_some_and(Vec::is_empty) && view.resources.images.error.is_none() => Some(()), _ => None }).await;
+    monitor.set_focus(Focus::DockerVolumes);
+    let view = next_event(&events, "volumes", |event| match event { MonitorEvent::Docker(view) if view.resources.volumes.items.is_some() => Some(view.clone()), _ => None }).await;
+    assert_eq!(view.resources.volumes.items.as_ref().unwrap()[0].name, "db");
+    fake.answer("docker volume ls", "");
+    fake.push("docker events", r#"{"Type":"volume","Action":"destroy"}"#);
+    next_event(&events, "empty volumes", |event| match event { MonitorEvent::Docker(view) if view.resources.volumes.items.as_ref().is_some_and(Vec::is_empty) => Some(()), _ => None }).await;
+    monitor.set_focus(Focus::DockerNetworks);
+    let view = next_event(&events, "networks", |event| match event { MonitorEvent::Docker(view) if view.resources.networks.items.is_some() => Some(view.clone()), _ => None }).await;
+    assert_eq!(view.resources.networks.items.as_ref().unwrap()[0].name, "app");
+    fake.fail("docker network inspect", "network disappeared\n");
+    monitor.refresh(Topic::Docker);
+    let broken = next_event(&events, "stale networks", |event| match event { MonitorEvent::Docker(view) if view.resources.networks.error.is_some() => Some(view.clone()), _ => None }).await;
+    assert_eq!(broken.resources.networks.items, view.resources.networks.items);
+    lock(&fake.failures).clear();
+    fake.answer("docker network ls", "");
+    fake.push("docker events", r#"{"Type":"network","Action":"destroy"}"#);
+    next_event(&events, "empty networks after event", |event| match event { MonitorEvent::Docker(view) if view.resources.networks.items.as_ref().is_some_and(Vec::is_empty) && view.resources.networks.error.is_none() => Some(()), _ => None }).await;
+    monitor.shutdown();
+    connection.disconnect().await;
+}
+
+#[tokio::test]
+async fn resource_actions_do_not_claim_success_for_unmarked_ssh_exit_or_use_old_connection() {
+    use shellmate_monitor::docker::resources::Action;
+    let (server, fake) = server(probe(false, Some("user"), "alice docker")).await;
+    fake.answer("docker ps", &docker_reply());
+    let connection = connect(&server, &Env::new()).await;
+    let (monitor, events) = monitor(options());
+    monitor.connection_restored(&connection);
+    monitor.set_active(true);
+    next_event(&events, "probe", |event| matches!(event, MonitorEvent::Probe(_)).then_some(())).await;
+    let runtime = monitor.probe().unwrap().usable_container_runtime().unwrap().clone();
+    let generation = monitor.resource_generation();
+    // This fake server returns exit 0 without executing the script's completion marker.
+    let follow = monitor.follow_resource_action(generation, &runtime, &Action::Pull("app:latest".into())).unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(5), async {
+        loop { if let FollowEvent::Ended(why) = follow.events.recv().await.unwrap() { break why; } }
+    }).await.unwrap();
+    assert!(result.contains("结果未知"));
+    monitor.connection_lost();
+    assert!(monitor.follow_resource_action(generation, &runtime, &Action::CreateVolume("db".into())).is_err());
+    assert_eq!(fake.count("docker volume create"), 0);
+    assert!(monitor.follow_resource_action(generation, &runtime, &Action::ConnectNetwork { network: "network-id".into(), container: "container-id".into() }).is_err());
+    assert_eq!(fake.count("docker network connect"), 0);
+    monitor.shutdown();
+    connection.disconnect().await;
+}

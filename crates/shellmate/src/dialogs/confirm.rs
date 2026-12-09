@@ -60,7 +60,7 @@ impl Render for ConfirmDialog {
         let p = palette(cx);
         let tone = if self.danger { Tone::Danger } else { Tone::Primary };
         stack()
-            .child(hint(self.text.clone(), &p))
+            .child(gpui::div().id("confirm-details").max_h(gpui::px(220.)).overflow_y_scroll().child(hint(self.text.clone(), &p)))
             .children(self.error.clone().map(|message| notice(Notice::Error, message, &p)))
             .child(actions(vec![
                 button("confirm-cancel", "取消", Tone::Plain, true)

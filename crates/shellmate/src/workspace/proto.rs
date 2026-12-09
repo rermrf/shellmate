@@ -379,7 +379,7 @@ impl Workspace {
                 });
                 self.sessions[0].panel = Panel::Forward;
             }
-            "mon-ov" | "mon-proc" | "mon-svc" | "mon-dk" | "mon-ov-reflow-mid" => self.proto_monitor(scene, stress, window, cx),
+            "mon-ov" | "mon-proc" | "mon-svc" | "mon-dk" | "mon-ov-reflow-mid" | "mon-dk-busy" | "mon-images" | "mon-image-detail" | "mon-volumes" | "mon-volume-detail" | "mon-image-pull" | "mon-networks" | "mon-network-detail" | "mon-network-create" | "mon-network-connect" => self.proto_monitor(scene, stress, window, cx),
             local if matches!(local, "mon-local" | "mon-local-proc" | "mon-local-disks") || proto::monitor::PORT_SCENES.contains(&local) || proto::monitor::SERVICE_SCENES.contains(&local) => {
                 self.proto_local(window, cx);
                 self.proto_monitor(scene, false, window, cx);
@@ -470,7 +470,7 @@ impl Workspace {
                 let fixture = crate::proto::slash::settings_scene("set-ai").unwrap();
                 self.hub.store.borrow_mut().save_ai_settings(&fixture.settings).unwrap();
                 self.hub.store.borrow_mut().set_setting(PROVIDER, "searxng").unwrap();
-                Config { base_url: "http://127.0.0.1:8080".into(), auth: if scene == "set-ai-searxng-auth" {Auth::Basic} else {Auth::None}, username:"search-user".into(), fallback:false }.save(&self.hub.store).unwrap();
+                Config { base_url: "http://127.0.0.1:8080".into(), auth: if scene == "set-ai-searxng-auth" {Auth::Basic} else {Auth::None}, username:"search-user".into(), fallback:false, ..Default::default() }.save(&self.hub.store).unwrap();
                 let view = settings(5, window, cx);
                 view.update(cx, |s, cx| { s.fixture_ai_searxng(scene, window, cx); s.fixture_scroll_searxng(window, cx); });
             }
@@ -643,7 +643,7 @@ impl Workspace {
             _ if services => crate::monitor::model::Page::Services,
             "mon-proc" | "mon-local-proc" => crate::monitor::model::Page::Processes,
             "mon-svc" => crate::monitor::model::Page::Services,
-            "mon-dk" => crate::monitor::model::Page::Docker,
+            "mon-dk" | "mon-dk-busy" | "mon-images" | "mon-image-detail" | "mon-volumes" | "mon-volume-detail" | "mon-image-pull" | "mon-networks" | "mon-network-detail" | "mon-network-create" | "mon-network-connect" => crate::monitor::model::Page::Docker,
             _ => crate::monitor::model::Page::Overview,
         };
         panel.update(cx, |p, cx| {
@@ -667,6 +667,8 @@ impl Workspace {
                 p.demo_service_log(crate::monitor::demo::service_log(), cx);
                 p.proto_order(cx);
             }
+            if matches!(scene, "mon-images" | "mon-image-detail" | "mon-volumes" | "mon-volume-detail" | "mon-image-pull" | "mon-networks" | "mon-network-detail" | "mon-network-create" | "mon-network-connect") { p.demo_resources(scene, cx); p.demo_network_dialog(scene, window, cx); }
+            if scene == "mon-dk-busy" { p.demo_container_busy(cx); }
             if scene == "mon-dk" {
                 p.demo_container_log(if stress{proto::stress::CONTAINER}else{"worker"}, crate::monitor::demo::container_log(), cx);
             }

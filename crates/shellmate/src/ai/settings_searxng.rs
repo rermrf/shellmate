@@ -6,6 +6,12 @@ use crate::security::password::PasswordEvent;
 pub(super) struct Fields {
     base: Entity<InputState>,
     username: Entity<InputState>,
+    header_name: Entity<InputState>,
+    language: Entity<InputState>,
+    categories: Entity<InputState>,
+    timeout: Entity<InputState>,
+    safesearch: u8,
+    advanced: bool,
     secret: Entity<PasswordInput>,
     auth: Auth,
     fallback: bool,
@@ -33,6 +39,28 @@ impl Fields {
                     .default_value(config.username)
                     .placeholder("实例用户名")
             }),
+            header_name: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(config.header_name)
+                    .placeholder("X-API-Key")
+            }),
+            language: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(config.language)
+                    .placeholder("all / zh-CN / en-US")
+            }),
+            categories: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(config.categories)
+                    .placeholder("general,news,it")
+            }),
+            timeout: cx.new(|cx| {
+                InputState::new(w, cx)
+                    .default_value(config.timeout_secs.to_string())
+                    .placeholder("1–120")
+            }),
+            safesearch: config.safesearch,
+            advanced: false,
             secret: cx.new(|cx| PasswordInput::new("实例访问凭据", Surface::Card, w, cx)),
             auth: config.auth,
             fallback: config.fallback,
@@ -47,13 +75,24 @@ impl Fields {
     }
     pub fn subscriptions(&self, w: &mut Window, cx: &mut Context<AiSettings>) -> Vec<Subscription> {
         let mut subscriptions = Vec::new();
-        for input in [&self.base, &self.username] {
+        for input in [&self.base, &self.username, &self.header_name] {
             subscriptions.push(cx.subscribe_in(
                 input,
                 w,
                 |s: &mut AiSettings, _, event: &gpui::component::input::InputEvent, _, cx| {
                     if matches!(event, gpui::component::input::InputEvent::Change) {
                         s.sear_changed(cx);
+                    }
+                },
+            ));
+        }
+        for input in [&self.language, &self.categories, &self.timeout] {
+            subscriptions.push(cx.subscribe_in(
+                input,
+                w,
+                |s: &mut AiSettings, _, event: &gpui::component::input::InputEvent, _, cx| {
+                    if matches!(event, gpui::component::input::InputEvent::Change) {
+                        s.cancel_sear_test(cx);
                     }
                 },
             ));
@@ -74,6 +113,11 @@ impl Fields {
             username: self.username.read(cx).value().trim().into(),
             auth: self.auth,
             fallback: self.fallback,
+            header_name: self.header_name.read(cx).value().trim().into(),
+            language: self.language.read(cx).value().trim().into(),
+            categories: self.categories.read(cx).value().trim().into(),
+            timeout_secs: self.timeout.read(cx).value().trim().parse().unwrap_or(0),
+            safesearch: self.safesearch,
         }
     }
     fn cancel(&mut self) {
@@ -390,9 +434,9 @@ impl AiSettings {
         let this = cx.weak_entity();
         let auth = crate::ui::segmented(
             "searxng-auth",
-            [Auth::None, Auth::Bearer, Auth::Basic]
+            [Auth::None, Auth::Bearer, Auth::Basic, Auth::Header]
                 .into_iter()
-                .zip(["无需鉴权", "Bearer Token", "用户名与密码"])
+                .zip(["无需鉴权", "Bearer Token", "用户名与密码", "自定义请求头"])
                 .map(|(a, label)| segment(label, fields.auth == a, self.busy))
                 .collect(),
             move |index, _, cx| {
@@ -400,7 +444,8 @@ impl AiSettings {
                     if s.busy {
                         return;
                     }
-                    s.web.searxng.auth = [Auth::None, Auth::Bearer, Auth::Basic][index];
+                    s.web.searxng.auth =
+                        [Auth::None, Auth::Bearer, Auth::Basic, Auth::Header][index];
                     s.sear_changed(cx);
                 })
                 .ok();
@@ -429,6 +474,13 @@ impl AiSettings {
                 auth.flex_wrap(),
                 cx,
             ));
+        if fields.auth == Auth::Header {
+            card = card.child(div().py(px(10.)).child(crate::dialogs::field(
+                "鉴权请求头名称",
+                &p,
+                field_input(&fields.header_name, Surface::Card, false),
+            )));
+        }
         if fields.auth == Auth::Basic {
             card = card.child(div().py(px(10.)).child(crate::dialogs::field(
                 "用户名",
@@ -471,6 +523,8 @@ impl AiSettings {
                 card = card.child(div().py(px(10.)).child(crate::dialogs::field(
                     if fields.auth == Auth::Basic {
                         "实例密码"
+                    } else if fields.auth == Auth::Header {
+                        "鉴权请求头值"
                     } else {
                         "实例 Token"
                     },
@@ -478,6 +532,72 @@ impl AiSettings {
                     fields.secret.clone(),
                 )));
             }
+        }
+        card = card.child(
+            div().flex().justify_end().py(px(8.)).child(
+                crate::dialogs::button(
+                    "sear-advanced",
+                    if fields.advanced {
+                        "收起高级选项"
+                    } else {
+                        "高级选项"
+                    },
+                    crate::dialogs::Tone::Plain,
+                    !self.busy,
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.web.searxng.advanced = !s.web.searxng.advanced;
+                    cx.notify();
+                })),
+            ),
+        );
+        if fields.advanced {
+            let owner = cx.weak_entity();
+            let safe = crate::ui::segmented(
+                "sear-safe",
+                ["关闭", "适中", "严格"]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, label)| segment(label, fields.safesearch == i as u8, self.busy))
+                    .collect(),
+                move |i, _, cx| {
+                    let _ = owner.update(cx, |s, cx| {
+                        if !s.busy {
+                            s.web.searxng.safesearch = i as u8;
+                            s.cancel_sear_test(cx);
+                        }
+                    });
+                },
+                cx,
+            );
+            card = card.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .py(px(10.))
+                    .child(crate::dialogs::field(
+                        "语言",
+                        &p,
+                        field_input(&fields.language, Surface::Card, false),
+                    ))
+                    .child(settings_row(
+                        "安全搜索",
+                        "按实例支持的搜索引擎生效",
+                        safe,
+                        cx,
+                    ))
+                    .child(crate::dialogs::field(
+                        "搜索类别",
+                        &p,
+                        field_input(&fields.categories, Surface::Card, false),
+                    ))
+                    .child(crate::dialogs::field(
+                        "请求超时（秒）",
+                        &p,
+                        field_input(&fields.timeout, Surface::Card, false),
+                    )),
+            );
         }
         card = card.child(settings_row(
             "DuckDuckGo 备用搜索",

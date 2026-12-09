@@ -239,9 +239,14 @@ pub fn subtitle(host: &Host, via: &[&str], default_user: &str) -> String {
     parts.join(" · ")
 }
 
-/// Status bar text: `PTY 142×35    xterm-256color    UTF-8    保活 30s`
-pub fn status_line(cols: u16, rows: u16) -> String {
-    format!("PTY {cols}×{rows}    xterm-256color    UTF-8    保活 30s")
+/// Footer values follow the focused SSH tab's authenticated transport.
+pub fn status_line(cols: u16, rows: u16, latency: Option<Duration>, keepalive: Duration) -> String {
+    let latency = match latency {
+        Some(duration) if duration < Duration::from_millis(1) => "<1ms".to_string(),
+        Some(duration) => format!("{}ms", duration.as_millis()),
+        None => "—".into(),
+    };
+    format!("PTY {cols}×{rows}    xterm-256color    UTF-8    延迟 {latency} · 保活 {}s", keepalive.as_secs())
 }
 
 /// The line a copied tab prints when it rides on the existing connection.
@@ -931,6 +936,7 @@ impl Workspace {
         self.link_connected(group_id, &connection, cx);
         self.forward_connected(group_id, &connection, cx);
         self.monitor_connected(group_id, &connection, cx);
+        if !mosh_group { self.latency_connected(group_id, &connection, cx); }
 
         if !reconnected && let Some(host_id) = first_host && !self.hub.temporary_hosts.borrow().contains_key(&host_id) {
             if let Err(err) = self.hub.store.borrow_mut().touch_connected(&host_id) {
@@ -1222,6 +1228,7 @@ impl Workspace {
             group.declined = false;
             group.manual = false;
         }
+        if let Some(mut group) = self.group_mut(group_id) { group.latency = None; }
         // The SFTP session went with the connection; its transfers wait for the next one. The
         // forwards keep their local ports and wait too.
         self.link_lost(group_id, cx);
@@ -1567,7 +1574,9 @@ mod tests {
 
     #[test]
     fn status_line_wording() {
-        assert_eq!(status_line(142, 35), "PTY 142×35    xterm-256color    UTF-8    保活 30s");
+        assert_eq!(status_line(142, 35, Some(Duration::from_millis(28)), Duration::from_secs(30)), "PTY 142×35    xterm-256color    UTF-8    延迟 28ms · 保活 30s");
+        assert!(status_line(80, 24, None, Duration::from_secs(15)).ends_with("延迟 — · 保活 15s"));
+        assert!(status_line(80, 24, Some(Duration::from_micros(200)), Duration::from_secs(30)).contains("延迟 <1ms"));
     }
 
     #[test]

@@ -9,6 +9,7 @@
 mod pollers;
 #[cfg(any(target_os = "macos", windows))]
 mod local_docker;
+mod resource_actions;
 #[cfg(any(target_os = "macos", windows))]
 mod local_ports;
 #[cfg(any(target_os = "macos", windows))]
@@ -123,6 +124,17 @@ pub enum Focus {
     Services,
     /// Docker
     Docker,
+    /// Image inventory; container statistics are paused.
+    DockerImages,
+    /// Volume inventory; container statistics are paused.
+    DockerVolumes,
+    /// Network inventory; container statistics are paused.
+    DockerNetworks,
+}
+
+impl Focus {
+    /// Any Docker sub-page is visible.
+    pub fn is_docker(self) -> bool { matches!(self, Self::Docker | Self::DockerImages | Self::DockerVolumes | Self::DockerNetworks) }
 }
 
 /// What [`Monitor::refresh`] asks again at once.

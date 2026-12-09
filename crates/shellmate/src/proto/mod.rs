@@ -102,7 +102,7 @@ pub const SCENES: &[&str] = &[
     "mon-ov",
     "mon-proc",
     "mon-svc",
-    "mon-dk",
+    "mon-dk", "mon-dk-busy", "mon-images", "mon-image-detail", "mon-volumes", "mon-volume-detail", "mon-image-pull", "mon-networks", "mon-network-detail", "mon-network-create", "mon-network-connect",
     "cmds",
     "bc",
     "pal",
@@ -264,6 +264,7 @@ pub fn reading(scene: &str, dark: bool) -> &'static readings::Reading {
             "drawer-mid" => "ai",
             "drawer-swap-mid" => "cmds",
             "mon-ov-reflow-mid" => "mon-ov",
+            "mon-dk-busy" | "mon-images" | "mon-image-detail" | "mon-volumes" | "mon-volume-detail" | "mon-image-pull" | "mon-networks" | "mon-network-detail" | "mon-network-create" | "mon-network-connect" => "mon-dk",
             "set-cred-focus" | "set-cred-typed" => "set-cred-master",
             "ai-web-searxng" => "ai-web-search",
                     "set-ai-searxng" | "set-ai-searxng-auth" | "set-ai-searxng-error" | "set-ai-replace" | "set-ai-models" | "set-ai-models-loading" | "set-ai-models-error" => "set-ai",
@@ -327,7 +328,7 @@ mod tests {
     #[test]
     fn fixtures_are_complete_and_deterministic() {
         assert_eq!(DATA["HOSTS"].a().len(), 11);
-        assert_eq!(SCENES.len(), 193 + PAGE_SCROLL_SCENES.len());
+        assert_eq!(SCENES.len(), 198 + PAGE_SCROLL_SCENES.len());
         for scene in ["drawer-mid", "drawer-swap-mid", "mon-ov-reflow-mid"] {
             assert!(SCENES.contains(&scene));
         }
@@ -346,6 +347,7 @@ mod tests {
                     "drawer-mid" => "ai",
                     "drawer-swap-mid" => "cmds",
                     "mon-ov-reflow-mid" => "mon-ov",
+                    "mon-dk-busy" | "mon-images" | "mon-image-detail" | "mon-volumes" | "mon-volume-detail" | "mon-image-pull" | "mon-networks" | "mon-network-detail" | "mon-network-create" | "mon-network-connect" => "mon-dk",
                     "set-cred-focus" | "set-cred-typed" => "set-cred-master",
                     "ai-web-searxng" => "ai-web-search",
                     "set-ai-searxng" | "set-ai-searxng-auth" | "set-ai-searxng-error" | "set-ai-replace" | "set-ai-models" | "set-ai-models-loading" | "set-ai-models-error" => "set-ai",

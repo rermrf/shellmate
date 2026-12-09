@@ -10,4 +10,5 @@ pub mod format;
 pub mod model;
 pub mod panel;
 pub mod process;
+mod resources;
 pub mod services;

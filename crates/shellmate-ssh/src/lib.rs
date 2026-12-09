@@ -17,6 +17,7 @@ mod forward;
 mod handler;
 mod interact;
 mod known_hosts;
+mod latency;
 mod key_info;
 pub mod mosh;
 mod runtime;
@@ -35,6 +36,7 @@ pub use interact::{
 };
 pub use key_info::{KeyInfo, randomart};
 pub use known_hosts::{KnownHosts, Lookup};
+pub use latency::{LatencyMonitor, LatencySample};
 pub use runtime::SshRuntime;
 pub use shell::{PendingShell, ShellChannel, TERM};
 pub use subsystem::SubsystemStream;

@@ -155,9 +155,9 @@ impl AiSettings {
         let this = cx.weak_entity();
         let provider = crate::ui::segmented(
             "web-search-provider",
-            ["tavily", "searxng"]
+            ["tavily", "searxng", "duckduckgo"]
                 .into_iter()
-                .zip(["Tavily", "SearXNG"])
+                .zip(["Tavily", "SearXNG", "DuckDuckGo"])
                 .map(|(id, label)| segment(label, self.web.provider == id, self.busy))
                 .collect(),
             move |index, _, cx| {
@@ -165,7 +165,7 @@ impl AiSettings {
                     if s.busy {
                         return;
                     }
-                    let provider = ["tavily", "searxng"][index];
+                    let provider = ["tavily", "searxng", "duckduckgo"][index];
                     let saved =
                         s.db.borrow_mut()
                             .set_setting(web::searxng::PROVIDER, provider);
@@ -205,11 +205,13 @@ impl AiSettings {
             .child(settings_row(
                 "搜索服务",
                 "只发送必要查询词；网页正文由本机直接读取",
-                provider,
+                provider.flex_wrap(),
                 cx,
             ));
         if self.web.provider == "searxng" {
             card = card.child(self.searxng_controls(cx));
+        } else if self.web.provider == "duckduckgo" {
+            card = card.child(div().py(px(10.)).text_size(px(12.)).text_color(p.tx2).child("无需 API Key，直接使用 DuckDuckGo；遇到验证码或访问限制时会显示原因。"));
         } else {
             if self.web.saved && !self.web.replace {
                 card = card.child(

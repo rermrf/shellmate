@@ -8,6 +8,7 @@ mod exec;
 mod forward;
 mod host_keys;
 mod jump;
+mod latency;
 mod mosh;
 mod mosh_e2e;
 mod pool;

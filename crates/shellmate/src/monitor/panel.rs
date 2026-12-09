@@ -8,6 +8,7 @@ mod docker;
 mod logs;
 mod ports;
 mod reflow;
+mod resources;
 mod services;
 
 use std::ops::Range;
@@ -46,10 +47,14 @@ pub enum MonitorPanelEvent {
     Retry,
     /// A sub-page was shown: the monitor asks about what is on it.
     PageChanged(Page),
+    /// Switch the Docker resource inventory being collected.
+    DockerPageChanged,
     /// A button of the detail of a service (or its autostart switch), for the unit with this name.
     Service(ServiceAction, String),
     /// A button of a container row.
     Container(ContainerAction, String),
+    /// An operation on captured members of a Compose project.
+    ContainerGroup(ContainerAction, String),
     /// 终端 on a container: a new tab with a shell in it.
     ContainerTerminal(String),
     /// 清理 on the Docker page.
@@ -91,6 +96,8 @@ pub struct MonitorPanel {
     service_log: Option<LogPane>,
     // the Docker page
     container_log: Option<(String, LogPane)>,
+    container_busy: std::collections::HashMap<String, &'static str>,
+    resources: resources::ResourcePanel,
     local_visible: bool,
     docker_scroll: ScrollHandle,
     focus: FocusHandle,
@@ -136,7 +143,9 @@ impl MonitorPanel {
     ) -> Self {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("过滤命令、用户或 PID"));
         let service_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索服务"));
-        let subscriptions = Self::watch_queries(&query, &service_query, window, cx);
+        let mut subscriptions = Self::watch_queries(&query, &service_query, window, cx);
+        let resources = resources::ResourcePanel::new(window, cx);
+        subscriptions.push(Self::watch_resource_query(&resources.query, window, cx));
         let ports = data.ports.as_ref().map(|_| ports::PortsPage::new(window, cx));
         let mut panel = Self {
             host: host.into(),
@@ -165,6 +174,8 @@ impl MonitorPanel {
             service_scroll: UniformListScrollHandle::new(),
             service_log: None,
             container_log: None,
+            container_busy: Default::default(),
+            resources,
             local_visible: true,
             docker_scroll: ScrollHandle::new(),
             focus: cx.focus_handle(),
@@ -198,12 +209,15 @@ impl MonitorPanel {
         self.query = move_input(&self.query, "过滤命令、用户或 PID", window, cx);
         self.service_query = move_input(&self.service_query, "搜索服务", window, cx);
         self._subscriptions = Self::watch_queries(&self.query, &self.service_query, window, cx);
+        self.resources.query = move_input(&self.resources.query, "搜索名称、标签或 ID", window, cx);
+        self._subscriptions.push(Self::watch_resource_query(&self.resources.query, window, cx));
         if let Some(ports) = &mut self.ports { ports.rebind_window(window, cx); }
     }
 
     /// What the panel shows now.
     pub fn set_data(&mut self, data: MonitorData, cx: &mut Context<Self>) {
         self.data = data;
+        self.sync_resource_selection();
         self.refresh(cx);
         self.refresh_services(cx);
         self.sync_container_log(cx);
@@ -396,12 +410,12 @@ impl MonitorPanel {
             }
             button
         });
-        [
-                div()
-                    .flex_1().min_w_0().when(stacked,|d|d.w_full().flex_none())
-                    .flex().flex_col().gap(px(5.))
-                    .child(facts)
-                    .child(div().flex().flex_wrap().gap(px(6.)).children(header.chips.iter().enumerate().map(|(index, chip)| self.chip(index, chip, p)))).into_any_element(),
+        let info = div()
+            .flex_1().min_w_0().when(stacked, |d| d.w_full().flex_none())
+            .flex().flex_col().gap(px(5.)).child(facts)
+            .child(div().flex().flex_wrap().gap(px(6.)).children(header.chips.iter().enumerate().map(|(index, chip)| self.chip(index, chip, p))))
+            .into_any_element();
+        [info,
                 div()
                     .id("monitor-pages")
                     .flex().max_w_full()

@@ -97,6 +97,11 @@ async fn real_shell_through_each_proxy_with_and_without_jump() {
                     connection.peer_addr().is_none(),
                     "proxy address is not the target address"
                 );
+                let latency = connection.watch_latency();
+                let mut readings = latency.subscribe();
+                tokio::time::timeout(std::time::Duration::from_secs(3), readings.wait_for(Option::is_some)).await.unwrap().unwrap();
+                assert!(latency.current().is_some(), "measure the complete proxy/jump path");
+                assert_eq!(*lock(&target.state.session_channels), 0, "RTT does not execute a command");
                 let (recorder, sink) = Recorder::sink();
                 let dims = PtyDims::default();
                 let mut shell = connection.open_shell(dims).await.unwrap().start(sink, dims);
