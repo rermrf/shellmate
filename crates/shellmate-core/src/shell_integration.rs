@@ -55,11 +55,23 @@ pub fn files() -> Vec<(&'static str, String)> {
         } else {
             "false"
         };
+        // macOS /etc/zshrc runs before this overlay's .zshrc and derives
+        // HISTFILE from the temporary ZDOTDIR. Repair only that derived default,
+        // before the user's .zshrc can inspect or override it and before zsh
+        // loads history. Custom files and disabled history remain user-owned.
+        let history = if name == ".zshrc" {
+            r#"if [[ ${HISTFILE-} == "$__sm_init_dir/.zsh_history" ]]; then
+    HISTFILE="${ZDOTDIR:-$HOME}/.zsh_history"
+fi
+"#
+        } else {
+            ""
+        };
         files.push((
             name,
             format!(
                 r#"__sm_restore_zdotdir
-[[ -r "${{ZDOTDIR:-$HOME}}/{name}" ]] && source "${{ZDOTDIR:-$HOME}}/{name}"
+{history}[[ -r "${{ZDOTDIR:-$HOME}}/{name}" ]] && source "${{ZDOTDIR:-$HOME}}/{name}"
 __sm_save_zdotdir
 if {last}; then
     source "$__sm_init_dir/zsh-integration"

@@ -13,6 +13,9 @@ mod startup;
 #[cfg(target_os = "macos")]
 mod activity;
 
+#[cfg(all(test, target_os = "macos"))]
+mod history_tests;
+
 /// How to launch the local shell.
 #[derive(Clone, Debug)]
 pub struct PtyOptions {
