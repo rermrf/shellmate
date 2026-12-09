@@ -272,7 +272,10 @@ impl Service {
             return Err("网页工具已关闭".into());
         }
         let _slot = self.slots.acquire().await.map_err(|_| "网页服务已关闭")?;
-        tokio::time::timeout(Duration::from_secs(55), async {
+        let budget = if matches!(&request, Request::Search(_)) && self.db.borrow().setting(searxng::PROVIDER).ok().flatten().as_deref() == Some("searxng") {
+            searxng::Config::load(&self.db).ok().map(|c| c.timeout_secs.clamp(1, 120) + 30).unwrap_or(55)
+        } else { 55 };
+        tokio::time::timeout(Duration::from_secs(budget), async {
             match request {
                 Request::Search(s) => self.search(s).await,
                 Request::Fetch(f) => self.fetch(f).await,
@@ -288,7 +291,7 @@ impl Service {
             .setting(searxng::PROVIDER)
             .map_err(|_| "无法读取搜索服务设置")?
             .unwrap_or_else(|| "tavily".into());
-        if !matches!(selected.as_str(), "tavily" | "searxng") {
+        if !matches!(selected.as_str(), "tavily" | "searxng" | "duckduckgo") {
             return Err("搜索服务配置无效，请重新选择".into());
         }
         let config = if selected == "searxng" {
@@ -301,6 +304,7 @@ impl Service {
         });
         let account = match &config {
             Some(config) => config.account().map_err(|e| e.to_string())?,
+            None if selected == "duckduckgo" => None,
             None => Some(KEY.into()),
         };
         let key = if let Some(account) = account {
@@ -350,7 +354,9 @@ impl Service {
             }
             return Ok(data);
         }
-        let (results, provider, note) = if let Some(config) = config {
+        let (results, provider, note) = if selected == "duckduckgo" {
+            (self.duck(&args).await?, "DuckDuckGo", None)
+        } else if let Some(config) = config {
             match self
                 .transport
                 .instance(&config, &args, auth)

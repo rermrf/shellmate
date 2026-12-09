@@ -14,14 +14,17 @@
 //! * `system df --format '{{json .}}'` and `images --filter dangling=true --format '{{json .}}'` for the
 //!   header and the clean-up.
 
+pub mod resources;
+
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use crate::commands::{BuildError, Command};
 
 /// The template of `inspect`: one JSON object per container, with just what the page needs.
-pub const INSPECT_TEMPLATE: &str = r#"{"id":{{json .Id}},"name":{{json .Name}},"restarts":{{json .RestartCount}},"oom":{{json .State.OOMKilled}},"restarting":{{json .State.Restarting}},"memory":{{json .HostConfig.Memory}},"labels":{{json .Config.Labels}},"nets":{{json .NetworkSettings.Networks}}}"#;
+pub const INSPECT_TEMPLATE: &str = r#"{"id":{{json .Id}},"name":{{json .Name}},"restarts":{{json .RestartCount}},"oom":{{json .State.OOMKilled}},"restarting":{{json .State.Restarting}},"memory":{{json .HostConfig.Memory}},"labels":{{json .Config.Labels}},"nets":{{json .NetworkSettings.Networks}},"image_id":{{json .Image}},"mounts":{{json .Mounts}}}"#;
 
 /// How many containers one `inspect` call is asked about.
 pub const INSPECT_BATCH: usize = 100;
@@ -57,9 +60,9 @@ pub fn stats(runtime: &str) -> Command {
     tool(runtime, &["stats", "--format", "{{json .}}"])
 }
 
-/// `docker events --format '{{json .}}' --filter type=container`: runs until it is stopped.
+/// Follow container, image, volume and network events until the stream is stopped.
 pub fn events(runtime: &str) -> Command {
-    tool(runtime, &["events", "--format", "{{json .}}", "--filter", "type=container"])
+    tool(runtime, &["events", "--format", "{{json .}}", "--filter", "type=container", "--filter", "type=image", "--filter", "type=volume", "--filter", "type=network"])
 }
 
 /// `docker system df --format '{{json .}}'`.
@@ -199,6 +202,8 @@ pub struct ContainerNetwork {
 /// A container, as the page shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Container {
+    /// Resource identities and mounts; None means inspect is unavailable.
+    pub resources: Option<resources::ContainerResources>,
     /// The full id.
     pub id: String,
     /// Its name.
@@ -423,6 +428,8 @@ fn port_of_podman(value: &Value) -> Option<PortMapping> {
 /// What `inspect` (with [`INSPECT_TEMPLATE`]) says about one container.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InspectEntry {
+    /// Image and mount references, if inspect supplied them.
+    pub resources: Option<resources::ContainerResources>,
     /// The full id.
     pub id: String,
     /// The restart policy's count.
@@ -457,6 +464,7 @@ pub fn parse_inspect(text: &str) -> Vec<InspectEntry> {
             };
             networks.sort_by(|a, b| a.name.cmp(&b.name));
             Some(InspectEntry {
+                resources: resources::parse_container(&value),
                 id,
                 restarts: field(&value, &["restarts"])
                     .and_then(Value::as_u64)
@@ -482,6 +490,7 @@ pub fn merge(ps: &[PsEntry], inspect: &[InspectEntry]) -> Vec<Container> {
             let labels = extra.map(|extra| &extra.labels).filter(|labels| !labels.is_empty()).unwrap_or(&entry.labels);
             let label = |key: &str| labels.get(key).cloned().filter(|value| !value.is_empty());
             Container {
+                resources: extra.and_then(|extra| extra.resources.clone()),
                 id: entry.id.clone(),
                 name: entry.name.clone(),
                 image: entry.image.clone(),
@@ -540,6 +549,10 @@ pub fn status_age_secs(status: &str) -> Option<u64> {
 /// Everything the Docker page shows.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockerView {
+    /// Sequence of complete container inventory reads, including failed refreshes; stats do not advance it.
+    pub container_revision: u64,
+    /// On-demand resource inventories with their own read errors.
+    pub resources: Arc<resources::Resources>,
     /// Which tool the numbers come from.
     pub runtime: crate::probe::RuntimeKind,
     /// The version the probe found.
@@ -968,7 +981,7 @@ WARNING: something odd
     fn the_commands() {
         assert_eq!(ps("docker").line(), "docker ps -a --no-trunc --format '{{json .}}'");
         assert_eq!(stats("podman").line(), "podman stats --format '{{json .}}'");
-        assert_eq!(events("docker").line(), "docker events --format '{{json .}}' --filter type=container");
+        assert_eq!(events("docker").line(), "docker events --format '{{json .}}' --filter type=container --filter type=image --filter type=volume --filter type=network");
         assert_eq!(system_df("docker").line(), "docker system df --format '{{json .}}'");
         assert_eq!(dangling_images("docker").line(), "docker images --filter dangling=true --format '{{json .}}'");
         let inspect = inspect("docker", &["a1".to_string(), "b2".to_string()]).unwrap().line();

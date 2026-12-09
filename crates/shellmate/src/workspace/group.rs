@@ -138,6 +138,7 @@ pub struct GroupMonitor {
     pub monitor: Monitor,
     /// Actions that were started and have not reported yet.
     pub pending: std::collections::HashMap<ActionId, PendingAction>,
+    pub(super) containers: super::monitor::container_actions::ContainerJobs,
     /// The UI task following the engine's events; it ends with the group.
     pub _task: Option<Task<()>>,
 }
@@ -172,6 +173,8 @@ pub struct ConnGroup {
     pub machine: Reconnect,
     /// The live connection, if any (see the module docs).
     pub connection: Option<WeakConnection>,
+    /// Shared transport RTT and its cross-window update task.
+    pub(super) latency: Option<super::latency::GroupLatency>,
     /// Mosh has no SSH shell channel to retain the connection for its panels.
     pub auxiliary: Option<Connection>,
     /// How many shell channels were opened on the current connection (the next one is `+ 1`).
@@ -215,6 +218,7 @@ impl ConnGroup {
             key,
             machine,
             connection: None,
+            latency: None,
             auxiliary: None,
             channels: 0,
             memory,

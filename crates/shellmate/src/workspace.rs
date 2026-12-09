@@ -42,6 +42,7 @@ pub(crate) use hub::Hub;
 use hub::{Services, Route};
 mod forward;
 mod group;
+mod latency;
 mod hosts;
 mod monitor;
 mod productivity;
@@ -1233,7 +1234,7 @@ impl Workspace {
         let term_fg = to_hsla(cx.terminal_style().palette.foreground);
         let focused=self.focused_session().unwrap_or(session);
         let size = focused.terminal.read(cx).size();
-        let status=if focused.ssh().is_some(){ssh::status_line(size.cols,size.rows)}else{format!("PTY {}×{}    xterm-256color    UTF-8    本机 PTY",size.cols,size.rows)};
+        let status=if let Some(ssh)=focused.ssh(){let (latency,keepalive)=self.ssh_latency(ssh);ssh::status_line(size.cols,size.rows,latency,keepalive)}else{format!("PTY {}×{}    xterm-256color    UTF-8    本机 PTY",size.cols,size.rows)};
         let status_fields=status.split("    ").map(str::to_string).collect::<Vec<_>>();
         #[cfg(debug_assertions)] let status_fields=if crate::proto::requested(){vec![format!("PTY {}×38",if self.split.other.is_some(){66}else if self.commands_open||self.ai_open{96}else{134}),"xterm-256color".into(),"UTF-8".into(),"延迟 28ms · 保活 30s".into()]}else{status_fields};
         let status_fields=if let SessionKind::Stream(s)=&focused.kind {
@@ -1242,6 +1243,9 @@ impl Workspace {
         let status_fields=if let Some(mosh)=focused.ssh().and_then(|s|s.mosh.as_ref()) {
             vec![format!("PTY {}×{}",size.cols,size.rows),"xterm-256color".into(),"UTF-8".into(),mosh.footer()]
         }else{status_fields};
+        let mut status_fields = status_fields;
+        // Keep transport health visible when terminal metadata competes with footer actions.
+        let transport_status = focused.ssh().filter(|ssh| ssh.mosh.is_none()).and_then(|_| status_fields.pop());
         let view = focused.view.clone();
         let recordings=self.hub.running_recordings.borrow();
         let recording=recordings.get(&focused.id);
@@ -1305,7 +1309,9 @@ impl Workspace {
                             .font_family(theme::MONO_FONT)
                             .text_size(px(11.5))
                             .text_color(to_hsla(cx.terminal_style().palette.dim))
-                            .children(status_fields.into_iter().map(|text|div().flex_none().line_height(px(15.)).child(text))),
+                            .child(crate::ui::ellipsis("terminal-metadata", status_fields.join("  ")).flex_1().min_w_0().line_height(px(15.)))
+                            .children(transport_status.map(|text| div().id("ssh-connection-latency").flex_none().line_height(px(15.)).child(text)
+                                .tooltip(|window, cx| Tooltip::new("当前 SSH 连接的往返延迟，包含代理和跳板链路；每 10 秒更新，超时显示 —").build(window, cx)))),
                     )
                     .child(div().id("record-session").h(px(22.)).font_family(theme::MONO_FONT).px(px(9.)).flex().items_center().rounded(px(7.)).cursor_pointer().text_size(px(11.5))
                         .line_height(px(15.)).font_weight(FontWeight::NORMAL).bg(if recording_seconds.is_some(){to_hsla(cx.terminal_style().palette.ansi[1])}else{gpui::rgba(0x7f7f7f29).into()}).text_color(if recording_seconds.is_some(){gpui::white()}else{term_fg}).child(recording_label)

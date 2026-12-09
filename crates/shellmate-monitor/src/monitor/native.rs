@@ -224,7 +224,7 @@ impl Task {
                     () = tokio::time::sleep(self.options.poll_hidden) => break,
                     changed = focus.changed() => {
                         if changed.is_err() { return; }
-                        if *focus.borrow() == Focus::Docker { break; }
+                        if focus.borrow().is_docker() { break; }
                     }
                 }
             }

@@ -1,8 +1,6 @@
 //! The Docker page: the header card, the containers by compose project with their ports, numbers and buttons,
 //! and the log that opens under a container.
 
-use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::tooltip::Tooltip;
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, FontWeight, SharedString, div, px};
@@ -11,6 +9,7 @@ use shellmate_monitor::docker::Container;
 
 use super::logs::{LogKind, LogPane, log_box};
 use super::{MonitorPanel, MonitorPanelEvent, tone_text};
+use crate::layout::CONTAINER_ACTIONS_WIDTH;
 use crate::monitor::containers::{self, ContainerRow, Group, PortChip};
 use crate::monitor::model::{Banner, Page, Tone};
 use crate::monitor::services::LogSource;
@@ -37,12 +36,22 @@ struct RowButton {
 }
 
 impl MonitorPanel {
+    pub fn set_container_busy(&mut self, busy: std::collections::HashMap<String, &'static str>, cx: &mut Context<Self>) {
+        if self.container_busy != busy { self.container_busy = busy; cx.notify(); }
+    }
+
+    #[cfg(debug_assertions)]
+    pub fn demo_container_busy(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = self.container("app") { self.container_busy.insert(c.id.clone(), "正在停止…"); }
+        cx.notify();
+    }
+
     /// The container called `name` in the newest list.
     fn container(&self, name: &str) -> Option<&Container> {
         self.data.docker.as_deref()?.containers.iter().find(|c| c.name == name)
     }
 
-    fn runtime(&self) -> Option<&shellmate_monitor::ContainerRuntime> {
+    pub(super) fn runtime(&self) -> Option<&shellmate_monitor::ContainerRuntime> {
         self.data.probe.as_deref()?.usable_container_runtime()
     }
 
@@ -56,7 +65,7 @@ impl MonitorPanel {
             self.container_log = None;
             return;
         };
-        if self.page != Page::Docker || !self.local_visible {
+        if self.page != Page::Docker || self.resources.page != shellmate_monitor::docker::resources::Page::Containers || !self.local_visible {
             // Not looking: the channel on the server is closed, and the lines are not kept.
             if pane.subject != CLOSED {
                 self.container_log = Some((name, LogPane::fixed(CLOSED.to_string(), LogKind::Docker, Vec::new())));
@@ -93,7 +102,12 @@ impl MonitorPanel {
     pub fn show_container(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(container) = self.container(name).cloned() else { return };
         self.page = Page::Docker;
+        self.resources.page = shellmate_monitor::docker::resources::Page::Containers;
         self.start_container_log(&container, cx);
+        if let Some(view) = &self.data.docker
+            && let Some(index) = containers::groups(view, &self.data.forwards).iter().position(|g| g.rows.iter().any(|r| r.name == name)) {
+            self.docker_scroll.scroll_to_top_of_item(index);
+        }
         cx.emit(MonitorPanelEvent::PageChanged(Page::Docker));
         cx.notify();
     }
@@ -115,9 +129,11 @@ impl MonitorPanel {
     // ---- drawing -----------------------------------------------------------------------------
 
     fn chip_button(&self, ix: (usize, usize), chip: &PortChip, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let (bg, fg) = if chip.forwarded { (p.oks, p.ok) } else { (p.accs, p.acc) };
+        let (bg, fg) = if chip.forwarded { (p.oks, p.ok) } else if chip.published { (p.accs, p.acc) } else { (p.card2, p.tx2) };
         let target = chip.target.clone();
-        let tooltip: SharedString = format!("{}\n{}", chip.label, chip.tooltip).into();
+        let tooltip: SharedString = if self.data.local() {
+            format!("{}\n{}", chip.label, if chip.published { "已映射到宿主机" } else { "仅容器内部端口，未发布到宿主机" })
+        } else { format!("{}\n{}", chip.label, chip.tooltip) }.into();
         div()
             .id(("port-chip", ix.0 * 100 + ix.1))
             .px(px(8.))
@@ -129,11 +145,11 @@ impl MonitorPanel {
             .font_family(MONO_FONT)
             .font_weight(FontWeight::SEMIBOLD)
             .whitespace_nowrap()
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .when(!self.data.local(), |button| button.cursor_pointer().hover(|d| d.opacity(0.85))
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(MonitorPanelEvent::ForwardPort(target.clone())))))
             .flex_none()
-            .child(chip.label.clone())
+            .child(if chip.published { chip.label.clone() } else { format!("{} · 未发布", chip.label) })
             .into_any_element()
     }
 
@@ -152,8 +168,10 @@ impl MonitorPanel {
             (Tone::Plain, _) => (p.accs, p.acc),
             _ => (p.card2, p.tx),
         };
+        let tooltip = format!("{}{}", if spec.label == "×" { "删除" } else { spec.label }, if spec.id.starts_with("group-") { "项目容器" } else { "容器" });
         let mut element = div()
             .id((spec.id, ix))
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .w(px(if spec.label == "×" { 28. } else { 44. }))
             .h(px(28.))
             .px(px(10.))
@@ -183,6 +201,7 @@ impl MonitorPanel {
         group: usize,
         index: usize,
         row: &ContainerRow,
+        stat_widths: (f32, f32),
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -190,88 +209,55 @@ impl MonitorPanel {
         let compact = crate::layout::Responsive::at(self.width).docker_compact;
         let name_width = if self.width >= 1100. { 241. } else { self.width * 0.20 };
         let status_width = if self.width >= 1100. { 199. } else { self.width * 0.16 };
-        let cpu_width = crate::layout::numeric_width([row.cpu.as_str()], 7.2, 52.);
-        let memory_width = crate::layout::numeric_width([row.memory.as_str()], 7.2, 120.);
-        let labels = row.ports.iter().map(|port| port.label.as_str()).collect::<Vec<_>>();
-        let inline_ports = crate::layout::inline_container_ports(self.width, cpu_width, memory_width, &labels);
+        let (cpu_width, memory_width) = stat_widths;
+        let labels = row.ports.iter().map(|port| if port.published { port.label.clone() } else { format!("{} · 未发布", port.label) }).collect::<Vec<_>>();
+        let inline_ports = crate::layout::inline_container_ports(self.width, cpu_width, memory_width, &labels.iter().map(String::as_str).collect::<Vec<_>>());
         let log_open =
             self.container_log.as_ref().is_some_and(|(name, pane)| name == &row.name && pane.subject != CLOSED);
-        let run = if row.running { ContainerAction::Restart } else { ContainerAction::Start };
         let dot_color = match row.dot {
             Tone::Ok => p.ok,
             Tone::Warn => p.warn,
             _ => p.tx3,
         };
+        let raw_status: SharedString = self.container(&row.name).map(|c| {
+            format!("{}\n{}{}", row.status, c.status, if c.oom_killed { "\nOOMKilled：容器因内存不足被终止" } else { "" })
+        }).unwrap_or_else(|| row.status.clone()).into();
         let status_color = match row.status_tone {
             Tone::Plain => p.tx2,
             tone => tone_text(p, tone),
         };
         let name = row.name.clone();
+        let busy = self.container(&name).and_then(|c| self.container_busy.get(&c.id)).copied();
+        let healthy = self.data.docker.as_ref().is_some_and(|v| v.error.is_none())
+            && matches!(crate::monitor::model::body(&self.data), crate::monitor::model::Body::Data { stale: false, .. });
+        let mutable = healthy && busy.is_none();
+        let stable = self.container(&name).is_some_and(|c| matches!(c.state, shellmate_monitor::docker::ContainerState::Running | shellmate_monitor::docker::ContainerState::Exited | shellmate_monitor::docker::ContainerState::Created));
         let spec = |id, label, enabled, tone, open| RowButton { id, label, enabled, tone, open };
         let mut buttons = div()
-            .flex_none()
-            .flex()
-            .gap(px(4.))
+            .w(px(CONTAINER_ACTIONS_WIDTH)).flex_none().flex().justify_end().gap(px(4.)).ml_auto()
             .child({
                 let name = name.clone();
-                self.row_button(
-                    spec("container-exec", "终端", row.can_exec, Tone::Plain, false),
-                    ix,
-                    move |_, cx| cx.emit(MonitorPanelEvent::ContainerTerminal(name.clone())),
-                    p,
-                    cx,
-                )
+                self.row_button(spec("container-exec", "终端", row.can_exec && mutable, Tone::Plain, false), ix,
+                    move |_, cx| cx.emit(MonitorPanelEvent::ContainerTerminal(name.clone())), p, cx)
             })
             .child({
                 let name = name.clone();
-                self.row_button(
-                    spec("container-log", "日志", true, Tone::Off, log_open),
-                    ix,
-                    move |this, cx| this.toggle_container_log(&name, cx),
-                    p,
-                    cx,
-                )
+                self.row_button(spec("container-log", "日志", true, Tone::Off, log_open), ix,
+                    move |this, cx| this.toggle_container_log(&name, cx), p, cx)
             });
-        if compact {
-            let this = cx.entity().downgrade();
-            let name = name.clone();
-            let label = row.run_label;
-            let stop = row.can_stop;
-            let remove = row.can_remove;
-            buttons = buttons.child(
-                Button::new(("container-more", ix)).ghost().label("⋯").w(px(28.)).h(px(28.)).dropdown_menu(
-                    move |mut menu, _, _| {
-                        for (label, action, enabled) in [
-                            (label, run, true),
-                            ("停止", ContainerAction::Stop, stop),
-                            ("删除", ContainerAction::Remove, remove),
-                        ] {
-                            let this = this.clone();
-                            let name = name.clone();
-                            menu = menu.item(PopupMenuItem::new(label).disabled(!enabled).on_click(move |_, _, cx| {
-                                this.update(cx, |_, cx| cx.emit(MonitorPanelEvent::Container(action, name.clone())))
-                                    .ok();
-                            }));
-                        }
-                        menu
-                    },
-                ),
-            );
+        let (run_label, run_action, can_toggle) = if row.running {
+            ("停止", ContainerAction::Stop, row.can_stop)
         } else {
-            for (id, label, action, enabled, tone) in [
-                ("container-run", row.run_label, run, true, Tone::Off),
-                ("container-stop", "停止", ContainerAction::Stop, row.can_stop, Tone::Off),
-                ("container-remove", "×", ContainerAction::Remove, row.can_remove, Tone::Err),
-            ] {
-                let name = name.clone();
-                buttons = buttons.child(self.row_button(
-                    spec(id, label, enabled, tone, false),
-                    ix,
-                    move |_, cx| cx.emit(MonitorPanelEvent::Container(action, name.clone())),
-                    p,
-                    cx,
-                ));
-            }
+            ("启动", ContainerAction::Start, stable)
+        };
+        for (id, label, action, enabled, tone) in [
+            ("container-toggle", run_label, run_action, mutable && can_toggle, Tone::Off),
+            ("container-restart", "重启", ContainerAction::Restart, row.can_exec && mutable, Tone::Off),
+            ("container-remove", "×", ContainerAction::Remove, mutable && self.container(&name).is_some_and(|c| !matches!(c.state, shellmate_monitor::docker::ContainerState::Other(_))), Tone::Err),
+        ] {
+            let name = name.clone();
+            buttons = buttons.child(self.row_button(spec(id, label, enabled, tone, false), ix,
+                move |_, cx| cx.emit(MonitorPanelEvent::Container(action, name.clone())), p, cx));
         }
         let stats = || {
             div()
@@ -283,8 +269,12 @@ impl MonitorPanel {
                 .font_family(MONO_FONT)
                 .text_size(px(12.))
                 .line_height(px(16.))
-                .child(div().w(px(cpu_width)).flex_none().text_right().child(row.cpu.clone()))
-                .child(div().w(px(memory_width)).flex_none().text_color(p.tx2).child(row.memory.clone()))
+                .child(div().w(px(cpu_width)).when(compact, |d| d.w_auto()).flex_none().text_right()
+                    .when(compact, |d| d.child(div().text_color(p.tx3).text_size(px(10.)).child("CPU")))
+                    .child(row.cpu.clone()))
+                .child(div().w(px(memory_width)).when(compact, |d| d.w_auto()).flex_none().text_color(p.tx2)
+                    .when(compact, |d| d.child(div().text_color(p.tx3).text_size(px(10.)).child("内存")))
+                    .child(row.memory.clone()))
         };
         let line = div()
             .w_full()
@@ -295,14 +285,13 @@ impl MonitorPanel {
             .flex()
             .items_center()
             .gap(px(10.))
-            .child(div().size(px(8.)).flex_none().rounded_full().bg(dot_color))
+            .when(compact, |d| d.h_auto().min_h(px(58.)).py(px(10.)).flex_wrap())
             .child(
-                div()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .when(compact, |d| d.flex_1())
-                    .when(!compact, |d| d.w(px(name_width)).flex_none())
+                div().min_w_0().flex().items_center().gap(px(10.))
+                    .when(compact, |d| d.flex_1().min_w(px(178.)))
+                    .when(!compact, |d| d.w(px(name_width + 18.)).flex_none())
+                    .child(div().size(px(8.)).flex_none().rounded_full().bg(dot_color))
+                    .child(div().min_w_0().flex_1().flex().flex_col()
                     .child(
                         ellipsis(("container-name", ix), name.clone())
                             .font_weight(FontWeight::BOLD)
@@ -314,17 +303,21 @@ impl MonitorPanel {
                             .font_family(MONO_FONT)
                             .text_size(px(11.5))
                             .line_height(px(15.))
-                            .text_color(p.tx2),
+                            .text_color(p.tx2)
+                            .when_some(self.container(&name).and_then(|c| c.resources.as_ref()).map(|r| r.image_id.clone()), |d, id| d.cursor_pointer().hover(|d| d.text_color(p.acc)).on_click(cx.listener(move |this, _, window, cx| this.show_resource(shellmate_monitor::docker::resources::Page::Images, &id, window, cx)))),
                     ),
-            )
+            ))
             .when(!compact, |d| {
                 d.child(
-                    ellipsis(("container-status", ix), row.status.clone())
+                    div().id(("container-status", ix)).min_w_0().truncate().child(busy.map(str::to_owned).unwrap_or_else(|| row.status.clone())).tooltip({
+                        let raw_status = raw_status.clone();
+                        move |window, cx| Tooltip::new(raw_status.clone()).build(window, cx)
+                    })
                         .w(px(status_width))
                         .flex_none()
                         .text_size(px(12.))
                         .line_height(px(16.))
-                        .text_color(status_color),
+                        .text_color(if busy.is_some() { p.acc } else { status_color }),
                 )
             })
             .when(!compact, |d| {
@@ -346,11 +339,14 @@ impl MonitorPanel {
                     .items_center()
                     .gap(px(8.))
                     .child(
-                        ellipsis(("container-status", ix), row.status.clone())
+                        div().id(("container-status", ix)).min_w_0().truncate().child(busy.map(str::to_owned).unwrap_or_else(|| row.status.clone())).tooltip({
+                        let raw_status = raw_status.clone();
+                        move |window, cx| Tooltip::new(raw_status.clone()).build(window, cx)
+                    })
                             .flex_1()
                             .min_w(px(100.))
                             .text_size(px(12.))
-                            .text_color(status_color),
+                            .text_color(if busy.is_some() { p.acc } else { status_color }),
                     )
                     .child(stats()),
             );
@@ -369,6 +365,7 @@ impl MonitorPanel {
             );
         }
         if log_open {
+            if let Some(container) = self.container(&name) { result = result.child(self.container_resource_links(ix, container, p, cx)); }
             let caption = self.container(&name).map_or("", containers::log_caption);
             result = result.child(
                 div()
@@ -402,7 +399,39 @@ impl MonitorPanel {
         result.into_any_element()
     }
 
-    fn group_card(&self, index: usize, group: &Group, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn container_stat_widths(&self) -> (f32, f32) {
+        let containers = self.data.docker.as_ref().map(|v| v.containers.as_slice()).unwrap_or_default();
+        let cpu = containers.iter().map(containers::cpu_text).collect::<Vec<_>>();
+        let memory = containers.iter().map(containers::memory_text).collect::<Vec<_>>();
+        (crate::layout::numeric_width(cpu.iter().map(String::as_str), 7.2, 52.),
+         crate::layout::numeric_width(memory.iter().map(String::as_str), 7.2, 120.))
+    }
+
+    fn group_card(&self, index: usize, group: &Group, stat_widths: (f32, f32), p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let compact = crate::layout::Responsive::at(self.width).docker_compact;
+        let (cpu_width, memory_width) = stat_widths;
+        let details: SharedString = format!("{}\n{}", group.name, group.subtitle).into();
+        let busy_count = group.rows.iter().filter(|row| self.container(&row.name).is_some_and(|c| self.container_busy.contains_key(&c.id))).count();
+        let available = busy_count == 0 && self.data.docker.as_ref().is_some_and(|v| v.error.is_none())
+            && matches!(crate::monitor::model::body(&self.data), crate::monitor::model::Body::Data { stale: false, .. });
+        // A partially running project offers stop for its live members; once all
+        // members have stopped, the same slot offers start for startable members.
+        let (toggle_label, toggle_action, can_toggle) = if group.rows.iter().any(|r| r.can_stop) {
+            ("停止", ContainerAction::Stop, true)
+        } else {
+            ("启动", ContainerAction::Start, group.rows.iter().any(|r| self.container(&r.name)
+                .is_some_and(|c| matches!(c.state, shellmate_monitor::docker::ContainerState::Exited | shellmate_monitor::docker::ContainerState::Created))))
+        };
+        let project_actions = div().w(px(CONTAINER_ACTIONS_WIDTH)).flex().flex_none().justify_end().items_center().gap(px(6.))
+            .children([
+                ("group-toggle", toggle_label, toggle_action, can_toggle),
+                ("group-restart", "重启", ContainerAction::Restart, group.rows.iter().any(|r| r.can_exec)),
+                ("group-remove", "删除", ContainerAction::Remove, !group.rows.is_empty()),
+            ].into_iter().map(|(id, label, action, has_target)| {
+                let name = group.name.clone();
+                let spec = RowButton { id, label, enabled: available && has_target, tone: if action == ContainerAction::Remove { Tone::Err } else { Tone::Off }, open: false };
+                self.row_button(spec, index, move |_, cx| cx.emit(MonitorPanelEvent::ContainerGroup(action, name.clone())), p, cx)
+            }));
         div()
             .w_full()
             .min_w_0()
@@ -417,26 +446,28 @@ impl MonitorPanel {
                 div()
                     .flex()
                     .items_center()
+                    .flex_wrap()
                     .gap(px(10.))
                     .px(px(20.))
                     .py(px(6.))
                     .child(
-                        ellipsis(("container-group", index), group.name.clone())
-                            .max_w(px(280.))
+                        div().id(("container-group", index)).truncate().child(group.name.clone())
+                            .flex_1().min_w_0()
+                            .when(!group.subtitle.is_empty(), |d| d.tooltip(move |window, cx| Tooltip::new(details.clone()).max_w(px(600.)).build(window, cx)))
                             .font_weight(FontWeight::BOLD)
                             .text_size(px(14.))
                             .line_height(px(17.)),
                     )
-                    .child(
-                        ellipsis(("container-config", index), group.subtitle.clone())
-                            .flex_1()
-                            .font_family(MONO_FONT)
-                            .text_size(px(11.5))
-                            .line_height(px(15.))
-                            .text_color(p.tx2),
-                    ),
+                    .when(busy_count > 0, |d| d.child(div().text_size(px(11.5)).text_color(p.acc).child(format!("{busy_count} 个处理中"))))
+                    .when(!compact, |d| d.child(
+                        div().flex_none().flex().items_center().gap(px(12.)).text_size(px(11.)).text_color(p.tx3)
+                            .child(div().w(px(cpu_width)).text_right().child("CPU"))
+                            .child(div().w(px(memory_width)).child("内存"))
+                    ))
+                    .when(!group.subtitle.is_empty(), |d| d.child(project_actions))
+                    .when(!compact && group.subtitle.is_empty(), |d| d.child(div().w(px(CONTAINER_ACTIONS_WIDTH)).flex_none())),
             )
-            .children(group.rows.iter().enumerate().map(|(i, row)| self.container_row(index, i, row, p, cx)))
+            .children(group.rows.iter().enumerate().map(|(i, row)| self.container_row(index, i, row, stat_widths, p, cx)))
             .into_any_element()
     }
 
@@ -456,79 +487,24 @@ impl MonitorPanel {
         let opacity = clock.fade("docker-compact-layout", crate::layout::Responsive::at(self.width).docker_compact, window, cx);
         let header = containers::header(&view, &runtime);
         let groups = containers::groups(&view, &self.data.forwards);
-        let stat = |value: String, caption: &'static str| {
-            div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(4.))
-                .child(
-                    div()
-                        .font_weight(FontWeight::BOLD)
-                        .text_size(px(16.))
-                        .line_height(px(18.))
-                        .whitespace_nowrap()
-                        .child(value),
-                )
-                .child(div().text_size(px(12.)).line_height(px(17.)).text_color(p.tx2).child(caption))
+        let stat_widths = self.container_stat_widths();
+        let engine: SharedString = header.title.clone().into();
+        let title = match runtime.kind {
+            shellmate_monitor::probe::RuntimeKind::Docker => "Docker Engine",
+            shellmate_monitor::probe::RuntimeKind::Podman => "Podman",
         };
-        let (running, total) = containers::counts(&view);
-        let prune_tip: SharedString = header.prune_tooltip.clone().into();
-        let top = div()
-            .min_w_0()
-            .w_full()
-            .flex()
-            .flex_wrap()
-            .flex_none()
-            .items_center()
-            .gap(px(18.))
-            .pl(px(18.))
-            .pr(px(14.))
-            .py(px(14.))
-            .bg(p.card)
-            .rounded(CARD_RADIUS)
-            .shadow(card_shadow(p))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(180.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        ellipsis("docker-runtime-title", header.title.clone())
-                            .font_weight(FontWeight::BOLD)
-                            .text_size(px(14.))
-                            .line_height(px(17.)),
-                    )
-                    .child(
-                        ellipsis("docker-subtitle", header.subtitle.clone())
-                            .text_size(px(12.))
-                            .line_height(px(17.))
-                            .text_color(p.tx2),
-                    ),
-            )
-            .child(stat(format!("{running} / {total} 个容器运行中"), "容器"))
-            .child(stat(header.images.clone(), "镜像"))
-            .child(stat(header.volumes.clone(), "数据卷"))
-            .child(
-                div()
-                    .id("docker-prune")
-                    .h(px(34.))
-                    .px(px(14.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(10.))
-                    .bg(p.card2)
-                    .text_size(px(12.))
-                    .line_height(px(16.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .cursor_pointer()
-                    .hover(|d| d.opacity(0.85))
-                    .tooltip(move |window, cx| Tooltip::new(prune_tip.clone()).build(window, cx))
-                    .child("清理")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(MonitorPanelEvent::PruneImages))),
-            );
+        let summary = if self.resources.page == shellmate_monitor::docker::resources::Page::Containers {
+            header.summary.clone()
+        } else if self.resources.page == shellmate_monitor::docker::resources::Page::Images {
+            view.usage.images_size.map(|size| format!("占用 {}", crate::monitor::format::decimal_size(size))).unwrap_or_default()
+        } else { String::new() };
+        let top = div().min_w_0().w_full().flex_none().flex().flex_col().gap(px(12.))
+            .px(px(16.)).py(px(12.)).bg(p.card).rounded(CARD_RADIUS).shadow(card_shadow(p))
+            .child(div().flex().flex_wrap().items_center().gap(px(12.))
+                .child(div().id("docker-runtime-title").text_size(px(14.)).font_weight(FontWeight::BOLD).child(title)
+                    .tooltip(move |window, cx| Tooltip::new(engine.clone()).build(window, cx)))
+                .when(!summary.is_empty(), |d| d.child(div().text_size(px(12.)).text_color(p.tx2).child(summary))))
+            .child(self.resource_navigation(p, cx));
 
         let error = header.error.clone().map(|why| {
             div()
@@ -557,7 +533,9 @@ impl MonitorPanel {
             .children(banner.map(|b| self.banner(&b, p, cx)))
             .children(error)
             .child(top)
-            .child(
+            .children(self.resource_task(p, cx))
+            .when(self.resources.page != shellmate_monitor::docker::resources::Page::Containers, |d| d.child(self.render_resources(stale, p, cx)))
+            .when(self.resources.page == shellmate_monitor::docker::resources::Page::Containers, |d| d.child(
                 crate::ui::scroll::page_scroll("docker-fades", div()
                     .id("docker-groups")
                     .flex_1()
@@ -569,7 +547,7 @@ impl MonitorPanel {
                     .gap(px(10.))
                     .pb(px(10.))
                     .opacity(opacity * if stale { 0.5 } else { 1. })
-                    .children(groups.iter().enumerate().map(|(i, group)| self.group_card(i, group, p, cx)))
+                    .children(groups.iter().enumerate().map(|(i, group)| self.group_card(i, group, stat_widths, p, cx)))
                     .when(groups.is_empty(), |d| {
                         d.child(
                             div()
@@ -581,7 +559,7 @@ impl MonitorPanel {
                                 .child("这台主机上还没有容器"),
                         )
                     }), &self.docker_scroll, p.win, 10.),
-            )
+            ))
             .into_any_element()
     }
 }

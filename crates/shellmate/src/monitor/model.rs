@@ -221,7 +221,6 @@ pub fn header(data: &MonitorData, page: Page, host: &str) -> HeaderView {
             chips.push(sudo_chip(probe.sudo));
             chips.push(docker_chip(probe));
             chips.push(systemd_chip(probe));
-            chips.push(Chip { text: "独立 exec 通道 · 2s".into(), tone: Tone::Plain });
         }
     }
 
@@ -266,15 +265,17 @@ fn services_badge(probe: &Probe, services: Option<&ServiceList>) -> Option<(Stri
     }
 }
 
-/// The badge of Docker: how many containers run of how many there are (`4/6`); why not, when it cannot be used.
+/// Docker only adds a navigation badge when there is a problem to investigate.
 fn docker_badge(probe: &Probe, docker: Option<&DockerView>) -> Option<(String, Tone)> {
     if !probe.can_collect() {
         return None;
     }
     if probe.usable_container_runtime().is_some() {
-        return docker.map(|view| {
-            let (running, total) = containers::counts(view);
-            (format!("{running}/{total}"), Tone::Plain)
+        return docker.and_then(|view| {
+            let problems = view.containers.iter().filter(|container| {
+                matches!(containers::status_text(container).1, Tone::Warn | Tone::Err)
+            }).count();
+            (problems > 0).then(|| (format!("{problems} 异常"), Tone::Warn))
         });
     }
     Some(match probe.containers.first().map(|c| c.access) {
@@ -926,7 +927,7 @@ mod tests {
         assert_eq!(header.meta, " · 内核 6.8.0-45-generic · 已运行 41 天 · 负载 0.42 0.38 0.31");
         assert_eq!(
             header.chips.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
-            ["sudo 免密", "docker 组", "systemd 255", "独立 exec 通道 · 2s"]
+            ["sudo 免密", "docker 组", "systemd 255"]
         );
         let badges: Vec<_> = header.tabs.iter().map(|t| (t.page, t.active, t.badge.clone())).collect();
         assert_eq!(
@@ -954,7 +955,7 @@ mod tests {
         let header = header(&alpine, Page::Overview, "x");
         assert_eq!(
             header.chips.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
-            ["sudo 需密码", "无 Docker", "无 systemd", "独立 exec 通道 · 2s"]
+            ["sudo 需密码", "无 Docker", "无 systemd"]
         );
         assert_eq!(header.tabs[2].badge, Some(("无".into(), Tone::Off)));
         assert_eq!(header.tabs[3].badge, Some(("未安装".into(), Tone::Off)));
@@ -1273,6 +1274,7 @@ mod tests {
         status: &str,
     ) -> shellmate_monitor::docker::Container {
         shellmate_monitor::docker::Container {
+            resources: None,
             id: name.into(),
             name: name.into(),
             image: "alpine".into(),
@@ -1295,6 +1297,8 @@ mod tests {
 
     fn docker_view(containers: Vec<shellmate_monitor::docker::Container>) -> DockerView {
         DockerView {
+            container_revision: 0,
+            resources: Default::default(),
             runtime: RuntimeKind::Docker,
             version: Some("29.1.3".into()),
             containers,
@@ -1305,7 +1309,7 @@ mod tests {
     }
 
     #[test]
-    fn the_badges_of_services_and_docker_count_failures_and_running_containers() {
+    fn the_badges_of_services_and_docker_keep_abnormal_states_visible() {
         use shellmate_monitor::docker::ContainerState;
         let ubuntu = ubuntu_with_everything();
         let tab = |data: &MonitorData, page: Page| {
@@ -1322,7 +1326,14 @@ mod tests {
             container("c", ContainerState::Running, "Up 1 hour"),
         ])));
         assert_eq!(tab(&data, Page::Services), Some(("2".to_string(), Tone::Plain)), "how many there are");
-        assert_eq!(tab(&data, Page::Docker), Some(("2/3".to_string(), Tone::Plain)), "running of all");
+        assert_eq!(tab(&data, Page::Docker), None, "healthy container totals belong in resource navigation");
+        let healthy = data.docker.clone();
+        data.docker = Some(Arc::new(docker_view(vec![
+            container("loop", ContainerState::Restarting, "Restarting (137) 3 seconds ago"),
+            container("failed", ContainerState::Exited, "Exited (1) 1 hour ago"),
+        ])));
+        assert_eq!(tab(&data, Page::Docker), Some(("2 异常".into(), Tone::Warn)));
+        data.docker = healthy;
         data.services = Some(Arc::new(ServiceList {
             services: vec![
                 service("a.service", "failed", "failed"),

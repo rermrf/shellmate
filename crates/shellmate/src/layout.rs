@@ -79,6 +79,9 @@ impl Responsive {
     }
 }
 
+/// Four 44 px action buttons and one 28 px delete button, with four 4 px gaps.
+pub const CONTAINER_ACTIONS_WIDTH: f32 = 220.;
+
 /// Keep short prototype port mappings inline only when their complete chips fit.
 pub fn inline_container_ports(width: f32, cpu_width: f32, memory_width: f32, labels: &[&str]) -> bool {
     if Responsive::at(width).docker_compact || labels.len() > 2 {
@@ -86,7 +89,7 @@ pub fn inline_container_ports(width: f32, cpu_width: f32, memory_width: f32, lab
     }
     let name = if width >= 1100. { 241. } else { width * 0.20 };
     let status = if width >= 1100. { 199. } else { width * 0.16 };
-    let available = (width - 40. - 8. - name - status - cpu_width - memory_width - 12. - 220. - 50.).max(0.);
+    let available = (width - 40. - 8. - name - status - cpu_width - memory_width - 12. - CONTAINER_ACTIONS_WIDTH - 50.).max(0.);
     let required = labels.iter().map(|label| label.chars().count() as f32 * 6.9 + 16.).sum::<f32>()
         + labels.len().saturating_sub(1) as f32 * 6.;
     required <= available

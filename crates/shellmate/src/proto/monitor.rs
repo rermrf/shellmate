@@ -280,6 +280,14 @@ pub fn data(scene: &str, dark: bool) -> MonitorData {
             container.mem_used = (!matches!(v["mem"].s(), "" | "—")).then(|| bytes(v["mem"].s()));
         }
     }
+    // Captured readings replace demo container IDs; keep resource endpoints in the same namespace.
+    for network in Arc::make_mut(&mut docker.resources).networks.items.iter_mut().flatten() {
+        for endpoint in network.endpoints.iter_mut().flatten() {
+            if let Some(container) = docker.containers.iter().find(|c| c.name == endpoint.name) {
+                endpoint.id = container.id.clone();
+            }
+        }
+    }
     data.docker = Some(Arc::new(docker));
     data
 }

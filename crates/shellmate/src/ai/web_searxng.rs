@@ -15,14 +15,35 @@ pub enum Auth {
     None,
     Bearer,
     Basic,
+    Header,
 }
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub base_url: String,
     pub auth: Auth,
     pub username: String,
     pub fallback: bool,
+    pub header_name: String,
+    pub language: String,
+    pub safesearch: u8,
+    pub categories: String,
+    pub timeout_secs: u64,
+}
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            base_url: String::new(),
+            auth: Auth::None,
+            username: String::new(),
+            fallback: false,
+            header_name: "X-API-Key".into(),
+            language: "all".into(),
+            safesearch: 0,
+            categories: "general".into(),
+            timeout_secs: 25,
+        }
+    }
 }
 impl Config {
     pub fn load(db: &SharedStore) -> Result<Self, String> {
@@ -57,6 +78,33 @@ impl Config {
     }
     pub fn validate(&self) -> Result<(), Error> {
         self.endpoint()?;
+        if self.language.is_empty()
+            || self.language.len() > 35
+            || !self
+                .language
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        {
+            return Err(Error::Language);
+        }
+        if self.safesearch > 2 {
+            return Err(Error::SafeSearch);
+        }
+        if !(1..=120).contains(&self.timeout_secs) {
+            return Err(Error::TimeoutRange);
+        }
+        if self.categories.len() > 200
+            || self.categories.split(',').any(|category| {
+                category.trim().is_empty()
+                    || !category
+                        .trim()
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "_-".contains(c))
+            })
+        {
+            return Err(Error::Categories);
+        }
+        self.auth_header_name()?;
         if self.auth == Auth::Basic
             && (self.username.trim().is_empty()
                 || self.username.contains(':')
@@ -75,10 +123,10 @@ impl Config {
         let identity = format!(
             "{}:{}:{}",
             self.endpoint()?,
-            if self.auth == Auth::Basic {
-                "basic"
-            } else {
-                "bearer"
+            match self.auth {
+                Auth::Basic => "basic".to_owned(),
+                Auth::Header => format!("header:{}", self.auth_header_name()?),
+                _ => "bearer".to_owned(),
             },
             if self.auth == Auth::Basic {
                 self.username.trim()
@@ -90,6 +138,31 @@ impl Config {
             "ai:web:searxng:{}:credential",
             hex::encode(Sha256::digest(identity.as_bytes()))
         )))
+    }
+    pub fn auth_header_name(&self) -> Result<reqwest::header::HeaderName, Error> {
+        if self.auth != Auth::Header {
+            return Ok(reqwest::header::AUTHORIZATION);
+        }
+        let name = reqwest::header::HeaderName::from_bytes(self.header_name.trim().as_bytes())
+            .map_err(|_| Error::Header)?;
+        if matches!(
+            name.as_str(),
+            "host"
+                | "content-length"
+                | "transfer-encoding"
+                | "connection"
+                | "proxy-authorization"
+                | "proxy-connection"
+                | "content-type"
+                | "accept"
+                | "cookie"
+                | "upgrade"
+                | "te"
+                | "trailer"
+        ) {
+            return Err(Error::Header);
+        }
+        Ok(name)
     }
     pub fn authorization(&self, secret: Option<&str>) -> Result<Option<HeaderValue>, Error> {
         self.validate()?;
@@ -106,6 +179,7 @@ impl Config {
                     base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
                 )
             }
+            Auth::Header => secret.to_string(),
             Auth::None => unreachable!(),
         });
         let mut value = HeaderValue::from_str(&value).map_err(|_| Error::Credential)?;
@@ -117,6 +191,13 @@ impl Config {
         let mut config = self.clone();
         config.base_url = self.endpoint().map_err(|e| e.to_string())?.to_string();
         config.username = config.username.trim().into();
+        config.header_name = config.header_name.trim().into();
+        config.categories = config
+            .categories
+            .split(',')
+            .map(str::trim)
+            .collect::<Vec<_>>()
+            .join(",");
         db.borrow_mut()
             .set_setting(CONFIG, &serde_json::to_string(&config).unwrap())
             .map_err(|_| "SearXNG 配置保存失败".into())
@@ -124,6 +205,16 @@ impl Config {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
+    #[error("请输入有效的鉴权请求头名称，例如 X-API-Key；不能覆盖连接和正文相关请求头")]
+    Header,
+    #[error("语言需为 all 或语言代码，例如 zh-CN、en-US")]
+    Language,
+    #[error("安全搜索需为 0、1 或 2")]
+    SafeSearch,
+    #[error("搜索类别使用逗号分隔，例如 general,news；只允许字母、数字、下划线和连字符")]
+    Categories,
+    #[error("超时需为 1–120 秒")]
+    TimeoutRange,
     #[error("请填写完整的 SearXNG HTTP(S) 实例地址，不包含查询参数或登录凭据")]
     Address,
     #[error("请填写有效的实例用户名，不能包含冒号或控制字符")]
@@ -162,20 +253,32 @@ pub(super) async fn request(
     args: &Search,
     auth: Option<HeaderValue>,
 ) -> Result<Response, Error> {
+    config.validate()?;
     let mut url = config.endpoint()?;
     let query = super::domain_query(args);
     // POST avoids putting queries in reverse-proxy URL access logs. Form data
     // is SearXNG's documented POST format (not a JSON request body).
     url.query_pairs_mut()
         .append_pair("q", &query)
-        .append_pair("format", "json");
+        .append_pair("format", "json")
+        .append_pair("language", &config.language)
+        .append_pair("safesearch", &config.safesearch.to_string())
+        .append_pair(
+            "categories",
+            &config
+                .categories
+                .split(',')
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .join(","),
+        );
     let body = url.query().unwrap().to_owned();
     url.set_query(None);
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(8))
-        .timeout(Duration::from_secs(25))
+        .connect_timeout(Duration::from_secs(config.timeout_secs.min(8)))
+        .timeout(Duration::from_secs(config.timeout_secs))
         .user_agent("Shellmate (SearXNG search)")
         .build()
         .map_err(|_| Error::Network)?;
@@ -185,7 +288,7 @@ pub(super) async fn request(
         .header("Content-Type", "application/x-www-form-urlencoded")
         .body(body);
     if let Some(auth) = auth {
-        request = request.header("Authorization", auth);
+        request = request.header(config.auth_header_name()?, auth);
     }
     let mut response = request.send().await.map_err(network_error)?;
     let status = response.status().as_u16();
@@ -299,9 +402,13 @@ pub async fn test(
         .await
         .map_err(|e| e.to_string())?;
     let page = parse(response, &args).map_err(|e| e.to_string())?;
-    Ok(match page.note {
-        Some(_) => "连接成功，JSON 接口可用；部分搜索引擎未响应".into(),
-        None if page.results.is_empty() => "连接成功，JSON 接口可用，本次测试未返回结果".into(),
-        None => "连接成功，JSON 搜索接口可用".into(),
-    })
+    Ok(format!(
+        "连接成功 · 返回 {} 条结果{}",
+        page.results.len(),
+        if page.note.is_some() {
+            "，部分搜索引擎未响应"
+        } else {
+            ""
+        }
+    ))
 }

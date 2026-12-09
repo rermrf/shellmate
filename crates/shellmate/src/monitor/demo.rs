@@ -322,6 +322,7 @@ fn container(
     ip: &str,
 ) -> Container {
     Container {
+        resources: None,
         id: format!("{name}-id"),
         name: name.into(),
         image: image.into(),
@@ -419,14 +420,46 @@ pub fn containers() -> DockerView {
         None,
         "",
     );
+    let mut items = vec![old, web, cache, worker, grafana, prometheus];
+    let resources = resource_fixtures(&mut items);
     DockerView {
+        container_revision: 0,
+        resources: Arc::new(resources),
         runtime: RuntimeKind::Docker,
         version: Some("27.3.1".into()),
-        containers: vec![old, web, cache, worker, grafana, prometheus],
+        containers: items,
         usage: Usage { images: Some(14), images_size: Some(3_200_000_000), volumes: Some(6) },
         dangling: Dangling { count: 4, bytes: 1_240_000_000 },
         error: None,
     }
+}
+
+/// Resource fixtures share IDs with both running and stopped containers.
+fn resource_fixtures(containers: &mut [Container]) -> shellmate_monitor::docker::resources::Resources {
+    use shellmate_monitor::docker::resources::*;
+    let mut images = std::collections::BTreeMap::new();
+    for (index, container) in containers.iter_mut().enumerate() {
+        let id = format!("sha256:{:064x}", index + 1);
+        images.insert(container.image.clone(), Image { id: id.clone(), tags: vec![container.image.clone()], digests: vec![], created: "2026-12-08T10:24:00Z".into(), size: Some(180 * MIB), platform: "linux/arm64".into() });
+        container.resources = Some(ContainerResources { image_id: id, networks: Some(container.networks.iter().map(|n| n.name.clone()).collect()), mounts: if container.name == "old-api" { vec![Mount { kind: "volume".into(), name: "app-data".into(), source: "/var/lib/docker/volumes/app-data/_data".into(), destination: "/app/data".into(), writable: true }] } else { vec![] } });
+    }
+    let mut items = images.into_values().collect::<Vec<_>>();
+    items.insert(0, Image { id: format!("sha256:{:064x}", 123456), tags: vec!["registry.example.com/team/app:latest".into(), "registry.example.com/team/app:v2.4.0".into()], digests: vec![format!("registry.example.com/team/app@sha256:{:064x}", 123456)], created: "2026-12-09T08:30:12Z".into(), size: Some(420 * MIB), platform: "linux/arm64".into() });
+    items.push(Image { id: format!("sha256:{:064x}", 99999), created: "2026-12-01T00:00:00Z".into(), size: Some(84 * MIB), platform: "linux/arm64".into(), ..Default::default() });
+    let volumes = ["app-data", "cache-data", "unused-backup"].into_iter().map(|name| Volume { name: name.into(), driver: "local".into(), created: "2026-12-01T10:00:00Z".into(), mountpoint: format!("/var/lib/docker/volumes/{name}/_data"), scope: "local".into(), labels: [("com.docker.compose.project".into(), "app".into())].into() }).collect();
+    for container in containers.iter_mut() {
+        if matches!(container.name.as_str(), "app" | "old-api") {
+            container.resources.as_mut().unwrap().networks.as_mut().unwrap().push("app-network".into());
+            container.networks.push(ContainerNetwork { name: "app-network".into(), ip: if container.state.is_running() { "172.28.0.2".into() } else { String::new() } });
+        }
+    }
+    let networks = vec![
+        Network { id: format!("{:064x}", 101), name: "app-network".into(), driver: "bridge".into(), scope: "local".into(), created: "2026-12-09T08:30:12Z".into(), ipam_driver: "default".into(), subnets: vec![Subnet { subnet: "172.28.0.0/16".into(), gateway: "172.28.0.1".into(), ..Default::default() }, Subnet { subnet: "fd12:3456:789a:1::/64".into(), gateway: "fd12:3456:789a:1::1".into(), ..Default::default() }], endpoints: Some(containers.iter().find(|c| c.name == "app").map(|c| Endpoint { id: c.id.clone(), name: c.name.clone(), ipv4: "172.28.0.2/16".into(), ipv6: "fd12:3456:789a:1::2/64".into() }).into_iter().collect()), ipv6: true, labels: [("com.docker.compose.project".into(), "app".into())].into(), ..Default::default() },
+        Network { id: format!("{:064x}", 102), name: "bridge".into(), driver: "bridge".into(), scope: "local".into(), ipam_driver: "default".into(), subnets: vec![Subnet { subnet: "172.17.0.0/16".into(), gateway: "172.17.0.1".into(), ..Default::default() }], endpoints: Some(containers.iter().filter(|c| c.state.is_running()).map(|c| Endpoint { id: c.id.clone(), name: c.name.clone(), ipv4: c.networks.first().map(|n| format!("{}/16", n.ip)).unwrap_or_default(), ipv6: String::new() }).collect()), ..Default::default() },
+        Network { id: format!("{:064x}", 103), name: "host".into(), driver: "host".into(), scope: "local".into(), endpoints: Some(vec![]), ..Default::default() },
+        Network { id: format!("{:064x}", 104), name: "none".into(), driver: "null".into(), scope: "local".into(), endpoints: Some(vec![]), ..Default::default() },
+    ];
+    Resources { images: Inventory { items: Some(items), error: None }, volumes: Inventory { items: Some(volumes), error: None }, networks: Inventory { items: Some(networks), error: None } }
 }
 
 fn quiet_containers() -> DockerView {

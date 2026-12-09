@@ -1,6 +1,8 @@
 //! Each tab owns its panel; tabs share a monitor per SSH group or per local machine in the workspace.
 //! Only the active tab supplies focus. Its monitor continues sampling for 60 seconds after it leaves.
 
+pub(super) mod container_actions;
+
 use gpui::component::WindowExt as _;
 use gpui::component::notification::Notification;
 use gpui::{AppContext as _, Context, Entity, Subscription, Window};
@@ -93,7 +95,7 @@ impl Workspace {
                 }
             }
         });
-        let backend = Some(GroupMonitor { monitor, pending: Default::default(), _task: Some(task) });
+        let backend = Some(GroupMonitor { monitor, pending: Default::default(), containers: Default::default(), _task: Some(task) });
         match owner {
             Owner::Local => *self.hub.local_monitor.borrow_mut() = backend,
             Owner::Ssh(id) => if let Some(mut group) = self.group_mut(id) { group.monitor = backend; },
@@ -122,7 +124,7 @@ impl Workspace {
         let showing = |w: &Self| {
             if w.hidden { return None; }
             let tab = w.active.and_then(|ix| w.sessions.get(ix))?;
-            (tab.panel == Panel::Monitor).then_some((tab.monitor_owner()?, tab.monitor.as_ref()?.page))
+            (tab.panel == Panel::Monitor).then_some((tab.monitor_owner()?, tab.monitor.as_ref()?.panel.read(cx).monitor_focus()))
         };
         let peers: Vec<_> = self.peers(super::Route::All,cx).into_iter().filter_map(|e| e.workspace.upgrade()).collect();
         let all_hidden = self.hidden && peers.iter().all(|w| w.read(cx).hidden);
@@ -144,13 +146,7 @@ impl Workspace {
                 if here.is_none() { monitor.monitor.set_active(false); }
                 if owner == Owner::Local && here.is_none() { monitor.monitor.set_focus(Focus::Overview); }
                 if let Some((_, page)) = here {
-                    monitor.monitor.set_focus(match page {
-                        Page::Overview => Focus::Overview,
-                        Page::Processes => Focus::Processes,
-                        Page::Ports => Focus::Ports,
-                        Page::Services => Focus::Services,
-                        Page::Docker => Focus::Docker,
-                    });
+                    monitor.monitor.set_focus(page);
                     monitor.monitor.set_active(true);
                 }
             }
@@ -230,8 +226,9 @@ impl Workspace {
             .filter(|s| s.monitor_owner() == Some(owner))
             .filter_map(|s| s.monitor.as_ref().map(|tab| tab.panel.clone()))
             .collect();
+        let busy = self.backend(owner).map(|b| b.containers.busy.clone()).unwrap_or_default();
         for panel in panels {
-            panel.update(cx, |panel, cx| panel.set_data(data.clone(), cx));
+            panel.update(cx, |panel, cx| { panel.set_container_busy(busy.clone(), cx); panel.set_data(data.clone(), cx); });
         }
     }
 
@@ -247,6 +244,8 @@ impl Workspace {
         let data = self.monitor_data(owner);
         let monitor = self.backend(owner).map(|m| m.monitor.clone());
         let panel = cx.new(|cx| MonitorPanel::new(host.to_owned(), data, monitor, window, cx));
+        let busy = self.backend(owner).map(|b| b.containers.busy.clone()).unwrap_or_default();
+        panel.update(cx, |panel, cx| panel.set_container_busy(busy, cx));
         let subscription = Self::bind_monitor(session_id, &panel, window, cx);
         self.sessions[ix].monitor = Some(MonitorTab { panel, page: Page::Overview, _subscription: Some(subscription) });
         true
@@ -349,10 +348,12 @@ impl Workspace {
                 }
                 self.sync_monitor_activity(cx);
             }
+            MonitorPanelEvent::DockerPageChanged => self.sync_monitor_activity(cx),
             MonitorPanelEvent::Service(action, unit) => self.run_service_action(session_id, *action, unit, window, cx),
             MonitorPanelEvent::Container(action, name) => {
                 self.run_container_action(session_id, *action, name, window, cx)
             }
+            MonitorPanelEvent::ContainerGroup(action, name) => self.request_container_actions(session_id, *action, name, true, window, cx),
             MonitorPanelEvent::ContainerTerminal(name) => self.open_container_terminal(session_id, name, window, cx),
             MonitorPanelEvent::PruneImages => self.run_prune(session_id, window, cx),
             MonitorPanelEvent::ForwardPort(target) => {
@@ -475,13 +476,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((probe, runtime, container)) = self.container_context(session_id, name) else {
-            return self.toast(Notification::warning(format!("容器 {name} 已经不存在")), window, cx);
-        };
-        let Some(planned) = containers::plan(action, &container, &runtime, &probe) else {
-            return self.toast(Notification::warning("请先停止容器再删除"), window, cx);
-        };
-        self.run_planned(session_id, planned, Some(Topic::Docker), window, cx);
+        self.request_container_actions(session_id, action, name, false, window, cx);
     }
 
     /// 终端 on a container.

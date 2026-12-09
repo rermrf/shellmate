@@ -22,47 +22,46 @@ pub fn engine_title(runtime: &ContainerRuntime) -> String {
     }
 }
 
-/// The line under the title: how the tool is asked, and that events come in by themselves.
-pub fn engine_subtitle(runtime: &ContainerRuntime) -> String {
-    let tool = runtime.kind.command();
-    match runtime.access {
-        ContainerAccess::Sudo => format!("经 sudo {tool} 命令 · 事件实时推送"),
-        _ => format!("经 {tool} 命令 · 事件实时推送"),
-    }
-}
-
 /// The header card of the page.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     /// `Docker Engine 29.1.3`
     pub title: String,
-    /// `经 docker 命令 · 事件实时推送`
-    pub subtitle: String,
-    /// `4 / 6 个容器运行中`
+    /// Counts by state, without repeating the resource tab total.
     pub summary: String,
-    /// `14 · 3.2 GB` and the caption `镜像`.
-    pub images: String,
-    /// `6` and the caption `数据卷`.
-    pub volumes: String,
     /// Why the 清理 button says what it says.
     pub prune_tooltip: String,
     /// Something went wrong the last time the containers were asked: the reason.
     pub error: Option<String>,
 }
 
-/// How many containers run, and how many there are.
-pub fn counts(view: &DockerView) -> (usize, usize) {
-    (view.containers.iter().filter(|c| c.state == ContainerState::Running).count(), view.containers.len())
+/// A compact, mutually exclusive summary of container states.
+pub fn state_summary(view: &DockerView) -> String {
+    let mut counts = [0usize; 7];
+    for container in &view.containers {
+        let index = if container.is_restart_looping() {
+            1
+        } else {
+            match container.state {
+                ContainerState::Running => 0,
+                ContainerState::Restarting => 1,
+                ContainerState::Exited => 2,
+                ContainerState::Created => 3,
+                ContainerState::Paused => 4,
+                ContainerState::Dead => 5,
+                ContainerState::Other(_) => 6,
+            }
+        };
+        counts[index] += 1;
+    }
+    counts.into_iter().zip(["运行中", "重启中", "已停止", "待启动", "已暂停", "异常", "其他状态"])
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, label)| format!("{count} 个{label}"))
+        .collect::<Vec<_>>().join(" · ")
 }
 
 /// The header of `view`.
 pub fn header(view: &DockerView, runtime: &ContainerRuntime) -> Header {
-    let (running, total) = counts(view);
-    let images = match (view.usage.images, view.usage.images_size) {
-        (Some(count), Some(size)) => format!("{count} · {}", format::decimal_size(size)),
-        (Some(count), None) => count.to_string(),
-        _ => "—".into(),
-    };
     let prune_tooltip = if view.dangling.count == 0 {
         "没有悬空镜像可清理".to_string()
     } else {
@@ -70,10 +69,7 @@ pub fn header(view: &DockerView, runtime: &ContainerRuntime) -> Header {
     };
     Header {
         title: engine_title(runtime),
-        subtitle: engine_subtitle(runtime),
-        summary: format!("{running} / {total} 个容器运行中"),
-        images,
-        volumes: view.usage.volumes.map_or_else(|| "—".into(), |count| count.to_string()),
+        summary: state_summary(view),
         prune_tooltip,
         error: view.error.clone(),
     }
@@ -120,6 +116,25 @@ pub fn translate_status(status: &str) -> String {
                 out.push(format!("1 {}", unit(u).expect("checked")));
                 i += 2;
             }
+            ("up", _) => {
+                out.push("运行".into());
+                i += 1;
+            }
+            ("exited", _) => {
+                out.push("已停止".into());
+                i += 1;
+                if let Some(code) = words.get(i).and_then(|word| word.strip_prefix('(')).and_then(|word| word.strip_suffix(')')) {
+                    if code != "0" { out.push(format!("（退出码 {code}）")); }
+                    i += 1;
+                }
+            }
+            ("restarting", _) => { out.push("重启中".into()); i += 1; }
+            ("created", _) => { out.push("待启动".into()); i += 1; }
+            ("dead", _) => { out.push("异常".into()); i += 1; }
+            ("paused" | "(paused)", _) => { out.push("（已暂停）".into()); i += 1; }
+            ("(healthy)", _) => { out.push("（健康）".into()); i += 1; }
+            ("(unhealthy)", _) => { out.push("（健康检查失败）".into()); i += 1; }
+            ("(health:", Some("starting)")) => { out.push("（健康检查中）".into()); i += 2; }
             ("ago", _) => {
                 out.push("前".into());
                 i += 1;
@@ -134,20 +149,28 @@ pub fn translate_status(status: &str) -> String {
     out.join(" ").replace(" 前", "前")
 }
 
-/// What the status column says and how loud: `Up 11 小时`, `重启中 · 第 6 次 · OOMKilled`, `Exited (0) 2 周前`.
+/// Readable status; abnormal exits and health failures remain visible.
 pub fn status_text(container: &Container) -> (String, Tone) {
     if container.is_restart_looping() {
         let mut text = "重启中".to_string();
         if container.restart_count > 0 {
-            text += &format!(" · 第 {} 次", container.restart_count);
+            text += &format!(" · {} 次", container.restart_count);
         }
         if container.oom_killed {
-            text += " · OOMKilled";
+            text += " · 内存不足";
         }
         return (text, Tone::Warn);
     }
-    let text = translate_status(&container.status);
-    (if text.is_empty() { "—".into() } else { text }, Tone::Plain)
+    let mut text = translate_status(&container.status);
+    if container.oom_killed { text += " · 内存不足"; }
+    let failed_exit = container.status.strip_prefix("Exited (")
+        .and_then(|s| s.split_once(')')).is_some_and(|(code, _)| code != "0");
+    let tone = if container.oom_killed || failed_exit || container.state == ContainerState::Dead {
+        Tone::Err
+    } else if container.status.contains("(unhealthy)") {
+        Tone::Warn
+    } else { Tone::Plain };
+    (if text.is_empty() { "—".into() } else { text }, tone)
 }
 
 /// The dot before the name.
@@ -237,6 +260,8 @@ pub fn existing_forward<'a>(forwards: &'a [ForwardInfo], target: &ForwardTarget)
 pub struct PortChip {
     /// `127.0.0.1:3000→3000`, `6379/tcp`, with `✓ ` in front when a forward to it exists.
     pub label: String,
+    /// Published on the host, rather than exposed only inside the container network.
+    pub published: bool,
     /// A forward to it exists.
     pub forwarded: bool,
     /// Where a click goes, or why it cannot.
@@ -264,6 +289,7 @@ fn port_chips(container: &Container, forwards: &[ForwardInfo]) -> Vec<PortChip> 
             };
             PortChip {
                 label: format!("{}{}", if existing.is_some() { "✓ " } else { "" }, port.label()),
+                published: port.host_port.is_some(),
                 forwarded: existing.is_some(),
                 target,
                 tooltip,
@@ -302,7 +328,7 @@ pub struct ContainerRow {
     pub image: String,
     /// The dot.
     pub dot: Tone,
-    /// `Up 11 小时`, …
+    /// `运行 11 小时`, …
     pub status: String,
     /// How loud the status is.
     pub status_tone: Tone,
@@ -320,23 +346,21 @@ pub struct ContainerRow {
     pub can_stop: bool,
     /// 删除 can be pressed (only for a container that is not running).
     pub can_remove: bool,
-    /// `重启` for a container that runs, `启动` for one that does not.
-    pub run_label: &'static str,
 }
 
 /// A compose project (or the containers that belong to none).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
-    /// The project name, or `其他`.
+    /// The project name, or `独立容器`.
     pub name: String,
-    /// `compose · /srv/app/docker-compose.yml`, or `docker run · 独立容器`.
+    /// Compose metadata shown on hover; empty for independent containers.
     pub subtitle: String,
     /// The containers.
     pub rows: Vec<ContainerRow>,
 }
 
 /// The name of the group of containers that belong to no compose project.
-pub const OTHERS: &str = "其他";
+pub const OTHERS: &str = "独立容器";
 
 /// The containers of `view` by compose project (alphabetical), the ones without a project last.
 pub fn groups(view: &DockerView, forwards: &[ForwardInfo]) -> Vec<Group> {
@@ -360,7 +384,7 @@ pub fn groups(view: &DockerView, forwards: &[ForwardInfo]) -> Vec<Group> {
                         None => "compose".to_string(),
                     }
                 }
-                None => "docker run · 独立容器".to_string(),
+                None => String::new(),
             };
             Group {
                 name: project.map_or_else(|| OTHERS.to_string(), str::to_string),
@@ -387,7 +411,6 @@ fn row(container: &Container, forwards: &[ForwardInfo]) -> ContainerRow {
         can_exec: container.state == ContainerState::Running,
         can_stop: running,
         can_remove: !running,
-        run_label: if running { "重启" } else { "启动" },
     }
 }
 
@@ -525,6 +548,7 @@ mod tests {
 
     fn container(name: &str, project: Option<&str>, state: ContainerState, status: &str) -> Container {
         Container {
+            resources: None,
             id: format!("{name}-id"),
             name: name.into(),
             image: "nginx:alpine".into(),
@@ -551,6 +575,8 @@ mod tests {
 
     fn view(containers: Vec<Container>) -> DockerView {
         DockerView {
+            container_revision: 0,
+            resources: Default::default(),
             runtime: RuntimeKind::Docker,
             version: Some("27.3.1".into()),
             containers,
@@ -561,21 +587,21 @@ mod tests {
     }
 
     #[test]
-    fn docker_says_its_status_in_english() {
-        assert_eq!(translate_status("Up 11 hours"), "Up 11 小时");
-        assert_eq!(translate_status("Up 6 days"), "Up 6 天");
-        assert_eq!(translate_status("Up About a minute (healthy)"), "Up 约 1 分钟 (healthy)");
-        assert_eq!(translate_status("Up About an hour"), "Up 约 1 小时");
-        assert_eq!(translate_status("Up Less than a second"), "Up 不到 1 秒");
-        assert_eq!(translate_status("Up 3 seconds"), "Up 3 秒");
-        assert_eq!(translate_status("Exited (0) 2 weeks ago"), "Exited (0) 2 周前");
-        assert_eq!(translate_status("Exited (137) 3 minutes ago"), "Exited (137) 3 分钟前");
-        assert_eq!(translate_status("Exited (1) About an hour ago"), "Exited (1) 约 1 小时前");
-        assert_eq!(translate_status("Restarting (137) Less than a second ago"), "Restarting (137) 不到 1 秒前");
-        assert_eq!(translate_status("Created"), "Created");
-        assert_eq!(translate_status("Up 2 months (unhealthy)"), "Up 2 个月 (unhealthy)");
+    fn docker_statuses_read_naturally_and_keep_failures() {
+        assert_eq!(translate_status("Up 11 hours"), "运行 11 小时");
+        assert_eq!(translate_status("Up 6 days"), "运行 6 天");
+        assert_eq!(translate_status("Up About a minute (healthy)"), "运行 约 1 分钟 （健康）");
+        assert_eq!(translate_status("Up About an hour"), "运行 约 1 小时");
+        assert_eq!(translate_status("Up Less than a second"), "运行 不到 1 秒");
+        assert_eq!(translate_status("Up 3 seconds"), "运行 3 秒");
+        assert_eq!(translate_status("Exited (0) 2 weeks ago"), "已停止 2 周前");
+        assert_eq!(translate_status("Exited (137) 3 minutes ago"), "已停止 （退出码 137） 3 分钟前");
+        assert_eq!(translate_status("Exited (1) About an hour ago"), "已停止 （退出码 1） 约 1 小时前");
+        assert_eq!(translate_status("Restarting (137) Less than a second ago"), "重启中 (137) 不到 1 秒前");
+        assert_eq!(translate_status("Created"), "待启动");
+        assert_eq!(translate_status("Up 2 months (unhealthy)"), "运行 2 个月 （健康检查失败）");
         assert_eq!(translate_status(""), "");
-        assert_eq!(translate_status("Up an hour"), "Up 1 小时");
+        assert_eq!(translate_status("Up an hour"), "运行 1 小时");
     }
 
     #[test]
@@ -584,16 +610,32 @@ mod tests {
         oomer.restart_count = 6;
         oomer.oom_killed = true;
         oomer.restarting = true;
-        assert_eq!(status_text(&oomer), ("重启中 · 第 6 次 · OOMKilled".to_string(), Tone::Warn));
+        assert_eq!(status_text(&oomer), ("重启中 · 6 次 · 内存不足".to_string(), Tone::Warn));
         assert_eq!(dot_tone(&oomer), Tone::Warn);
         oomer.oom_killed = false;
-        assert_eq!(status_text(&oomer).0, "重启中 · 第 6 次");
+        assert_eq!(status_text(&oomer).0, "重启中 · 6 次");
         oomer.restart_count = 0;
         assert_eq!(status_text(&oomer).0, "重启中");
         let up = container("app", Some("app"), ContainerState::Running, "Up 11 hours");
-        assert_eq!((status_text(&up), dot_tone(&up)), (("Up 11 小时".to_string(), Tone::Plain), Tone::Ok));
+        assert_eq!((status_text(&up), dot_tone(&up)), (("运行 11 小时".to_string(), Tone::Plain), Tone::Ok));
         let exited = container("old", None, ContainerState::Exited, "Exited (0) 2 weeks ago");
-        assert_eq!((status_text(&exited).0.as_str(), dot_tone(&exited)), ("Exited (0) 2 周前", Tone::Off));
+        assert_eq!((status_text(&exited).0.as_str(), dot_tone(&exited)), ("已停止 2 周前", Tone::Off));
+    }
+
+    #[test]
+    fn compact_statuses_preserve_failure_and_paused_information() {
+        let failed = container("failed", None, ContainerState::Exited, "Exited (137) 3 minutes ago");
+        assert_eq!(status_text(&failed), ("已停止 （退出码 137） 3 分钟前".into(), Tone::Err));
+        let unhealthy = container("sick", None, ContainerState::Running, "Up 2 hours (unhealthy)");
+        assert_eq!(status_text(&unhealthy), ("运行 2 小时 （健康检查失败）".into(), Tone::Warn));
+        let paused = container("paused", None, ContainerState::Paused, "Up 1 hour (Paused)");
+        assert_eq!(status_text(&paused).0, "运行 1 小时 （已暂停）");
+        let mut restarting = container("loop", None, ContainerState::Running, "Up 2 seconds");
+        restarting.up_secs = Some(2);
+        restarting.restart_count = 6;
+        let summary = state_summary(&view(vec![failed, unhealthy, paused, restarting]));
+        assert_eq!(summary, "1 个运行中 · 1 个重启中 · 1 个已停止 · 1 个已暂停");
+        assert_eq!(state_summary(&view(Vec::new())), "");
     }
 
     #[test]
@@ -628,14 +670,11 @@ mod tests {
         ]);
         let h = header(&v, &runtime(ContainerAccess::User));
         assert_eq!(h.title, "Docker Engine 27.3.1");
-        assert_eq!(h.subtitle, "经 docker 命令 · 事件实时推送");
-        assert_eq!(h.summary, "1 / 2 个容器运行中");
-        assert_eq!((h.images.as_str(), h.volumes.as_str()), ("14 · 3.2 GB", "6"));
+        assert_eq!(h.summary, "1 个运行中 · 1 个已停止");
         assert_eq!(h.prune_tooltip, "清理 4 个悬空镜像，可回收 1.2 GB");
-        assert_eq!(header(&v, &runtime(ContainerAccess::Sudo)).subtitle, "经 sudo docker 命令 · 事件实时推送");
         let empty = DockerView { usage: Usage::default(), dangling: Dangling::default(), ..v };
         let h = header(&empty, &runtime(ContainerAccess::User));
-        assert_eq!((h.images.as_str(), h.volumes.as_str(), h.prune_tooltip.as_str()), ("—", "—", "没有悬空镜像可清理"));
+        assert_eq!(h.prune_tooltip, "没有悬空镜像可清理");
         let podman = ContainerRuntime { kind: RuntimeKind::Podman, ..runtime(ContainerAccess::User) };
         assert_eq!(header(&empty, &podman).title, "Podman 27.3.1");
     }
@@ -649,9 +688,9 @@ mod tests {
             container("app", Some("app"), ContainerState::Running, "Up 11 hours"),
         ]);
         let groups = groups(&v, &[]);
-        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["app", "monitoring", "其他"]);
+        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["app", "monitoring", "独立容器"]);
         assert_eq!(groups[0].subtitle, "compose · /srv/app/docker-compose.yml");
-        assert_eq!(groups[2].subtitle, "docker run · 独立容器");
+        assert_eq!(groups[2].subtitle, "");
         assert_eq!(groups[0].rows.len(), 2);
         let mut with_two_files = container("x", Some("multi"), ContainerState::Running, "Up 1 hour");
         with_two_files.config_files = Some("/a/compose.yml,/a/override.yml".into());
@@ -672,9 +711,9 @@ mod tests {
         let rows = &groups(&v, &[])[0].rows;
         let by = |name: &str| rows.iter().find(|r| r.name == name).unwrap();
         let up = by("up");
-        assert!((up.can_exec, up.can_stop, up.can_remove, up.run_label) == (true, true, false, "重启"));
+        assert!((up.can_exec, up.can_stop, up.can_remove) == (true, true, false));
         let old = by("old");
-        assert!((old.can_exec, old.can_stop, old.can_remove, old.run_label) == (false, false, true, "启动"));
+        assert!((old.can_exec, old.can_stop, old.can_remove) == (false, false, true));
         let looping = by("loop");
         assert!(
             (looping.can_exec, looping.can_stop, looping.can_remove) == (false, true, false),
@@ -761,7 +800,7 @@ mod tests {
         assert_eq!(stop.run, Run::Exec { line: "docker stop shop-web".into(), done: "已停止" });
         let confirm = stop.confirm.unwrap();
         assert_eq!((confirm.title.as_str(), confirm.label), ("停止容器 shop-web？", "停止容器"));
-        assert_eq!(confirm.text, "nginx:alpine · Up 2 小时\n容器内正在处理的请求会中断。");
+        assert_eq!(confirm.text, "nginx:alpine · 运行 2 小时\n容器内正在处理的请求会中断。");
         // Only sudo gets the tool through: with `sudo -n`.
         let only_sudo = runtime(ContainerAccess::Sudo);
         assert_eq!(

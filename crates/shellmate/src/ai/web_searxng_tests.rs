@@ -351,6 +351,7 @@ async fn searxng_wire_uses_post_form_and_independent_sensitive_auth() {
             auth,
             username: "user".into(),
             fallback: false,
+            ..Default::default()
         };
         let mut a = args();
         a.include_domains = vec!["example.com".into()];
@@ -414,7 +415,12 @@ async fn searxng_connection_test_checks_json_without_fallback_or_persistence() {
         let result = searxng::test(c, None).await;
         assert_eq!(result.is_ok(), expected);
         let request = task.await.unwrap();
-        assert!(request.ends_with("q=SearXNG&format=json"));
+        let (_, body) = request.split_once("\r\n\r\n").unwrap();
+        let url = reqwest::Url::parse(&format!("http://localhost/?{body}")).unwrap();
+        let params: std::collections::HashMap<_, _> = url.query_pairs().collect();
+        assert_eq!(params["q"], "SearXNG");
+        assert_eq!(params["format"], "json");
+        assert_eq!(params["categories"], "general");
     }
 }
 
@@ -502,4 +508,149 @@ async fn searxng_stop_reply_cancels_instance_request_and_releases_slot() {
     assert!(result.is_error && result.inline.contains("已取消"));
     assert_eq!(active.load(Ordering::SeqCst), 0);
     assert_eq!(service.slots.available_permits(), 3);
+}
+
+#[test]
+fn advanced_defaults_validate_and_keep_existing_credentials() {
+    let legacy: Config = serde_json::from_str(
+        r#"{"base_url":"https://search.example.com","auth":"bearer","fallback":true}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy.timeout_secs, 25);
+    assert_eq!(legacy.language, "all");
+    assert_eq!(legacy.categories, "general");
+    let account = legacy.account().unwrap();
+    let mut advanced = legacy.clone();
+    advanced.language = "zh-CN".into();
+    advanced.safesearch = 2;
+    advanced.categories = "general, news,it".into();
+    advanced.timeout_secs = 90;
+    assert_eq!(
+        advanced.account().unwrap(),
+        account,
+        "query preferences preserve stored credentials"
+    );
+    for timeout in [0, 121] {
+        advanced.timeout_secs = timeout;
+        assert_eq!(advanced.validate(), Err(Error::TimeoutRange));
+    }
+    advanced.timeout_secs = 25;
+    advanced.language = "bad\ncode".into();
+    assert_eq!(advanced.validate(), Err(Error::Language));
+    advanced.language = "all".into();
+    advanced.categories = "general,,news".into();
+    assert_eq!(advanced.validate(), Err(Error::Categories));
+    advanced.categories = "general".into();
+    advanced.safesearch = 3;
+    assert_eq!(advanced.validate(), Err(Error::SafeSearch));
+}
+
+#[tokio::test]
+async fn custom_header_and_query_options_reach_the_instance_and_secrets_stay_out_of_config() {
+    let (base, wire) = server(reply(200, r#"{"results":[]}"#)).await;
+    let mut config = Config {
+        base_url: format!("{base}/searxng"),
+        auth: Auth::Header,
+        header_name: "X-API-Key".into(),
+        language: "zh-CN".into(),
+        categories: "general, news".into(),
+        safesearch: 2,
+        timeout_secs: 45,
+        ..Default::default()
+    };
+    let auth = config.authorization(Some("fixture-header-secret")).unwrap();
+    assert!(auth.as_ref().unwrap().is_sensitive());
+    searxng::request(&config, &args(), auth).await.unwrap();
+    let request = wire.await.unwrap();
+    let (headers, body) = request.split_once("\r\n\r\n").unwrap();
+    assert!(headers.contains("x-api-key: fixture-header-secret"));
+    assert!(!headers.contains("authorization:"));
+    let url = reqwest::Url::parse(&format!("http://localhost/?{body}")).unwrap();
+    let fields: std::collections::HashMap<_, _> = url.query_pairs().collect();
+    assert_eq!(fields["language"], "zh-CN");
+    assert_eq!(fields["safesearch"], "2");
+    assert_eq!(fields["categories"], "general,news");
+    let account = config.account().unwrap();
+    config.header_name = "x-api-key".into();
+    assert_eq!(config.account().unwrap(), account);
+    config.header_name = "X-Other-Key".into();
+    assert_ne!(config.account().unwrap(), account);
+    assert!(
+        !serde_json::to_string(&config)
+            .unwrap()
+            .contains("fixture-header-secret")
+    );
+    for forbidden in ["Host", "Content-Length", "Cookie", "bad\nname"] {
+        config.header_name = forbidden.into();
+        assert_eq!(config.validate(), Err(Error::Header));
+    }
+}
+
+#[tokio::test]
+async fn advanced_query_changes_invalidate_search_cache() {
+    let (service, mock) = fixture(
+        (0..3)
+            .map(|_| response(200, r#"{"results":[]}"#, "application/json"))
+            .collect(),
+    );
+    let mut c = config();
+    select(&service, &c);
+    service.execute(search()).await.unwrap();
+    c.language = "zh-CN".into();
+    select(&service, &c);
+    service.execute(search()).await.unwrap();
+    c.safesearch = 2;
+    select(&service, &c);
+    service.execute(search()).await.unwrap();
+    service.execute(search()).await.unwrap();
+    assert_eq!(mock.requests.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn duckduckgo_can_be_primary_without_any_search_credentials() {
+    let (service, mock) = fixture(vec![response(
+        200,
+        r#"<a class="result-link" href="https://nginx.org/">Docs</a>"#,
+        "text/html",
+    )]);
+    service
+        .credentials
+        .delete(&SecretKey::Account(KEY.into()))
+        .unwrap();
+    service
+        .db
+        .borrow_mut()
+        .set_setting(searxng::PROVIDER, "duckduckgo")
+        .unwrap();
+    let result = service.execute(search()).await.unwrap();
+    assert!(
+        matches!(result, ResultData::Search { provider, results, note: None, .. } if provider == "DuckDuckGo" && results.len() == 1)
+    );
+    let calls = mock.requests.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].0.contains("duckduckgo"));
+    assert!(!calls[0].2);
+}
+
+#[tokio::test]
+async fn configured_instance_timeout_bounds_a_stalled_response() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let peer = tokio::spawn(async move {
+        let (_stream, _) = listener.accept().await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let config = Config {
+        base_url: base,
+        timeout_secs: 1,
+        ..Default::default()
+    };
+    let result = tokio::time::timeout(
+        Duration::from_secs(3),
+        searxng::request(&config, &args(), None),
+    )
+    .await
+    .unwrap();
+    peer.abort();
+    assert!(matches!(result, Err(Error::Timeout)));
 }

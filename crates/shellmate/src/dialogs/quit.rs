@@ -89,8 +89,11 @@ impl Render for QuitDialog {
             .children(self.error.clone().map(|e| notice(Notice::Error, e, &p)))
             .child(actions(vec![
                 button("quit-cancel", "取消", Tone::Plain, true)
+                    .w(gpui::px(108.)).h(gpui::px(32.)).rounded(gpui::px(10.))
                     .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
                 button("quit-confirm", "退出", Tone::Danger, true)
+                    .w(gpui::px(108.)).h(gpui::px(32.)).rounded(gpui::px(10.))
+                    .bg(p.errs).text_color(p.err)
                     .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx))),
             ]))
     }

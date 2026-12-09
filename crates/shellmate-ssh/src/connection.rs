@@ -46,6 +46,8 @@ pub(crate) struct Inner {
     /// and forwarding channels.
     pub(crate) watchdog_limit: Duration,
     pub handle: Handle<ClientHandler>,
+    pub(crate) latency: crate::latency::Cache,
+    pub(crate) keepalive_interval: Duration,
     pub shared: Arc<Shared>,
     pub runtime: runtime::Handle,
     shell_integration: tokio::sync::OnceCell<bool>,
@@ -378,7 +380,7 @@ where
         auth: auth.method,
         key_file: auth.key_file,
     });
-    Ok(Connection { inner: Arc::new(Inner { shell_integration:Default::default(), watchdog_limit: options.connect_watchdog, handle, shared, runtime: runtime.clone(), hops, peer, _via: via }) })
+    Ok(Connection { inner: Arc::new(Inner { latency: Default::default(), keepalive_interval: options.keepalive_interval, shell_integration:Default::default(), watchdog_limit: options.connect_watchdog, handle, shared, runtime: runtime.clone(), hops, peer, _via: via }) })
 }
 
 /// Moves the algorithms we already have a recorded key for to the front, so

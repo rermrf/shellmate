@@ -13,6 +13,8 @@
 //!   rhythm, again after a container event (a long-lived `events` stream, always on), and the disk usage
 //!   when the Docker page is in front. A second stream (`stats`) runs only while the Docker page is.
 
+mod resources;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -31,7 +33,9 @@ use crate::services;
 /// What `ps`, `inspect`, `system df` and the dangling images last said.
 #[derive(Clone, Default)]
 pub(super) struct DockerBase {
+    container_revision: u64,
     containers: Vec<Container>,
+    resources: Arc<docker::resources::Resources>,
     usage: Usage,
     dangling: Dangling,
     error: Option<String>,
@@ -67,6 +71,8 @@ fn apply_docker(
     let mut containers = docker.base.containers.clone();
     docker::overlay_stats(&mut containers, &docker.stats);
     let view = Arc::new(DockerView {
+        container_revision: docker.base.container_revision,
+        resources: docker.base.resources.clone(),
         runtime: runtime.kind,
         version: runtime.version.clone(),
         containers,
@@ -299,7 +305,7 @@ impl Task {
         // Containers that were killed for their memory in the restart loop they are in (see `remember_oom`).
         let mut oom: std::collections::HashSet<String> = std::collections::HashSet::new();
         loop {
-            let visible = *focus.borrow() == Focus::Docker;
+            let visible = focus.borrow().is_docker();
             let every = if visible { self.options.poll_visible } else { self.options.poll_hidden };
             let manual = full.swap(false, Ordering::Relaxed);
             if manual || last.is_none_or(|at| at.elapsed() >= every) {
@@ -311,6 +317,13 @@ impl Task {
                 if !self.refresh_docker(&runtime, want_usage, &mut oom).await {
                     return;
                 }
+                let resource_page = match *focus.borrow() {
+                    Focus::DockerImages => Some(docker::resources::Page::Images),
+                    Focus::DockerVolumes => Some(docker::resources::Page::Volumes),
+                    Focus::DockerNetworks => Some(docker::resources::Page::Networks),
+                    _ => None,
+                };
+                if let Some(page) = resource_page { self.refresh_resources(&runtime, page).await; }
                 last = Some(Instant::now());
                 continue;
             }
@@ -328,7 +341,7 @@ impl Task {
                     if changed.is_err() {
                         return;
                     }
-                    if *focus.borrow() == Focus::Docker {
+                    if focus.borrow().is_docker() {
                         // The page was opened: the disk usage is wanted too.
                         usage_at = None;
                         last = None;
@@ -396,6 +409,7 @@ impl Task {
                 return;
             }
             apply_docker(inner, state, runtime, |base, _| {
+                base.container_revision = base.container_revision.saturating_add(1);
                 base.error = error;
                 if let Some(containers) = containers {
                     base.containers = containers;
@@ -433,7 +447,7 @@ impl Task {
         self.connection()?.exec_stream(&crate::script::watched(&line)).await.ok().map(|stream| PollStream::Ssh(Box::new(stream)))
     }
 
-    /// The `events` stream: every container event asks for a new look.
+    /// Container, image, volume and network events invalidate the visible resource page.
     async fn watch_events(self, runtime: ContainerRuntime, wake: Arc<Notify>) {
         loop {
             let line = Self::docker_line(&runtime, docker::events(self.tool(&runtime)));
@@ -561,7 +575,7 @@ fn explain_failure(output: &ExecOutput) -> String {
 /// Runs `command` on its own exec channel and hands the lines over. See [`Monitor::follow`].
 pub(super) fn follow(inner: &Arc<Inner>, command: String) -> Follow {
     let (tx, rx) = async_channel::bounded(1024);
-    let slot = inner.slot.clone();
+    let connection = inner.connection();
     let closed = lock(&inner.state).closed;
     #[cfg(target_os = "macos")]
     let local = inner.local;
@@ -580,7 +594,7 @@ pub(super) fn follow(inner: &Arc<Inner>, command: String) -> Follow {
             let _ = tx.send(FollowEvent::Ended(why)).await;
             return;
         }
-        let connection = lock(&slot).as_ref().and_then(WeakConnection::upgrade).filter(|_| !closed);
+        let connection = connection.filter(|_| !closed);
         let Some(connection) = connection else {
             let _ = tx.send(FollowEvent::Ended("没有可用的 SSH 连接".into())).await;
             return;
@@ -681,6 +695,7 @@ esac
 
     fn looping(id: &str, oom: bool) -> Container {
         Container {
+            resources: None,
             id: id.into(),
             name: id.into(),
             image: "x".into(),

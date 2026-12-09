@@ -7,6 +7,7 @@
 //! [`shutdown`](Monitor::shutdown) or after the last clone is dropped.
 
 mod pollers;
+mod resource_actions;
 #[cfg(target_os = "macos")]
 mod native;
 
@@ -115,6 +116,17 @@ pub enum Focus {
     Services,
     /// Docker
     Docker,
+    /// Image inventory; container statistics are paused.
+    DockerImages,
+    /// Volume inventory; container statistics are paused.
+    DockerVolumes,
+    /// Network inventory; container statistics are paused.
+    DockerNetworks,
+}
+
+impl Focus {
+    /// Any Docker sub-page is visible.
+    pub fn is_docker(self) -> bool { matches!(self, Self::Docker | Self::DockerImages | Self::DockerVolumes | Self::DockerNetworks) }
 }
 
 /// What [`Monitor::refresh`] asks again at once.
