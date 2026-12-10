@@ -34,6 +34,7 @@ pub struct PoolKey {
     host: HostId,
     route: Vec<Endpoint>,
     proxy: Result<shellmate_core::ProxyConfig, String>,
+    command_alias: Option<String>,
 }
 
 impl PoolKey {
@@ -45,15 +46,24 @@ impl PoolKey {
     /// Resolve inheritance before comparing a prospective connection to an existing one.
     pub fn with_default_proxy(mut self, default: Result<shellmate_core::ProxyConfig, String>) -> Self {
         if self.proxy == Ok(shellmate_core::ProxyConfig::Inherit) { self.proxy = default; }
+        if !matches!(&self.proxy, Ok(shellmate_core::ProxyConfig::Command { .. })) {
+            self.command_alias = None;
+        }
         self
     }
 
     /// The key of the resolved `chain` (jump hosts first, the target last).
     pub fn of(chain: &[Host], default_user: &str) -> Self {
+        let proxy = shellmate_core::ProxyConfig::for_route(chain);
+        let command_alias = match &proxy {
+            Ok(shellmate_core::ProxyConfig::Inherit | shellmate_core::ProxyConfig::Command { .. }) => chain.first().map(|h| h.name.clone()),
+            _ => None,
+        };
         Self {
             host: chain.last().map(|host| host.id.clone()).unwrap_or_else(HostId::generate),
             route: chain.iter().map(|host| Endpoint::of(host, default_user)).collect(),
-            proxy: Ok(chain.last().filter(|h|h.protocol==shellmate_core::Protocol::Ssh).map(|h|h.proxy.clone()).unwrap_or(shellmate_core::ProxyConfig::Direct)),
+            proxy,
+            command_alias,
         }
     }
 }
@@ -319,6 +329,23 @@ mod tests {
         );
         db.user = Some("root".into());
         assert_ne!(default, PoolKey::of(std::slice::from_ref(&db), "me"));
+    }
+
+    #[test]
+    fn command_and_first_hop_alias_are_part_of_the_pool_key() {
+        use shellmate_core::ProxyConfig;
+        let mut jump = host("gateway");
+        let target = host("db");
+        let key = |jump: &Host| PoolKey::of(&[jump.clone(), target.clone()], "me").with_default_proxy(Ok(ProxyConfig::Direct));
+        let direct = key(&jump);
+        jump.proxy = ProxyConfig::Command { command: "proxy %n".into() };
+        let command = key(&jump);
+        assert_ne!(direct, command);
+        jump.name = "other-gateway".into();
+        assert_ne!(command, key(&jump));
+        jump.name = "gateway".into();
+        jump.proxy = ProxyConfig::Command { command: "other-proxy %n".into() };
+        assert_ne!(command, key(&jump));
     }
 
     #[tokio::test]

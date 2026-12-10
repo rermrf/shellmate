@@ -14,5 +14,8 @@ zeroize.workspace = true
 libc.workspace = true
 serde = {version="1",features=["derive"]}
 
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

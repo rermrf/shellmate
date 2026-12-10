@@ -20,6 +20,7 @@ pub struct ProxyEditor {
     kind: ProxyKind,
     host: Entity<InputState>,
     port: Entity<InputState>,
+    command: Entity<InputState>,
     db: Option<shellmate_store::SharedStore>,
     error: Option<String>,
     saved: bool,
@@ -33,11 +34,12 @@ impl ProxyEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (mode, endpoint) = match config {
-            ProxyConfig::Inherit => (0, None),
-            ProxyConfig::Direct => (1, None),
-            ProxyConfig::System => (2, None),
-            ProxyConfig::Custom { endpoint } => (3, Some(endpoint)),
+        let (mode, endpoint, command_text) = match config {
+            ProxyConfig::Inherit => (0, None, String::new()),
+            ProxyConfig::Direct => (1, None, String::new()),
+            ProxyConfig::System => (2, None, String::new()),
+            ProxyConfig::Custom { endpoint } => (3, Some(endpoint), String::new()),
+            ProxyConfig::Command { command } => (4, None, command),
         };
         let host = cx.new(|cx| {
             InputState::new(window, cx)
@@ -59,7 +61,10 @@ impl ProxyEditor {
                         .unwrap_or_default(),
                 )
         });
-        let subscriptions = [&host, &port]
+        let command = cx.new(|cx| InputState::new(window, cx)
+            .default_value(command_text)
+            .placeholder("cloudflared access ssh --hostname %h"));
+        let subscriptions = [&host, &port, &command]
             .into_iter()
             .map(|input| {
                 cx.subscribe(
@@ -83,6 +88,7 @@ impl ProxyEditor {
             kind: endpoint.map_or(ProxyKind::Socks5, |e| e.kind),
             host,
             port,
+            command,
             db,
             error: None,
             saved: false,
@@ -101,13 +107,14 @@ impl ProxyEditor {
         editor
     }
     pub fn inputs(&self) -> Vec<Entity<InputState>> {
-        vec![self.host.clone(), self.port.clone()]
+        vec![self.host.clone(), self.port.clone(), self.command.clone()]
     }
     pub fn value(&self, cx: &App) -> ProxyConfig {
         match self.mode {
             0 => ProxyConfig::Inherit,
             1 => ProxyConfig::Direct,
             2 => ProxyConfig::System,
+            4 => ProxyConfig::Command { command: self.command.read(cx).value().trim().to_string() },
             _ => ProxyConfig::Custom {
                 endpoint: ProxyEndpoint {
                     kind: self.kind,
@@ -143,7 +150,7 @@ impl ProxyEditor {
 impl Render for ProxyEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
-        let labels = ["跟随应用设置", "直接连接", "使用系统代理", "指定代理"];
+        let labels = ["跟随应用设置", "直接连接", "使用系统代理", "指定代理", "ProxyCommand"];
         let owner = cx.weak_entity();
         let global = self.db.is_some();
         let picker = button("proxy-mode", labels[self.mode as usize], Tone::Plain, true)
@@ -236,8 +243,13 @@ impl Render for ProxyEditor {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(p.tx2)
-                        .child("读取环境变量和系统手动代理，遵循绕过列表。PAC／自动发现暂不支持。"),
+                        .child("遵循代理环境变量和绕过列表。支持 macOS 手动代理、PAC 脚本和自动发现（WPAD）。"),
                 )
+            })
+            .when(self.mode == 4, |d| {
+                d.child(field_input(&self.command, Surface::Card, true))
+                    .child(div().text_size(px(12.)).text_color(p.tx2)
+                        .child("在本机运行命令，通过标准输入和输出连接 SSH。可使用 %h、%p、%r、%n 和 %%。"))
             })
             .when(!global, |d| {
                 d.child(

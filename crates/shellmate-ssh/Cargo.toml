@@ -7,7 +7,8 @@ license.workspace = true
 [dependencies]
 shellmate-core.workspace = true
 russh.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tokio-util = { version = "0.7", features = ["io"] }
 async-trait.workspace = true
 thiserror.workspace = true
 zeroize.workspace = true
@@ -25,11 +26,16 @@ percent-encoding = "2"
 system-configuration = "0.7"
 
 [target.'cfg(windows)'.dependencies]
-windows-registry = "0.6"
+windows-sys = { workspace = true, features = ["Win32_Networking_WinHttp"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+# The PTY and server fixtures in tests/ssh are Unix-only.
+[target.'cfg(unix)'.dev-dependencies]
 futures.workspace = true
-libc.workspace = true
 shellmate-term.workspace = true
 alacritty_terminal.workspace = true

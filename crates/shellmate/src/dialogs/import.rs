@@ -51,7 +51,7 @@ impl ImportNotes {
             lines.push(format!("已忽略 {} 个 Match 块。", self.match_blocks));
         }
         if self.proxy_commands > 0 {
-            lines.push(format!("发现 {} 条 ProxyCommand，Shellmate 不会执行或导入这些命令。依赖它们的主机需在导入后配置网络代理或跳板机，否则连接方式会不同。", self.proxy_commands));
+            lines.push(format!("{} 台主机使用 ProxyCommand。连接时将在本机运行对应命令。", self.proxy_commands));
         }
         if self.forwards > 0 {
             lines.push(format!("这些主机带有 {} 条端口转发（LocalForward 等），导入时一并生成规则。", self.forwards));
@@ -107,7 +107,7 @@ impl ImportDialog {
                 });
             Self {
                 workspace,
-                rows: candidates.iter().map(|c| Row { selected: c.existing.is_none(), candidate: c.clone() }).collect(),
+                rows: candidates.iter().map(|c| Row { selected: c.selectable(), candidate: c.clone() }).collect(),
                 all: candidates,
                 notes,
                 unavailable: unavailable.map(Into::into),
@@ -141,7 +141,7 @@ impl DialogBody for ImportDialog {
         let selected: Vec<ImportCandidate> = self
             .rows
             .iter()
-            .filter(|r| r.selected && r.candidate.existing.is_none())
+            .filter(|r| r.selected && r.candidate.selectable())
             .map(|r| r.candidate.clone())
             .collect();
         if selected.is_empty() {
@@ -192,23 +192,18 @@ impl Render for ImportDialog {
             .child(cell("User".into(), 80., p.tx3))
             .child(cell("Port".into(), 44., p.tx3))
             .child(cell("IdentityFile".into(), 130., p.tx3))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(p.tx3).child("ProxyJump"));
+            .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(p.tx3).child("SSH 传输"));
 
         let rows = self.rows.iter().enumerate().map(|(ix, row)| {
             let candidate = &row.candidate;
-            let existing = candidate.existing.is_some();
-            let tone = if existing { p.tx3 } else { p.tx };
-            div()
-                .id(("import-row", ix))
+            let selectable = candidate.selectable();
+            let tone = if selectable { p.tx } else { p.tx3 };
+            let columns = div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .px(px(10.))
-                .py(px(6.))
-                .rounded(px(9.))
-                .when(!existing, |d| d.hover(|d| d.bg(p.card2)).cursor_pointer())
                 .child(div().w(px(22.)).flex_none().child(
-                    Checkbox::new(("import-check", ix)).checked(row.selected && !existing).disabled(existing).on_click(
+                    Checkbox::new(("import-check", ix)).checked(row.selected && selectable).disabled(!selectable).on_click(
                         cx.listener(move |this, checked: &bool, _, cx| {
                             this.rows[ix].selected = *checked;
                             this.error = None;
@@ -229,7 +224,8 @@ impl Render for ImportDialog {
                                 .text_color(tone)
                                 .child(candidate.alias.clone()),
                         )
-                        .children(existing.then(|| div().text_size(px(10.5)).text_color(p.tx3).child("已存在"))),
+                        .children(candidate.existing.is_some().then(|| div().text_size(px(10.5)).text_color(p.tx3)
+                            .child(if selectable { "更新连接方式" } else { "已存在" }))),
                 )
                 .child(cell(candidate.hostname.clone(), 150., tone))
                 .child(cell(candidate.user.clone().unwrap_or_else(|| "—".into()), 80., tone))
@@ -240,14 +236,26 @@ impl Render for ImportDialog {
                     tone,
                 ))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(tone).child(
-                    if candidate.proxy_jump.is_empty() {
+                    if candidate.proxy.command().is_some() {
+                        "ProxyCommand".to_string()
+                    } else if candidate.proxy == shellmate_core::ProxyConfig::Direct {
+                        "直接连接".to_string()
+                    } else if candidate.proxy_jump.is_empty() {
                         "—".to_string()
                     } else {
                         candidate.proxy_jump.join(" → ")
                     },
-                ))
-                .when(!existing, |d| {
-                    d.on_click(cx.listener(move |this, _, _, cx| {
+                ));
+            div()
+                .id(("import-row", ix))
+                .flex().flex_col().gap(px(3.))
+                .px(px(10.)).py(px(6.)).rounded(px(9.))
+                .child(columns)
+                .when_some(candidate.proxy.command(), |d, command| {
+                    d.child(div().ml(px(30.)).text_size(px(12.)).text_color(p.tx2).child(command.to_owned()))
+                })
+                .when(selectable, |d| {
+                    d.cursor_pointer().hover(|d| d.bg(p.card2)).on_click(cx.listener(move |this, _, _, cx| {
                         this.rows[ix].selected = !this.rows[ix].selected;
                         this.error = None;
                         cx.notify();
@@ -317,9 +325,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn proxy_command_is_reported_without_executing_or_echoing_the_command() {
-        let notes=ImportNotes {proxy_commands:2,..Default::default()};
-        let lines=notes.lines();assert_eq!(lines.len(),1);assert!(lines[0].contains("2 条 ProxyCommand"));assert!(lines[0].contains("不会执行或导入"));
+    fn proxy_command_note_describes_when_the_command_runs() {
+        let notes = ImportNotes { proxy_commands: 2, ..Default::default() };
+        assert_eq!(notes.lines(), ["2 台主机使用 ProxyCommand。连接时将在本机运行对应命令。"]);
     }
     #[test]
     fn notes_describe_what_was_not_imported() {

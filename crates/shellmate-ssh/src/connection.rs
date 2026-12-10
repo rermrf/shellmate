@@ -10,7 +10,6 @@ use russh::keys::Algorithm;
 use russh::{Disconnect, Preferred};
 use shellmate_core::{AuthMethod, FingerprintState, PtyDims};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::net::TcpStream;
 use tokio::runtime;
 
 use crate::auth::{AuthContext, authenticate};
@@ -19,6 +18,8 @@ use crate::error::SshError;
 use crate::handler::{ClientHandler, Shared};
 use crate::interact::HostKeyInfo;
 use crate::known_hosts::KnownHosts;
+use crate::proxy::FirstHop;
+use crate::proxy_command::{Process, RunningCommand};
 use crate::shell::PendingShell;
 use crate::watchdog::Watchdog;
 
@@ -54,6 +55,7 @@ pub(crate) struct Inner {
     /// Every hop from the first jump host to this one.
     hops: Vec<HopInfo>,
     peer: Option<SocketAddr>,
+    _command: Option<RunningCommand>,
     /// The previous hop; kept alive because this connection is tunnelled through it.
     _via: Option<Connection>,
 }
@@ -125,13 +127,13 @@ impl Connection {
         })?;
         let Route { via, target, proxy } = route;
         let policy = proxy.effective(&options.default_proxy).map_err(SshError::Proxy)?;
-        let proxy = crate::proxy::resolve(policy, &via.first().unwrap_or(&target).host, via.first().unwrap_or(&target).port).await?;
-        if let Some(proxy) = &proxy { options.emit(ConnectEvent::ProxySelected { description: proxy.endpoint.label() }); }
+        let first = via.first().unwrap_or(&target);
+        let proxy = crate::proxy::resolve(policy, &first.host, first.port, options.connect_timeout).await?;
         let mut previous: Option<Connection> = None;
         let total = via.len() + 1;
         for (index, hop) in via.into_iter().chain(std::iter::once(target)).enumerate() {
             let is_jump = index + 1 < total;
-            previous = Some(connect_hop(&hop, previous.take(), is_jump, options, &runtime, watchdog, proxy.as_ref()).await?);
+            previous = Some(connect_hop(&hop, previous.take(), is_jump, options, &runtime, watchdog, &proxy).await?);
         }
         previous.ok_or(SshError::NoAuthMethod)
     }
@@ -243,7 +245,7 @@ async fn connect_hop(
     options: &ConnectOptions,
     runtime: &runtime::Handle,
     watchdog: &Watchdog,
-    proxy: Option<&crate::proxy::ResolvedProxy>,
+    transport: &FirstHop,
 ) -> Result<Connection, SshError> {
     options.emit(ConnectEvent::Connecting {
         host: host.host.clone(),
@@ -253,29 +255,34 @@ async fn connect_hop(
 
     match via {
         None => {
-            let connect = async {
-                match proxy {
-                    Some(proxy) => crate::proxy::connect(proxy, &host.host, host.port).await,
-                    None => TcpStream::connect((host.host.as_str(), host.port)).await.map_err(|err| SshError::Connect {
-                        host: host.host.clone(), port: host.port, reason: describe_io(&err),
-                    }),
+            let routes = match transport {
+                FirstHop::Command(template) => {
+                    options.emit(ConnectEvent::ProxySelected { description: "ProxyCommand".into() });
+                    let (started, first_byte) = tokio::sync::oneshot::channel();
+                    let (process, stream) = Process::start(template, host, started)
+                        .map_err(|err| as_jump_error(err, host, is_jump))?;
+                    let handshake = handshake(stream, host, None, options, runtime, watchdog, Peer::Command(Box::new(process)));
+                    tokio::pin!(handshake);
+                    // The helper may be waiting for a browser login. Resume the normal
+                    // SSH budget as soon as any SSH bytes arrive on its stdout.
+                    let pause = watchdog.pause();
+                    let result = tokio::select! {
+                        result = &mut handshake => result,
+                        startup = tokio::time::timeout(options.proxy_command_timeout, first_byte) => {
+                            drop(pause);
+                            if startup.is_err() {
+                                Err(SshError::ProxyUnavailable(format!("等待 ProxyCommand 建立通道超时（{} 秒）", options.proxy_command_timeout.as_secs())))
+                            } else {
+                                handshake.await
+                            }
+                        }
+                    };
+                    return result.map_err(|err| as_jump_error(err, host, is_jump));
                 }
+                FirstHop::Sockets(routes) => routes,
             };
-            let stream = match tokio::time::timeout(options.connect_timeout, connect).await {
-                Err(_) => {
-                    if let Some(proxy) = proxy { return Err(SshError::ProxyUnavailable(format!("{}：连接或握手超时", proxy.endpoint.label()))); }
-                    return Err(SshError::ConnectTimeout {
-                        host: host.host.clone(),
-                        port: host.port,
-                        secs: options.connect_timeout.as_secs(),
-                    });
-                }
-                Ok(Err(err)) => return Err(err),
-                Ok(Ok(stream)) => stream,
-            };
-            let peer=if proxy.is_none() {stream.peer_addr().ok()} else {None};
-            let _ = stream.set_nodelay(true);
-            handshake(stream, host, None, options, runtime, watchdog, peer).await.map_err(|err| as_jump_error(err, host, is_jump))
+            let (stream, peer) = crate::proxy::open_socket(routes, &host.host, host.port, options).await?;
+            handshake(stream, host, None, options, runtime, watchdog, Peer::Socket(peer)).await.map_err(|err| as_jump_error(err, host, is_jump))
         }
         Some(jump) => {
             let opened =
@@ -297,7 +304,7 @@ async fn connect_hop(
                 }
                 Ok(Ok(channel)) => channel,
             };
-            handshake(channel.into_stream(), host, Some(jump), options, runtime, watchdog, None)
+            handshake(channel.into_stream(), host, Some(jump), options, runtime, watchdog, Peer::Socket(None))
                 .await
                 .map_err(|err| as_jump_error(err, host, is_jump))
         }
@@ -309,13 +316,9 @@ fn as_jump_error(err: SshError, host: &SshHost, is_jump: bool) -> SshError {
     if is_jump { SshError::Jump { host: host.host.clone(), port: host.port, source: Box::new(err) } } else { err }
 }
 
-fn describe_io(err: &std::io::Error) -> String {
-    use std::io::ErrorKind::{ConnectionRefused, NotFound};
-    match err.kind() {
-        ConnectionRefused => "连接被拒绝（端口未开放或服务未运行）".into(),
-        NotFound => err.to_string(),
-        _ => err.to_string(),
-    }
+enum Peer {
+    Socket(Option<SocketAddr>),
+    Command(Box<Process>),
 }
 
 /// SSH handshake, host key check and authentication over an open transport.
@@ -326,7 +329,7 @@ async fn handshake<S>(
     options: &ConnectOptions,
     runtime: &runtime::Handle,
     watchdog: &Watchdog,
-    peer: Option<SocketAddr>,
+    mut peer: Peer,
 ) -> Result<Connection, SshError>
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -353,7 +356,13 @@ where
         watchdog: watchdog.clone(),
     };
 
-    let mut handle = client::connect_stream(config, stream, handler).await?;
+    let mut handle = match client::connect_stream(config, stream, handler).await {
+        Ok(handle) => handle,
+        Err(err) => return Err(match &mut peer {
+            Peer::Command(process) => process.handshake_error(err.into()).await,
+            _ => err.into(),
+        }),
+    };
     let ctx = AuthContext {
         prompter: options.prompter.as_ref(),
         ssh_dir: &options.ssh_dir,
@@ -380,7 +389,11 @@ where
         auth: auth.method,
         key_file: auth.key_file,
     });
-    Ok(Connection { inner: Arc::new(Inner { latency: Default::default(), keepalive_interval: options.keepalive_interval, shell_integration:Default::default(), watchdog_limit: options.connect_watchdog, handle, shared, runtime: runtime.clone(), hops, peer, _via: via }) })
+    let (peer, command) = match peer {
+        Peer::Socket(addr) => (addr, None),
+        Peer::Command(process) => (None, Some(process.until_closed(shared.closed.watch()))),
+    };
+    Ok(Connection { inner: Arc::new(Inner { latency: Default::default(), keepalive_interval: options.keepalive_interval, shell_integration:Default::default(), watchdog_limit: options.connect_watchdog, handle, shared, runtime: runtime.clone(), hops, peer, _command: command, _via: via }) })
 }
 
 /// Moves the algorithms we already have a recorded key for to the front, so

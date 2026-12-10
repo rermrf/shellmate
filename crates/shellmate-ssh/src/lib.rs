@@ -43,3 +43,4 @@ pub use subsystem::SubsystemStream;
 pub use shellmate_core::Secret;
 
 mod proxy;
+mod proxy_command;

@@ -1,5 +1,10 @@
 //! Shellmate domain logic that does not depend on the UI toolkit.
 
+#[cfg(windows)]
+pub mod platform {
+    pub mod windows;
+}
+
 pub mod ai_output;
 pub mod filter;
 pub mod host;

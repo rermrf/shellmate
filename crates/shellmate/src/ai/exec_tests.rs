@@ -617,6 +617,7 @@ async fn ssh_background_docker_uname_nonzero_timeout_stderr() {
         ssh_dir: temp.0.clone(),
         agent_socket: Some(temp.0.join("no-agent.sock")),
         connect_timeout: Duration::from_secs(5),
+        proxy_command_timeout: Duration::from_secs(5),
         connect_watchdog: Duration::from_secs(10),
         keepalive_interval: Duration::from_secs(30),
         keepalive_max: 3,

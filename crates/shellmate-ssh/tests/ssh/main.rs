@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Integration tests against an in-process SSH server on 127.0.0.1.
 
 mod agent;
@@ -16,3 +17,4 @@ mod support;
 mod watchdog;
 
 mod proxy;
+mod proxy_command;

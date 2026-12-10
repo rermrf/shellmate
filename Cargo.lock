@@ -7580,7 +7580,7 @@ dependencies = [
 
 [[package]]
 name = "shellmate"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -7630,7 +7630,7 @@ dependencies = [
 
 [[package]]
 name = "shellmate-ai"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -7648,18 +7648,19 @@ dependencies = [
 
 [[package]]
 name = "shellmate-core"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "libc",
  "serde",
  "tempfile",
  "uuid",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
 [[package]]
 name = "shellmate-forward"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -7678,7 +7679,7 @@ dependencies = [
 
 [[package]]
 name = "shellmate-monitor"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -7698,7 +7699,7 @@ dependencies = [
 
 [[package]]
 name = "shellmate-serial"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "libc",
  "serialport",
@@ -7708,7 +7709,7 @@ dependencies = [
 
 [[package]]
 name = "shellmate-sftp"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "async-channel",
  "async-trait",
@@ -7727,7 +7728,7 @@ dependencies = [
 
 [[package]]
 name = "shellmate-ssh"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "alacritty_terminal",
  "async-trait",
@@ -7747,14 +7748,15 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-util",
  "url",
- "windows-registry 0.6.1",
+ "windows-sys 0.61.2",
  "zeroize",
 ]
 
 [[package]]
 name = "shellmate-store"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "futures",
  "keyring",
@@ -7775,7 +7777,7 @@ dependencies = [
 
 [[package]]
 name = "shellmate-telnet"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "shellmate-core",
  "tokio",
@@ -7784,7 +7786,7 @@ dependencies = [
 
 [[package]]
 name = "shellmate-term"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -7801,7 +7803,7 @@ dependencies = [
 
 [[package]]
 name = "shellmate-vault"
-version = "0.8.1"
+version = "0.8.2"
 dependencies = [
  "argon2 0.5.3",
  "block2 0.6.2",
