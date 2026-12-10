@@ -84,6 +84,7 @@ pub fn sample_book() -> HostBook {
             auth: s.auth,
             identity_file: None,
             jump: s.jump.iter().map(|j| HostId::from_raw(*j)).collect(),
+            proxy_command: None,
             last_connected_at: s.recent_mins.map(|m| SAMPLE_NOW - m * 60),
         })
         .collect();

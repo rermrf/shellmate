@@ -600,6 +600,7 @@ pub fn names_by_address(chain: &[Host]) -> HashMap<String, String> {
 pub fn format_event(event: &ConnectEvent, names: &HashMap<String, String>) -> String {
     match event {
         ConnectEvent::ProxySelected { description } => format!("{DIM}→ 网络代理 · {description}"),
+        ConnectEvent::ProxyCommand { command } => format!("{DIM}→ ProxyCommand · {command}"),
         ConnectEvent::Connecting { host, port, via } => {
             let via = via
                 .as_ref()

@@ -186,6 +186,7 @@ pub struct EditorFields {
     pub password: String,
     pub auth: AuthMethod,
     pub jumps: Vec<HostId>,
+    pub proxy_command: String,
     pub proxy: shellmate_core::ProxyConfig,
 }
 
@@ -238,6 +239,11 @@ pub fn build_draft(fields: &EditorFields, original: Option<&Host>, home: Option<
     };
     if fields.protocol==shellmate_core::Protocol::Mosh {shellmate_ssh::mosh::validate_direct(!fields.jumps.is_empty())?;}
     host.jump = if matches!(fields.protocol,shellmate_core::Protocol::Ssh|shellmate_core::Protocol::Mosh) {fields.jumps.clone()}else{vec![]};
+    host.proxy_command = if matches!(fields.protocol, shellmate_core::Protocol::Ssh | shellmate_core::Protocol::Mosh) {
+        Some(fields.proxy_command.trim().to_string()).filter(|s| !s.is_empty())
+    } else {
+        None
+    };
 
     let password = Some(fields.password.as_str()).filter(|p| fields.auth == AuthMethod::Password && !p.is_empty());
     Ok(HostDraft { host, group_name: fields.group.clone(), password: password.map(Secret::new) })

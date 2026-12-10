@@ -167,6 +167,8 @@ const MIGRATIONS: &[&str] = &[
     );",
     // v13: per-host network proxy; existing hosts follow the direct application default.
     "ALTER TABLE hosts ADD COLUMN proxy_json TEXT NOT NULL DEFAULT '{\"mode\":\"inherit\"}';",
+    // v14: per-host OpenSSH ProxyCommand.
+    "ALTER TABLE hosts ADD COLUMN proxy_command TEXT;",
 ];
 
 /// The host library.
@@ -456,10 +458,11 @@ struct RawHost {
     last_connected_at: Option<i64>,
     serial: shellmate_core::SerialSettings,
     proxy_json: String,
+    proxy_command: Option<String>,
 }
 
 const HOST_COLUMNS: &str =
-    "id, name, addr, port, username, group_id, favorite, protocol, auth, identity_file, last_connected_at, serial_baud, serial_bits, serial_parity, serial_stop, serial_flow, serial_newline, proxy_json";
+    "id, name, addr, port, username, group_id, favorite, protocol, auth, identity_file, last_connected_at, serial_baud, serial_bits, serial_parity, serial_stop, serial_flow, serial_newline, proxy_json, proxy_command";
 
 fn raw_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawHost> {
     Ok(RawHost {
@@ -475,6 +478,7 @@ fn raw_host(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawHost> {
         identity_file: row.get(9)?,
         last_connected_at: row.get(10)?,
         proxy_json: row.get(17)?,
+        proxy_command: row.get(18)?,
         serial: shellmate_core::SerialSettings {
             baud: row.get(11)?, data_bits: row.get(12)?,
             parity: row.get::<_, String>(13)?.chars().next().unwrap_or('N'),
@@ -515,6 +519,7 @@ pub(crate) fn load_hosts(conn: &Connection, only: Option<&HostId>) -> Result<Vec
                 identity_file: raw.identity_file.map(PathBuf::from),
                 last_connected_at: raw.last_connected_at,
                 serial: raw.serial,
+                proxy_command: raw.proxy_command,
                 proxy: serde_json::from_str(&raw.proxy_json).map_err(|_| StoreError::Corrupt("SSH 代理配置无效".into()))?,
             })
         })
@@ -606,7 +611,7 @@ fn write_host_row(tx: &Transaction<'_>, host: &Host) -> Result<()> {
     )?;
     host.proxy.validate().map_err(StoreError::Corrupt)?;
     let proxy = serde_json::to_string(&host.proxy).map_err(|e| StoreError::Corrupt(e.to_string()))?;
-    tx.execute("UPDATE hosts SET proxy_json=?2 WHERE id=?1", params![host.id.as_str(), proxy])?;
+    tx.execute("UPDATE hosts SET proxy_json=?2, proxy_command=?3 WHERE id=?1", params![host.id.as_str(), proxy, host.proxy_command])?;
     host.serial.validate().map_err(|e| StoreError::Corrupt(e.into()))?;
     tx.execute("UPDATE hosts SET serial_baud=?2, serial_bits=?3, serial_parity=?4, serial_stop=?5, serial_flow=?6, serial_newline=?7 WHERE id=?1",
         params![host.id.as_str(), host.serial.baud, host.serial.data_bits, host.serial.parity.to_string(), host.serial.stop_bits, host.serial.flow, host.serial.newline.label()])?;
