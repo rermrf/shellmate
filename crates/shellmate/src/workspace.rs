@@ -310,7 +310,7 @@ impl Workspace {
             }
         };
         let ai_drawer_width = drawer_resize::stored_width(store.setting(drawer_resize::SETTING).ok().flatten().as_deref());
-        let sidebar = cx.new(|cx| Sidebar::new(book.clone(), window, cx));
+        let sidebar = cx.new(|cx| Sidebar::new(book.clone(), hub.store.clone(), window, cx));
         sidebar.update(cx, |sidebar, cx| sidebar.set_collapsed(collapsed, cx));
         let commands = cx.new(|_| crate::productivity::panel::Drawer {
             groups: store.snippets().unwrap_or_default(),
@@ -451,6 +451,8 @@ impl Workspace {
             SidebarEvent::OpenLocal => self.focus_or_open_local(window, cx),
             SidebarEvent::ToggleSidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
             SidebarEvent::Connect(id) => self.connect_host(id, window, cx),
+            SidebarEvent::NewPersistent(id) => self.open_persistent_terminal(id, None, window, cx),
+            SidebarEvent::ResumePersistent(id, entry) => self.open_persistent_terminal(id, Some(entry.clone()), window, cx),
             SidebarEvent::ActivateHost(id) => self.activate_host(id, window, cx),
             SidebarEvent::SearchHosts => self.open_palette(&OpenPalette, window, cx),
             SidebarEvent::Settings => self.open_settings(0,window,cx),
@@ -564,7 +566,7 @@ impl Workspace {
                 (SessionKind::Local, TerminalEvent::Restarted) => session.exited = false,
                 (SessionKind::Stream(s), TerminalEvent::Disconnected(_) | TerminalEvent::Exited(_)) => {s.connected=false;session.exited=true;},
                 (SessionKind::Stream(_), TerminalEvent::RestartRequested) => this.restart_stream(id,window,cx),
-                (SessionKind::Ssh(_), TerminalEvent::Exited(_)) => this.on_tab_exited(id, cx),
+                (SessionKind::Ssh(_), TerminalEvent::Exited(code)) => this.on_tab_exited(id, *code, window, cx),
                 (SessionKind::Ssh(_), TerminalEvent::Disconnected(_)) => this.on_tab_disconnected(id, window, cx),
                 (SessionKind::Ssh(_), TerminalEvent::RestartRequested) => this.retry_tab(id, window, cx),
                 _ => {}
@@ -644,6 +646,11 @@ impl Workspace {
         // Dropping the session ends its channel; the connection closes with its last tab, and a
         // connection that is still being made is cancelled together with the dialog it asked.
         let group = self.sessions[ix].ssh().map(|ssh| ssh.group);
+        if let Some(entry) = self.sessions[ix].ssh().and_then(ssh::SshSession::unsubmitted_persistent)
+            && let Err(error) = entry.forget(&mut self.hub.store.borrow_mut())
+        {
+            window.push_notification(Notification::error(error), cx);
+        }
         let closed=self.sessions[ix].id;
         self.detach_clash_dialog(closed, window, cx);
         if let Some(question) = self.take_connection_prompt(closed, window, cx)

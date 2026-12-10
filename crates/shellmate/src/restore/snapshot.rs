@@ -50,6 +50,7 @@ pub(crate) enum Target {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Tab {
     pub resource_id: Option<String>,
+    pub persistent: Option<crate::persistent::PersistentTerminal>,
     pub target: Target,
     /// The directory the remote shell reported (OSC 7), if it ever did.
     pub dir: Option<String>,
@@ -187,6 +188,7 @@ fn window_json(window: &Window) -> Value {
 fn tab_json(tab: &Tab) -> Value {
     let mut out = Map::new();
     if let Some(id)=&tab.resource_id {out.insert("resource_id".into(),json!(id));}
+    if let Some(entry) = &tab.persistent { out.insert("persistent".into(), json!(entry)); }
     match &tab.target {
         Target::Local { cwd } => {
             out.insert("kind".into(), json!("local"));
@@ -255,6 +257,10 @@ fn tab_from(value: &Value) -> Option<Tab> {
         _ => return None,
     };
     Some(Tab {
+        persistent: match value.get("persistent") {
+            Some(record) => Some(serde_json::from_value(record.clone()).ok()?),
+            None => None,
+        },
         resource_id: text(value,"resource_id").filter(|id|id.len()==36 && id.chars().all(|c|c.is_ascii_hexdigit()||c=='-')),
         target,
         dir: text(value, "dir"),
@@ -317,6 +323,7 @@ pub(crate) enum Source {
 #[derive(Clone, Debug)]
 pub(crate) struct TabState {
     pub resource_id: Option<String>,
+    pub persistent: Option<crate::persistent::PersistentTerminal>,
     pub source: Source,
     pub panel: Panel,
     /// The directory the remote shell reported (OSC 7) in the connection it has now.
@@ -409,6 +416,7 @@ fn tab_of(tab: &TabState) -> Option<Tab> {
     };
     Some(Tab {
         resource_id: tab.resource_id.clone(),
+        persistent: tab.persistent.clone(),
         target,
         dir,
         panel: tab.panel,
@@ -423,6 +431,7 @@ mod tests {
     fn local(cwd: &str) -> Tab {
         Tab {
             resource_id: None,
+            persistent: None,
             target: Target::Local {
                 cwd: Some(cwd.into()),
             },
@@ -434,6 +443,7 @@ mod tests {
     fn host_tab(id: &str, name: &str, dir: Option<&str>, panel: Panel) -> Tab {
         Tab {
             resource_id: None,
+            persistent: None,
             target: Target::Host {
                 id: id.into(),
                 name: name.into(),
@@ -441,6 +451,20 @@ mod tests {
             dir: dir.map(Into::into),
             panel,
         }
+    }
+
+    #[test]
+    fn persistent_tab_roundtrips_and_older_snapshots_stay_ordinary() {
+        let host = Host::new("dev", "example.test");
+        let mut store = shellmate_store::HostStore::open_in_memory().unwrap();
+        let record = crate::persistent::PersistentTerminal::create(&mut store, &host, "alice").unwrap();
+        let mut tab = host_tab(host.id.as_str(), "dev", None, Panel::Terminal);
+        assert!(tab_from(&tab_json(&tab)).unwrap().persistent.is_none());
+        tab.persistent = Some(record);
+        assert_eq!(tab_from(&tab_json(&tab)).unwrap(), tab);
+        let mut malformed = tab_json(&tab);
+        malformed["persistent"]["id"] = json!("invalid id");
+        assert!(tab_from(&malformed).is_none());
     }
 
     fn sample() -> Snapshot {
@@ -463,6 +487,7 @@ mod tests {
                         host_tab("9f2c", "生产 web-1", Some("/srv/app"), Panel::Files),
                         Tab {
                             resource_id: None,
+                            persistent: None,
                             target: Target::Quick {
                                 spec: "tester@127.0.0.1:2222".into(),
                             },
@@ -661,6 +686,7 @@ mod tests {
     fn local_state(cwd: &str) -> TabState {
         TabState {
             resource_id: None,
+            persistent: None,
             source: Source::Local {
                 cwd: Some(cwd.into()),
             },
@@ -673,6 +699,7 @@ mod tests {
     fn remote_state(host: Host, saved: bool, dir: Option<&str>) -> TabState {
         TabState {
             resource_id: None,
+            persistent: None,
             source: Source::Remote {
                 host: Box::new(host),
                 saved,
@@ -715,6 +742,7 @@ mod tests {
             snapshot.windows[0].tabs[2],
             Tab {
                 resource_id: None,
+                persistent: None,
                 target: Target::Quick {
                     spec: "tester@127.0.0.1:2222".into()
                 },

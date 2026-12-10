@@ -259,10 +259,15 @@ impl Workspace {
                 }
                 let id = match host.protocol {
                     Protocol::Ssh | Protocol::Mosh => {
-                        let title = self.unique_session_name(&host.name, cx);
+                        let mut ssh = ssh::SshSession::pending(Host::clone(host));
+                        ssh.persistent = tab.persistent.clone();
+                        let title = match &ssh.persistent {
+                            Some(entry) => format!("{} · 持久终端 {}", host.name, entry.number),
+                            None => self.unique_session_name(&host.name, cx),
+                        };
                         self.push_ssh_session(
                             title,
-                            ssh::SshSession::pending(Host::clone(host)),
+                            ssh,
                             window,
                             cx,
                         )
@@ -289,7 +294,9 @@ impl Workspace {
                 if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
                     // Typed into the shell once it is there, the way ⌘⇧T does it; until then the record
                     // of the session keeps the directory too.
-                    session.typed = ssh::duplicate_line(Some(host.protocol), dir.as_deref());
+                    if tab.persistent.is_none() {
+                        session.typed = ssh::duplicate_line(Some(host.protocol), dir.as_deref());
+                    }
                     session.restore_dir = dir.clone().filter(|_| session.typed.is_some());
                     session.pending = Some(Deferred {
                         wait,
@@ -474,6 +481,7 @@ impl Workspace {
         };
         TabState {
             resource_id: Some(session.resource_id.clone()),
+            persistent: session.ssh().and_then(|ssh| ssh.persistent.clone()),
             source,
             // A tab that has not connected yet shows the terminal, and still has the panel it was restored with.
             panel: session

@@ -228,6 +228,13 @@ impl HostStore {
         Ok(())
     }
 
+    /// Local settings whose key starts with a literal prefix.
+    pub fn settings_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conn.prepare("SELECT key, value FROM settings WHERE substr(key, 1, length(?1)) = ?1")?;
+        let rows = stmt.query_map(params![prefix], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     // ---- groups ----------------------------------------------------------
 
     /// All groups, ordered by `sort` then name.

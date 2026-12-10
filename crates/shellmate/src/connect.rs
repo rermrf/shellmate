@@ -506,7 +506,9 @@ pub async fn connect_attempt(
         }
         let mut tabs = tabs.into_iter();
         let Some((first, dims)) = tabs.next() else {
-            return Err(SshError::Unsupported("没有需要连接的会话".into()));
+            // Persistent tabs open their own PTY command once the shared
+            // transport is ready. Their tmux state is independent per tab.
+            return Ok((Connection::connect(route, options).await?, Vec::new()));
         };
         let (connection,shell) = Connection::connect_with_integrated_shell(route, options, dims).await?;
         let mut shells = vec![(first, shell)];

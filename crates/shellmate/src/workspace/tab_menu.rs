@@ -28,6 +28,7 @@ enum Choice {
     NewWindow,
     MoveTo(AnyWindowHandle),
     Close,
+    EndPersistent,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -99,8 +100,8 @@ fn snap(at: f32, extent: f32, limit: f32) -> f32 {
 
 impl Geometry {
     /// `flyout_rows` is the number of other windows while their list is showing.
-    fn new(at: (f32, f32), flyout_rows: Option<usize>, window: (f32, f32)) -> Self {
-        let (w, h) = (menu::WIDTH, menu::card_height(ITEMS, SEPARATORS));
+    fn new(items: usize, at: (f32, f32), flyout_rows: Option<usize>, window: (f32, f32)) -> Self {
+        let (w, h) = (menu::WIDTH, menu::card_height(items, SEPARATORS));
         let card = Rect { x: snap(at.0, w, window.0).round(), y: snap(at.1, h, window.1).round(), w, h };
         let flyout = flyout_rows.map(|rows| {
             let (w, h) = (menu::WIDTH, menu::card_height(rows, 0));
@@ -176,7 +177,9 @@ impl Workspace {
         let menu = self.tab_menu.as_ref().filter(|menu| self.sessions.iter().any(|s| s.id == menu.id))?;
         let allowed = enabled(self.sessions.len(), menu.windows.len());
         let size = window.viewport_size();
+        let persistent = self.sessions.iter().find(|s| s.id == menu.id).and_then(Session::ssh).is_some_and(|ssh| ssh.persistent.is_some());
         Some(Geometry::new(
+            ITEMS + usize::from(persistent),
             (f32::from(menu.position.x), f32::from(menu.position.y)),
             (menu.flyout && allowed.move_to_window).then_some(menu.windows.len()),
             (f32::from(size.width), f32::from(size.height)),
@@ -198,6 +201,7 @@ impl Workspace {
                 });
             }
             // The path of the tab's × button, with its confirmation of what the close would end.
+            Choice::EndPersistent => self.confirm_end_persistent(id, window, cx),
             Choice::Close => {
                 if let Some(ix) = self.sessions.iter().position(|s| s.id == id) {
                     self.close(ix, window, cx);
@@ -232,10 +236,13 @@ impl Workspace {
             })
             .child(div().flex_1().child("移到窗口"))
             .child(div().flex_none().text_color(p.tx3).child("›"));
-        let close = menu::item("tab-menu-close", true, true, &p)
+        let ssh = self.sessions.iter().find(|s| s.id == menu.id).and_then(Session::ssh);
+        let persistent = ssh.is_some_and(|ssh| ssh.persistent.is_some());
+        let can_end = ssh.is_some_and(|ssh| ssh.status == super::ssh::SshStatus::Connected);
+        let close = menu::item("tab-menu-close", true, !persistent, &p)
             .on_hover(cx.listener(Self::hover_hides_flyout))
             .on_click(cx.listener(|this, _, window, cx| this.run_tab_menu(Choice::Close, window, cx)))
-            .child("关闭会话");
+            .child(if persistent { "关闭标签（保留远端）" } else { "关闭会话" });
         let card = deferred(
             anchored().position(geometry.card.origin()).snap_to_window_with_margin(px(MARGIN)).child(
                 menu::card("tab-menu", &p)
@@ -256,7 +263,11 @@ impl Workspace {
                     .child(new_window)
                     .child(move_to)
                     .child(menu::separator(&p))
-                    .child(close),
+                    .child(close)
+                    .when(persistent, |card| card.child(menu::item("tab-menu-end-persistent", can_end, true, &p)
+                        .on_hover(cx.listener(Self::hover_hides_flyout))
+                        .when(can_end, |row| row.on_click(cx.listener(|this, _, window, cx| this.run_tab_menu(Choice::EndPersistent, window, cx))))
+                        .child("结束远端会话"))),
             ),
         )
         .with_priority(2)
@@ -305,7 +316,7 @@ mod tests {
 
     #[test]
     fn the_card_is_where_it_was_opened_and_fits_the_window() {
-        let at = |x, y| Geometry::new((x, y), None, WINDOW).card;
+        let at = |x, y| Geometry::new(ITEMS, (x, y), None, WINDOW).card;
         assert_eq!(at(312., 38.), Rect { x: 312., y: 38., w: 196., h: 117. });
         // A fractional pointer position lands on a whole pixel, as anchored does.
         assert_eq!(at(312.4, 38.5).x, 312.);
@@ -322,34 +333,34 @@ mod tests {
 
     #[test]
     fn the_flyout_opens_to_the_right_of_the_row_with_its_first_item_in_line() {
-        let geometry = Geometry::new((312., 38.), Some(2), WINDOW);
+        let geometry = Geometry::new(ITEMS, (312., 38.), Some(2), WINDOW);
         let flyout = geometry.flyout.expect("flyout");
         // The row ends 6 inside the card; the gap counts from there.
         assert_eq!(flyout.x, 312. + 196. - 6. + 8.);
         // The second row starts one item below the card's padding; the flyout's padding goes above it.
         assert_eq!(flyout.y, 38. + 32.);
         assert_eq!((flyout.w, flyout.h), (196., 12. + 2. * 32.));
-        assert_eq!(Geometry::new((312., 38.), None, WINDOW).flyout, None);
+        assert_eq!(Geometry::new(ITEMS, (312., 38.), None, WINDOW).flyout, None);
     }
 
     #[test]
     fn the_flyout_flips_to_the_left_when_the_right_has_no_room() {
-        let geometry = Geometry::new((1300., 100.), Some(3), WINDOW);
+        let geometry = Geometry::new(ITEMS, (1300., 100.), Some(3), WINDOW);
         let (card, flyout) = (geometry.card, geometry.flyout.expect("flyout"));
         assert_eq!(flyout.x, card.x + 6. - 8. - 196.);
         assert!(flyout.right() < card.x);
         // Just fits on the right: stays there.
-        let fits = Geometry::new((1440. - 8. - 196. - 196. - 2., 100.), Some(3), WINDOW);
+        let fits = Geometry::new(ITEMS, (1440. - 8. - 196. - 196. - 2., 100.), Some(3), WINDOW);
         let (card, flyout) = (fits.card, fits.flyout.expect("flyout"));
         assert_eq!(flyout.x, card.right() - 6. + 8.);
         // One pixel more and it flips.
-        let tight = Geometry::new((1440. - 8. - 196. - 196. - 1., 100.), Some(3), WINDOW);
+        let tight = Geometry::new(ITEMS, (1440. - 8. - 196. - 196. - 1., 100.), Some(3), WINDOW);
         assert!(tight.flyout.expect("flyout").x < tight.card.x);
     }
 
     #[test]
     fn the_flyout_stays_inside_a_window_too_narrow_for_both_sides() {
-        let geometry = Geometry::new((100., 100.), Some(2), (400., 600.));
+        let geometry = Geometry::new(ITEMS, (100., 100.), Some(2), (400., 600.));
         let flyout = geometry.flyout.expect("flyout");
         assert_eq!(flyout.x, 400. - 8. - 196.);
         assert!(flyout.right() <= 400. - 8.);
@@ -358,18 +369,18 @@ mod tests {
     #[test]
     fn the_flyout_moves_up_to_stay_above_the_bottom_margin() {
         // Five windows make a taller card than the room below the row.
-        let geometry = Geometry::new((100., 700.), Some(5), WINDOW);
+        let geometry = Geometry::new(ITEMS, (100., 700.), Some(5), WINDOW);
         let flyout = geometry.flyout.expect("flyout");
         assert_eq!(flyout.h, 12. + 5. * 32.);
         assert_eq!(flyout.bottom(), 900. - 8.);
         // Whereas with room it lines up with the row.
-        let roomy = Geometry::new((100., 100.), Some(5), WINDOW).flyout.expect("flyout");
+        let roomy = Geometry::new(ITEMS, (100., 100.), Some(5), WINDOW).flyout.expect("flyout");
         assert_eq!(roomy.y, 100. + 32.);
     }
 
     #[test]
     fn a_click_in_the_flyout_is_not_outside_the_menu() {
-        let geometry = Geometry::new((312., 38.), Some(2), WINDOW);
+        let geometry = Geometry::new(ITEMS, (312., 38.), Some(2), WINDOW);
         let flyout = geometry.flyout.expect("flyout");
         assert!(flyout.contains(flyout.x, flyout.y));
         assert!(flyout.contains(flyout.x + 100., flyout.y + 40.));

@@ -74,6 +74,8 @@ pub enum Active {
 pub enum SidebarEvent {
     OpenLocal,
     Connect(HostId),
+    NewPersistent(HostId),
+    ResumePersistent(HostId, crate::persistent::PersistentTerminal),
     /// A click on a host of the rail that has a tab: show it.
     ActivateHost(HostId),
     /// 搜索主机 on the rail: show the sidebar and put the cursor in its search field.
@@ -92,6 +94,7 @@ pub enum SidebarEvent {
 
 pub struct Sidebar {
     book: Rc<HostBook>,
+    store: shellmate_store::SharedStore,
     search: Entity<InputState>,
     filter: HostFilter,
     collapsed: HashSet<String>,
@@ -120,11 +123,12 @@ fn unix_now() -> i64 {
 }
 
 impl Sidebar {
-    pub fn new(book: Rc<HostBook>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(book: Rc<HostBook>, store: shellmate_store::SharedStore, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、地址"));
         let subscriptions = vec![cx.observe(&search, |_, _, cx| cx.notify())];
         Self {
             book,
+            store,
             search,
             filter: HostFilter::All,
             collapsed: HashSet::new(),
@@ -453,6 +457,8 @@ impl Sidebar {
             .children(selected.then(|| {
                 let sidebar = cx.entity().downgrade();
                 let host_id = host.id.clone();
+                let persistent_host = (host.protocol == shellmate_core::Protocol::Ssh).then(|| host.clone());
+                let store = self.store.clone();
                 Button::new(SharedString::from(format!("menu-{}", host.id)))
                     .ghost()
                     .compact().w(px(24.)).h(px(24.)).bg(p.card2).rounded(px(7.))
@@ -465,8 +471,21 @@ impl Sidebar {
                                 sidebar.update(cx, |_, cx| cx.emit(event(host_id.clone()))).ok();
                             })
                         };
-                        menu.item(item("连接", Lucide::Play, SidebarEvent::Connect))
-                            .item(item("编辑", Lucide::Pencil, SidebarEvent::EditHost))
+                        let mut menu = menu.item(item("连接", Lucide::Play, SidebarEvent::Connect));
+                        if let Some(host) = &persistent_host {
+                            menu = menu.item(item("打开持久终端", Lucide::Terminal, SidebarEvent::NewPersistent));
+                            match crate::persistent::PersistentTerminal::list(&store.borrow(), host, &crate::connect::default_user()) {
+                                Ok(entries) => for entry in entries {
+                                    let sidebar = sidebar.clone();
+                                    let id = host_id.clone();
+                                    menu = menu.item(PopupMenuItem::new(format!("继续持久终端 {}", entry.number)).on_click(move |_, _, cx| {
+                                        sidebar.update(cx, |_, cx| cx.emit(SidebarEvent::ResumePersistent(id.clone(), entry.clone()))).ok();
+                                    }));
+                                },
+                                Err(error) => log::error!("读取持久终端列表失败：{error}"),
+                            }
+                        }
+                        menu.item(item("编辑", Lucide::Pencil, SidebarEvent::EditHost))
                             .item(item("复制为新主机", Lucide::Copy, SidebarEvent::DuplicateHost))
                             .separator()
                             .item(item("删除", Lucide::Trash, SidebarEvent::DeleteHost))

@@ -22,6 +22,7 @@ mod tabs;
 mod monitor;
 mod productivity;
 mod reconnect;
+mod persistent;
 mod restore;
 #[cfg(debug_assertions)]
 mod demo;

@@ -95,6 +95,7 @@ pub(crate) enum Open {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TabPlan {
     pub resource_id: Option<String>,
+    pub persistent: Option<crate::persistent::PersistentTerminal>,
     pub open: Open,
     /// The panel to show; the terminal where the panel does not exist for the tab any more.
     pub panel: Panel,
@@ -193,6 +194,7 @@ pub(crate) fn plan(
                     };
                     Some(TabPlan {
                         resource_id: None,
+                        persistent: None,
                         open: Open::Local { cwd },
                         panel: panel_for(tab.panel, None),
                         wait: None,
@@ -220,8 +222,21 @@ pub(crate) fn plan(
                     }
                 },
             };
+            let planned = planned.filter(|plan| {
+                let Some(entry) = &tab.persistent else { return true };
+                let same_target = matches!(&plan.open, Open::Remote { host, quick: false, .. }
+                    if entry.matches(host, &crate::connect::default_user()));
+                if !same_target {
+                    out.notes.push(format!("{at}: persistent terminal {} has a different SSH target, left out", entry.number));
+                }
+                same_target
+            });
             keep.push(planned.is_some());
-            tabs.extend(planned.map(|mut plan|{plan.resource_id=tab.resource_id.clone();plan}));
+            tabs.extend(planned.map(|mut plan| {
+                plan.resource_id = tab.resource_id.clone();
+                plan.persistent = tab.persistent.clone();
+                plan
+            }));
         }
         if tabs.is_empty() {
             out.notes
@@ -243,6 +258,7 @@ fn remote(host: Host, quick: bool, dir: Option<String>, panel: Panel) -> TabPlan
     let protocol = host.protocol;
     TabPlan {
         resource_id: None,
+        persistent: None,
         panel: panel_for(panel, Some(protocol)),
         wait: Some(Wait::of(protocol)),
         // A serial port has no shell to tell a directory.
@@ -291,6 +307,7 @@ mod tests {
     fn local(cwd: Option<&str>) -> Tab {
         Tab {
             resource_id: None,
+            persistent: None,
             target: Target::Local {
                 cwd: cwd.map(Into::into),
             },
@@ -302,6 +319,7 @@ mod tests {
     fn saved(host: &Host, dir: Option<&str>) -> Tab {
         Tab {
             resource_id: None,
+            persistent: None,
             target: Target::Host {
                 id: host.id.to_string(),
                 name: host.name.clone(),
@@ -314,6 +332,7 @@ mod tests {
     fn quick(spec: &str) -> Tab {
         Tab {
             resource_id: None,
+            persistent: None,
             target: Target::Quick { spec: spec.into() },
             dir: None,
             panel: Panel::Terminal,
@@ -348,6 +367,23 @@ mod tests {
 
     fn only(windows: Vec<Window>) -> Snapshot {
         Snapshot { windows }
+    }
+
+    #[test]
+    fn persistent_restore_keeps_the_session_and_skips_a_changed_destination() {
+        let mut host = host("dev", Protocol::Ssh);
+        host.user = Some("alice".into());
+        let mut store = shellmate_store::HostStore::open_in_memory().unwrap();
+        let entry = crate::persistent::PersistentTerminal::create(&mut store, &host, "alice").unwrap();
+        let mut tab = saved(&host, None);
+        tab.persistent = Some(entry.clone());
+        let snapshot = only(vec![window(1, vec![local(None), tab])]);
+        let restored = plan(&snapshot, &book(&[&host]), &[], &here);
+        assert_eq!(restored.windows[0].tabs[1].persistent.as_ref(), Some(&entry));
+        host.port = 2200;
+        let changed = plan(&snapshot, &book(&[&host]), &[], &here);
+        assert_eq!(changed.windows[0].tabs.len(), 1);
+        assert_eq!(changed.windows[0].current, 0);
     }
 
     #[test]
