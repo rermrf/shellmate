@@ -66,6 +66,8 @@ pub struct SshConfigEntry {
     pub identity_file: Option<PathBuf>,
     /// `ProxyJump` entries in order (`user@host:port` specs or aliases); empty for none.
     pub proxy_jump: Vec<String>,
+    /// `ProxyCommand` template, if set (and not `none`).
+    pub proxy_command: Option<String>,
     /// Every `LocalForward` / `RemoteForward` / `DynamicForward` that applies, in file order.
     pub forwards: Vec<ConfigForward>,
     /// How many forwardings that apply could not be taken over (see the module docs).
@@ -83,7 +85,7 @@ pub struct ParsedConfig {
     pub skipped_patterns: Vec<String>,
     /// Number of `Match` blocks that were skipped.
     pub match_blocks: usize,
-    /// ProxyCommand directives not executed or imported (except `none`).
+    /// Number of `ProxyCommand` directives encountered (excluding `none`).
     pub proxy_commands: usize,
 }
 
@@ -95,6 +97,7 @@ struct Settings {
     port: Option<u16>,
     identity_file: Option<PathBuf>,
     proxy_jump: Option<Vec<String>>,
+    proxy_command: Option<Option<String>>,
     /// Forwardings add up instead of the first one winning.
     forwards: Vec<ConfigForward>,
     skipped_forwards: usize,
@@ -108,6 +111,7 @@ impl Settings {
         self.port = self.port.or(other.port);
         self.identity_file = self.identity_file.take().or_else(|| other.identity_file.clone());
         self.proxy_jump = self.proxy_jump.take().or_else(|| other.proxy_jump.clone());
+        self.proxy_command = self.proxy_command.take().or_else(|| other.proxy_command.clone());
         self.forwards.extend(other.forwards.iter().cloned());
         self.skipped_forwards += other.skipped_forwards;
     }
@@ -181,7 +185,19 @@ pub fn parse_ssh_config(text: &str, home: Option<&Path>) -> ParsedConfig {
                     }
                 }
             }
-            "proxycommand" if !args.first().is_some_and(|v| v.eq_ignore_ascii_case("none")) => { parsed.proxy_commands += 1; }
+            "proxycommand" => {
+                let Some(value) = raw_keyword_tail(raw).filter(|v| !v.is_empty()) else { continue };
+                let none = value.eq_ignore_ascii_case("none");
+                if !none {
+                    parsed.proxy_commands += 1;
+                }
+                if let Current::Block(index) = current {
+                    let settings = &mut blocks[index].settings;
+                    if settings.proxy_command.is_none() {
+                        settings.proxy_command = Some(if none { None } else { Some(value) });
+                    }
+                }
+            }
             key @ ("hostname" | "user" | "port" | "identityfile" | "proxyjump") => {
                 // A jump list may be written with spaces around the commas: take it whole.
                 let value = if key == "proxyjump" { Some(args.join(",")) } else { args.into_iter().next() };
@@ -208,6 +224,7 @@ pub fn parse_ssh_config(text: &str, home: Option<&Path>) -> ParsedConfig {
                 port: resolved.port,
                 identity_file: resolved.identity_file,
                 proxy_jump: resolved.proxy_jump.unwrap_or_default(),
+                proxy_command: resolved.proxy_command.flatten(),
                 forwards: resolved.forwards,
                 skipped_forwards: resolved.skipped_forwards,
             }
@@ -313,6 +330,18 @@ fn split_line(raw: &str) -> Option<(String, Vec<String>)> {
     Some((keyword.to_string(), tokenize(rest)))
 }
 
+/// Returns the raw argument tail after the keyword (and optional `=`), trimmed.
+fn raw_keyword_tail(raw: &str) -> Option<String> {
+    let line = raw.trim_start();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let end = line.find(|c: char| c.is_whitespace() || c == '=').unwrap_or(line.len());
+    let rest = line[end..].trim_start();
+    let rest = rest.strip_prefix('=').unwrap_or(rest).trim();
+    Some(rest.to_string())
+}
+
 /// Splits arguments on whitespace; double quotes group words (with `\"` and `\\`
 /// escapes inside). An unquoted `#` at the start of a word begins a comment.
 fn tokenize(text: &str) -> Vec<String> {
@@ -370,6 +399,7 @@ mod tests {
                 port: Some(2222),
                 identity_file: Some(PathBuf::from("/Users/me/.ssh/web_ed25519")),
                 proxy_jump: vec!["bastion".into()],
+                proxy_command: None,
                 forwards: Vec::new(),
                 skipped_forwards: 0,
             }]

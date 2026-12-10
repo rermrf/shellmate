@@ -26,6 +26,8 @@ pub struct ImportCandidate {
     pub identity_file: Option<PathBuf>,
     /// `ProxyJump` entries: aliases or `[user@]host[:port]` specs.
     pub proxy_jump: Vec<String>,
+    /// `ProxyCommand` template, if any.
+    pub proxy_command: Option<String>,
     /// The port forwardings the entry has (they become rules of the host).
     pub forwards: Vec<ConfigForward>,
     /// Forwardings of the entry that cannot be taken over.
@@ -55,6 +57,7 @@ pub fn candidates(parsed: &ParsedConfig, hosts: &[Host]) -> Vec<ImportCandidate>
                 port,
                 identity_file: entry.identity_file.clone(),
                 proxy_jump: entry.proxy_jump.clone(),
+                proxy_command: entry.proxy_command.clone(),
                 forwards: entry.forwards.clone(),
                 skipped_forwards: entry.skipped_forwards,
                 existing,
@@ -134,6 +137,7 @@ impl Planner<'_> {
         host.port = candidate.port;
         host.user = candidate.user.clone();
         host.identity_file = candidate.identity_file.clone();
+        host.proxy_command = candidate.proxy_command.clone();
         host.auth = import_auth(host.identity_file.is_some());
         host.group = self.group.cloned();
         let id = host.id.clone();

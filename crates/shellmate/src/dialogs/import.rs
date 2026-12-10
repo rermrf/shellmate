@@ -51,7 +51,7 @@ impl ImportNotes {
             lines.push(format!("已忽略 {} 个 Match 块。", self.match_blocks));
         }
         if self.proxy_commands > 0 {
-            lines.push(format!("发现 {} 条 ProxyCommand，Shellmate 不会执行或导入这些命令。依赖它们的主机需在导入后配置网络代理或跳板机，否则连接方式会不同。", self.proxy_commands));
+            lines.push(format!("已导入 {} 条 ProxyCommand，连接时将通过本地 shell 执行这些命令。", self.proxy_commands));
         }
         if self.forwards > 0 {
             lines.push(format!("这些主机带有 {} 条端口转发（LocalForward 等），导入时一并生成规则。", self.forwards));
@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn proxy_command_is_reported_without_executing_or_echoing_the_command() {
         let notes=ImportNotes {proxy_commands:2,..Default::default()};
-        let lines=notes.lines();assert_eq!(lines.len(),1);assert!(lines[0].contains("2 条 ProxyCommand"));assert!(lines[0].contains("不会执行或导入"));
+        let lines=notes.lines();assert_eq!(lines.len(),1);assert!(lines[0].contains("2 条 ProxyCommand"));assert!(lines[0].contains("已导入"));
     }
     #[test]
     fn notes_describe_what_was_not_imported() {

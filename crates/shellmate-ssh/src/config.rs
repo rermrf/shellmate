@@ -33,6 +33,8 @@ pub struct SshHost {
     pub password: Option<Secret>,
     /// Passphrase of the private key already known; used for the first attempt.
     pub passphrase: Option<Secret>,
+    /// OpenSSH-style `ProxyCommand` template, if configured.
+    pub proxy_command: Option<String>,
 }
 
 impl SshHost {
@@ -46,6 +48,7 @@ impl SshHost {
             identity_file: None,
             password: None,
             passphrase: None,
+            proxy_command: None,
         }
     }
 
@@ -64,6 +67,12 @@ impl SshHost {
     /// Sets a known key passphrase.
     pub fn with_passphrase(mut self, passphrase: Secret) -> Self {
         self.passphrase = Some(passphrase);
+        self
+    }
+
+    /// Sets an OpenSSH-style `ProxyCommand` template.
+    pub fn with_proxy_command(mut self, command: impl Into<String>) -> Self {
+        self.proxy_command = Some(command.into());
         self
     }
 
@@ -104,6 +113,7 @@ impl SshHost {
             identity_file: host.identity_file.clone(),
             password: secrets.password,
             passphrase: secrets.passphrase,
+            proxy_command: host.proxy_command.clone(),
         })
     }
 }
@@ -174,6 +184,8 @@ impl Route {
 pub enum ConnectEvent {
     /// Selected network proxy (address only; no credentials).
     ProxySelected { description: String },
+    /// Launching a local `ProxyCommand` transport.
+    ProxyCommand { command: String },
     /// Opening the transport to a hop; `via` is the previous hop, if any.
     Connecting { host: String, port: u16, via: Option<String> },
     /// The hop's host key was accepted. `saved` is false if `known_hosts`

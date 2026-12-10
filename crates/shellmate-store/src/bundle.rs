@@ -75,6 +75,7 @@ impl Kind {
                 "serial_flow",
                 "serial_newline",
                 "proxy_json",
+                "proxy_command",
             ],
             Self::CommandGroup => &["name", "sort"],
             Self::Command => &["group_id", "name", "command", "sort"],
@@ -366,7 +367,7 @@ fn validate(i: &Item) -> Result<()> {
             && !(v.is_null()
                 && matches!(
                     k.as_str(),
-                    "username" | "group_id" | "identity_file" | "target_host"
+                    "username" | "group_id" | "identity_file" | "target_host" | "proxy_command"
                 ))
         {
             return Err("配置包文本字段无效".into());

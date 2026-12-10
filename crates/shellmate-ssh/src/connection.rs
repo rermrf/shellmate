@@ -251,6 +251,14 @@ async fn connect_hop(
 
     match via {
         None => {
+            if let Some(template) = host.proxy_command.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let expanded = crate::proxy_command::expand_proxy_command(template, &host.host, host.port, &host.user);
+                options.emit(ConnectEvent::ProxyCommand { command: expanded.clone() });
+                let stream = crate::proxy_command::ProxyCommandStream::spawn(&expanded, &host.host, host.port)?;
+                return handshake(stream, host, None, options, runtime, watchdog, None)
+                    .await
+                    .map_err(|err| as_jump_error(err, host, is_jump));
+            }
             let connect = async {
                 match proxy {
                     Some(proxy) => crate::proxy::connect(proxy, &host.host, host.port).await,

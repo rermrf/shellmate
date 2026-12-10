@@ -172,6 +172,8 @@ pub struct Host {
     pub identity_file: Option<PathBuf>,
     /// ProxyJump chain, first hop first. Each jump host may have jump hosts of its own.
     pub jump: Vec<HostId>,
+    /// OpenSSH-style `ProxyCommand` template (e.g. `cloudflared access ssh --hostname %h`).
+    pub proxy_command: Option<String>,
     /// Network proxy policy of the entire SSH route.
     pub proxy: crate::ProxyConfig,
     /// Unix time (seconds) of the last connection.
@@ -195,6 +197,7 @@ impl Host {
             serial: Default::default(),
             identity_file: None,
             jump: Vec::new(),
+            proxy_command: None,
             proxy: crate::ProxyConfig::Inherit,
             last_connected_at: None,
         }

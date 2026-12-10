@@ -93,6 +93,7 @@ pub struct HostEditor {
     test_tasks: Vec<gpui::Task<()>>,
     test_result: Option<(bool, String)>,
     jumps: Vec<HostId>,
+    proxy_command: Entity<InputState>,
     /// Every other SSH host: the jump host choices.
     choices: Vec<(HostId, String)>,
     groups: Vec<String>,
@@ -208,11 +209,16 @@ impl HostEditor {
                 passphrase.update(cx, |s, cx| s.set_value("fixture-only", window, cx));
             }
             let proxy=cx.new(|cx|crate::proxy_settings::ProxyEditor::new(source.map(|h|h.proxy.clone()).unwrap_or_default(),None,window,cx));
+            let proxy_command = text(
+                source.and_then(|h| h.proxy_command.as_deref()).unwrap_or(""),
+                "留空直接连接，例如 cloudflared access ssh --hostname %h",
+                cx,
+            );
             let mut subscriptions = vec![cx.subscribe_in(&proxy,window,|s:&mut Self,_,event:&crate::proxy_settings::ProxyEvent,w,cx|match event {
                 crate::proxy_settings::ProxyEvent::Changed=>{s.invalidate_test();s.error=None;cx.notify();},
                 crate::proxy_settings::ProxyEvent::Submit=>s.submit(w,cx),
             }),cx.subscribe(&ai_note,|s: &mut Self,_,event: &InputEvent,cx|{if matches!(event,InputEvent::Change){s.ai_note_load_error=None;}cx.notify();})];
-            for input in [&name, &addr, &port, &user, &group, &identity, &password, &passphrase, &baud].into_iter().cloned().chain(proxy.read(cx).inputs()) {
+            for input in [&name, &addr, &port, &user, &group, &identity, &password, &passphrase, &baud, &proxy_command].into_iter().cloned().chain(proxy.read(cx).inputs()) {
                 let input = input.clone();
                 let focus = input.focus_handle(cx);
                 subscriptions.push(cx.on_focus(&focus, window, move |_: &mut Self, window, cx| {
@@ -245,6 +251,7 @@ impl HostEditor {
                 &password,
                 &passphrase,
                 &baud,
+                &proxy_command,
             ] {
                 subscriptions.push(cx.subscribe_in(
                     input,
@@ -274,6 +281,7 @@ impl HostEditor {
             ));
             Self {
                 proxy,
+                proxy_command,
                 ai_note,
                 ai_note_load_error: note.as_ref().err().cloned(),
                 base: original.clone().unwrap_or_else(|| {
@@ -384,6 +392,7 @@ impl HostEditor {
             password: value(&self.password),
             auth: self.auth,
             jumps: self.jumps.clone(),
+            proxy_command: value(&self.proxy_command),
             proxy: self.proxy.read(cx).value(cx),
         }
     }
@@ -1072,7 +1081,7 @@ impl Render for HostEditor {
                             .child(toggle),
                     )
 )
-                    .when(self.protocol==Protocol::Ssh,|d|d.child(self.proxy.clone()))
+                    .when(self.protocol==Protocol::Ssh,|d|d.child(self.proxy.clone()).child(self.field("代理命令 ProxyCommand", &p, field_input(&self.proxy_command, Surface::Card, true))))
                     .when(matches!(self.protocol,Protocol::Ssh|Protocol::Mosh),|d|d.child(self.render_jumps(&p,cx)))
                     .when(self.protocol==Protocol::Mosh,|d|d.child(div().flex_none().text_size(px(12.5)).line_height(px(20.)).text_color(p.tx2).child("需要服务器开放 UDP 60000–61000")))
                     .child(div().flex_none().flex().flex_col().gap(px(6.))
