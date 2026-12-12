@@ -272,7 +272,7 @@ impl MonitorPanel {
             .py(px(10.))
             .rounded(px(12.))
             .bg(p.card2)
-            .child(div().min_w_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(if switch.enabled && !self.data.local_services {format!("开机自启 {}",if switch.on{"enable"}else{"disable"})}else{switch.label.clone()}))
+            .child(div().min_w_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(switch.label.clone()))
             .child({
                 let unit = name.clone();
                 let mut element = div().id("service-autostart").flex_none().child(
@@ -345,28 +345,23 @@ impl MonitorPanel {
                     )
                     .child(ellipsis("service-since",detail.since.clone()).flex_1().text_size(px(12.)).text_color(p.tx2)),
             )
-            .when_some(detail.failure.clone().filter(|why|!self.service_log.as_ref().is_some_and(|log|log.lines.iter().any(|line|line.text==*why))), |d, why| {
-                d.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(9.))
-                        .rounded(px(10.))
-                        .bg(bg)
-                        .text_color(fg)
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .font_family(MONO_FONT)
-                        .child(if self.data.local_services { div().children(why.lines().enumerate().map(|(index, line)| ellipsis(("service-error-line",index),line.to_owned()))) } else { div().child(ellipsis("service-failure",why)) }),
-                )
+            .when_some(detail.failure.clone(), |d, why| {
+                d.child(div().flex_none().flex().items_center().gap(px(8.)).min_w_0()
+                    .px(px(12.)).py(px(8.)).rounded(px(10.)).bg(bg).text_color(fg)
+                    .text_size(px(12.)).line_height(px(18.))
+                    .child(div().id("service-failure").flex_1().min_w_0().max_h(px(72.)).overflow_y_scroll()
+                        .whitespace_normal().font_family(MONO_FONT).child(why.clone()))
+                    .child(div().id("copy-service-failure").flex_none().cursor_pointer().text_color(p.acc)
+                        .child("复制").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(why.clone()));
+                        })))
             })
-            .child(
-                div().flex_none().min_w_0()
-                    .flex().flex_wrap()
-                    .gap(px(8.))
-                    .child(self.mini_card("主进程", detail.main_pid.clone(), p))
-                    .child(self.mini_card("内存", detail.memory.clone(), p))
-                    .when(!self.data.local_services, |d| d.child(self.mini_card("CPU 时间", detail.cpu.clone(), p))),
-            )
+            .when(detail.main_pid != "—" || detail.memory != "—" || (!self.data.local_services && detail.cpu != "—"), |d| {
+                d.child(div().flex_none().min_w_0().flex().flex_wrap().gap(px(8.))
+                    .when(detail.main_pid != "—", |d| d.child(self.mini_card("主进程", detail.main_pid.clone(), p)))
+                    .when(detail.memory != "—", |d| d.child(self.mini_card("内存", detail.memory.clone(), p)))
+                    .when(!self.data.local_services && detail.cpu != "—", |d| d.child(self.mini_card("CPU 时间", detail.cpu.clone(), p))))
+            })
             .child(
                 div().flex_none().min_w_0()
                     .flex()

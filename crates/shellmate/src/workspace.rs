@@ -854,6 +854,9 @@ impl Workspace {
             badge.as_deref().map(crate::tabs::chip_estimate),
             self.broadcast.enabled && self.broadcast.checked.contains(&s.id),
         );
+        let title_room = crate::tabs::title_room(f32::from(width), local, alert,
+            badge.as_deref().filter(|_| chips.badge).map(crate::tabs::chip_estimate), chips.broadcast);
+        let title = crate::layout::identity_label(&s.display_title(cx), title_room, 13.);
         let floor = if f32::from(width) >= crate::tabs::TAB_MIN { crate::tabs::TITLE_FLOOR } else { 0. };
         div()
             .id(("tab", s.id))
@@ -875,7 +878,7 @@ impl Workspace {
             .when(!active, |d| d.font_weight(FontWeight::MEDIUM).text_color(p.tx2).hover(|d| d.bg(p.card.opacity(0.5))))
             .when(local, |d| d.child(AppIcon::Laptop.icon().flex_none().text_color(session_dot(s, &p))))
             .when(!local, |d| d.child(dot(session_dot(s, &p), 7.)))
-            .child(div().id(("tab-title", s.id)).min_w(px(floor)).truncate().child(s.display_title(cx)).flex_1()
+            .child(div().id(("tab-title", s.id)).min_w(px(floor)).truncate().child(title).flex_1()
                 .tooltip({ let tip = s.title_tooltip(cx); move |window, cx| Tooltip::new(tip.clone())
                     .max_w((window.viewport_size().width - px(48.)).min(px(680.))).whitespace_normal().build(window, cx) }))
             .when(alert, |d| d.child(dot(p.acc, crate::tabs::DOT)))
@@ -1204,7 +1207,7 @@ impl Workspace {
                     .gap(px(10.))
                     .flex_1()
                     .min_w_0().overflow_hidden()
-                    .child(crate::ui::ellipsis("session-heading",title).flex_shrink(1.).max_w(px(310.)).text_size(px(20.)).line_height(px(23.)).font_weight(FontWeight::BOLD).text_color(p.tx))
+                    .child(crate::ui::identity("session-heading", &title, 285., 20.).flex_shrink(1.).max_w(px(310.)).text_size(px(20.)).line_height(px(23.)).font_weight(FontWeight::BOLD).text_color(p.tx))
                     .child(crate::ui::ellipsis("session-subtitle",subtitle).flex_1().min_w_0().text_size(px(12.)).line_height(px(15.)).text_color(p.tx2)),
             )
             .children(persistent)
@@ -1263,7 +1266,7 @@ impl Workspace {
         parts.join(" · ")
     }
 
-    fn render_terminal_card(&self, session: &Session, ai_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_terminal_card(&self, session: &Session, ai_width: f32, card_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let term_bg = to_hsla(cx.terminal_style().palette.background);
         let term_fg = to_hsla(cx.terminal_style().palette.foreground);
@@ -1290,6 +1293,26 @@ impl Workspace {
             Some(29.)
         } else { recording_seconds };
         let recording_label = crate::records::recording_label(recording_seconds);
+
+        use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
+        let compact = card_width < 580.;
+        let more = compact.then(|| {
+            let ws = cx.weak_entity();
+            Button::new("terminal-more").ghost().compact().h(px(22.)).px(px(9.)).rounded(px(7.))
+                .bg(gpui::rgba(0x7f7f7f29)).text_color(term_fg).text_size(px(11.5)).label("更多")
+                .dropdown_menu(move |menu, _, _| {
+                    let records = ws.clone();
+                    let commands = ws.clone();
+                    let history = ws.clone();
+                    menu.item(PopupMenuItem::new("会话记录与回放").on_click(move |_, w, cx| {
+                        _ = records.update(cx, |s, cx| s.open_records(None, false, w, cx));
+                    })).item(PopupMenuItem::new("本次执行").on_click(move |_, w, cx| {
+                        _ = commands.update(cx, |s, cx| s.open_command_records(w, cx));
+                    })).item(PopupMenuItem::new("命令历史").on_click(move |_, w, cx| {
+                        _ = history.update(cx, |s, cx| s.open_history(w, cx));
+                    }))
+                })
+        });
 
         let pill = |id: &'static str, label: &'static str, tip: &'static str, enabled: bool| {
             div()
@@ -1331,8 +1354,8 @@ impl Workspace {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(14.))
-                    .px(px(10.)).pl(px(16.))
+                    .gap(px(if compact { 6. } else { 14. }))
+                    .px(px(10.)).pl(px(if compact { 10. } else { 16. }))
                     .border_t_1()
                     .border_color(p.line)
                     .rounded_b(CARD_RADIUS)
@@ -1351,13 +1374,16 @@ impl Workspace {
                     .child(div().id("record-session").h(px(22.)).font_family(theme::MONO_FONT).px(px(9.)).flex().items_center().rounded(px(7.)).cursor_pointer().text_size(px(11.5))
                         .line_height(px(15.)).font_weight(FontWeight::NORMAL).bg(if recording_seconds.is_some(){to_hsla(cx.terminal_style().palette.ansi[1])}else{gpui::rgba(0x7f7f7f29).into()}).text_color(if recording_seconds.is_some(){gpui::white()}else{term_fg}).child(recording_label)
                         .on_click(cx.listener(|this,_,w,cx|this.toggle_recording(w,cx))))
+                    .when(!compact, |d| d
                     .child(pill("logs", "记录", "会话记录与回放", true).on_click(cx.listener(|this,_,w,cx|this.open_records(None,false,w,cx))))
                     .child(pill("command-records","本次执行","当前终端的命令、状态与用时",true).on_click(cx.listener(|this,_,w,cx|this.open_command_records(w,cx))))
                     .child(
                         pill("history", "历史 ⌘Y", "跨主机命令历史", true)
                             .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),
                     )
-                    .child(pill("search", "搜索 ⌘F", "在输出中搜索", true).on_click(move |_, window, cx| {
+                    )
+                    .children(more)
+                    .child(pill("search", if compact { "搜索" } else { "搜索 ⌘F" }, "在输出中搜索", true).on_click(move |_, window, cx| {
                         view.update(cx, |v, cx| {
                             window.focus(&v.focus_handle(cx), cx);
                             v.toggle_search(&ToggleSearch, window, cx);
@@ -1408,6 +1434,7 @@ impl Render for Workspace {
         if self.drawer_motion.changing_target(target) { crate::motion::refresh_preference(cx); }
         self.drawer_motion.update(target, now, crate::motion::enabled(cx) && !self.ai_drawer_drag.active());
         let ai_width = self.drawer_width(_window);
+        let card_width = f32::from(_window.viewport_size().width) - self.sidebar_motion.frame.width - 12. - self.drawer_motion.occupied(ai_width);
         if !self.hidden && _window.is_visible() && (self.sidebar_motion.running() || self.drawer_motion.running()) {
             _window.request_animation_frame();
         }
@@ -1425,7 +1452,7 @@ impl Render for Workspace {
             Some(Session { panel: Panel::Monitor, monitor: Some(monitor), .. }) => {
                 div().flex_1().min_w_0().min_h_0().flex().child(monitor.panel.clone()).into_any_element()
             }
-            Some(session) => self.render_terminal_card(session, ai_width, cx).into_any_element(),
+            Some(session) => self.render_terminal_card(session, ai_width, card_width, cx).into_any_element(),
             None => self.render_empty(cx).into_any_element(),
         };
 

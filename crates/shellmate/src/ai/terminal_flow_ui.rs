@@ -163,6 +163,9 @@ impl Drawer {
         });
         let open = self.tool_open(&key, status)
             || (child_open && !self.state.tool_collapsed.contains(&key));
+        if !open && status == Status::Completed {
+            return self.completed_row(&card, cx).into_any_element();
+        }
         let mut surface = self.tool_shell_open(&card, open, cx);
         if open {
             let mut body = div().flex().flex_col().gap(px(8.));

@@ -1,4 +1,31 @@
-//! M1 composer geometry, extended by the number of wrapped textarea rows.
+//! Composer text geometry and labels, shared by the drawer views.
+pub(super) fn action_label(
+    stop: bool,
+    editing: bool,
+    busy: bool,
+    text: &str,
+    images: bool,
+) -> &'static str {
+    use crate::ai::commands::{self, Dispatch};
+    if stop {
+        return "停止回复";
+    }
+    if !images && text.starts_with('/') {
+        match commands::dispatch(text, busy, commands::COMMANDS) {
+            Dispatch::Question(_) => {}
+            Dispatch::QueueCompact(_) => return "排队发送",
+            _ => return "发送",
+        }
+    }
+    if editing {
+        return "更新";
+    }
+    if !busy {
+        return "发送";
+    }
+    "排队发送"
+}
+
 pub(super) const VERTICAL_PADDING: f32 = 4.;
 pub(super) const ACTION_HEIGHT: f32 = 30.;
 
@@ -23,6 +50,20 @@ pub(super) fn layout(rows: usize, rem: f32, line_height: f32) -> Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_action_distinguishes_queued_text_from_local_commands_and_edits() {
+        assert_eq!(action_label(true, false, true, "", false), "停止回复");
+        assert_eq!(action_label(false, false, false, "检查", false), "发送");
+        assert_eq!(action_label(false, false, true, "检查", false), "排队发送");
+        assert_eq!(action_label(false, true, true, "补充", false), "更新");
+        assert_eq!(action_label(false, false, true, "/help", false), "发送");
+        assert_eq!(
+            action_label(false, false, true, "/compact", false),
+            "排队发送"
+        );
+        assert_eq!(action_label(false, false, true, "/help", true), "排队发送");
+    }
 
     #[test]
     fn one_line_matches_m1_action_padding_and_text_baseline() {

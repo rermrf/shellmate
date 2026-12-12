@@ -150,6 +150,9 @@ impl Workspace {
         }
     }
     pub(super) fn send_request(&self, ids: Vec<usize>, broadcast: bool, clear_input: bool) -> SendRequest {
+        let skipped = self.sessions.iter().filter(|s| {
+            broadcast && self.broadcast.checked.contains(&s.id) && !ids.contains(&s.id)
+        }).map(|s| s.title.to_string()).collect();
         let targets = ids
             .into_iter()
             .filter_map(|id| self.sessions.iter().find(|s| s.id == id))
@@ -172,6 +175,7 @@ impl Workspace {
             .collect();
         SendRequest {
             targets,
+            skipped,
             broadcast,
             clear_input,
         }

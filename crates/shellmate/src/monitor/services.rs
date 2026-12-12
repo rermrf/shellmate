@@ -197,7 +197,7 @@ pub struct AutostartSwitch {
     pub on: bool,
     /// Whether it can be switched.
     pub enabled: bool,
-    /// `开机自启 enable`, `开机自启 disable`; what the unit allows when it cannot be switched.
+    /// `开机自启`; what the unit allows when it cannot be switched.
     pub label: String,
     /// What a hover says.
     pub tooltip: Option<String>,
@@ -379,7 +379,7 @@ pub fn detail(service: &Service, uptime_secs: Option<f64>, probe: Option<&Probe>
             AutostartSwitch {
                 on,
                 enabled: !line.is_empty(),
-                label: if service.launchd.is_some() { if on { "取消开机自启" } else { "设为开机自启" }.into() } else { format!("开机自启 {}", action.verb()) },
+                label: "开机自启".into(),
                 tooltip: match via {
                     Via::Sudo => Some(format!("以 sudo -n 执行：{line}")),
                     Via::Terminal => Some(terminal_note(service, &line)),
@@ -581,7 +581,7 @@ mod tests {
         assert!(nginx.buttons.iter().all(|b| b.enabled && b.via == Via::Sudo));
         assert_eq!(nginx.buttons[3].tooltip.as_deref(), Some("以 sudo -n 执行：sudo -n systemctl stop nginx.service"));
         assert!(nginx.autostart.on && nginx.autostart.enabled);
-        assert_eq!(nginx.autostart.label, "开机自启 disable");
+        assert_eq!(nginx.autostart.label, "开机自启");
         let php = detail(list.get("php8.2-fpm.service").unwrap(), Some(4000.0), Some(&p));
         assert_eq!((php.state.as_str(), php.tone), ("failed", Tone::Err), "failed (failed) is just failed");
         assert_eq!(php.failure.as_deref(), Some("退出码 78（exit-code）"), "no journal line: what systemd says");

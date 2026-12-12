@@ -42,7 +42,7 @@ impl Drag {
 }
 
 impl Workspace {
-    pub(super) fn drawer_width(&self, window: &Window) -> f32 {
+    pub(crate) fn drawer_width(&self, window: &Window) -> f32 {
         clamp_width(
             self.ai_drawer_width,
             f32::from(window.viewport_size().width),

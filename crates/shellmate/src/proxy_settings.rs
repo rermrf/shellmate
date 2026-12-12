@@ -24,6 +24,7 @@ pub struct ProxyEditor {
     db: Option<shellmate_store::SharedStore>,
     error: Option<String>,
     saved: bool,
+    baseline: Option<ProxyConfig>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<ProxyEvent> for ProxyEditor {}
@@ -34,6 +35,7 @@ impl ProxyEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let baseline = db.is_some().then(|| config.clone());
         let (mode, endpoint, command_text) = match config {
             ProxyConfig::Inherit => (0, None, String::new()),
             ProxyConfig::Direct => (1, None, String::new()),
@@ -92,6 +94,7 @@ impl ProxyEditor {
             db,
             error: None,
             saved: false,
+            baseline,
             _subscriptions: subscriptions,
         }
     }
@@ -143,6 +146,7 @@ impl ProxyEditor {
         };
         let result = db.borrow_mut().set_ssh_proxy(&self.value(cx));
         self.saved = result.is_ok();
+        if self.saved { self.baseline = Some(self.value(cx)); }
         self.error = result.err().map(|e| e.to_string());
         cx.notify();
     }
@@ -271,12 +275,14 @@ impl Render for ProxyEditor {
                             div()
                                 .text_size(px(12.))
                                 .text_color(p.tx2)
-                                .child("保存后用于下一次连接，已连接的终端不受影响。"),
+                                .child(if self.baseline.as_ref().is_some_and(|saved| saved != &self.value(cx)) {
+                                    "有未保存的更改 · 保存后用于下一次连接"
+                                } else { "保存后用于下一次连接，已连接的终端不受影响。" }),
                         )
                         .child(
                             button(
                                 "save-proxy",
-                                if self.saved { "已保存" } else { "保存" },
+                                if self.saved { "代理已保存" } else { "保存代理" },
                                 Tone::Primary,
                                 !self.saved,
                             )
@@ -285,7 +291,7 @@ impl Render for ProxyEditor {
                 )
             })
             .when_some(self.error.clone(), |d, error| {
-                d.child(div().text_size(px(12.)).text_color(p.errs).child(error))
+                d.child(div().text_size(px(12.)).text_color(p.err).child(error))
             })
     }
 }

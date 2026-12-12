@@ -125,7 +125,7 @@ impl Drawer {
                     .flex()
                     .items_center()
                     .gap(px(5.))
-                    .px(px(8.))
+                    .px(px(if self.layout.compact { 4. } else { 8. }))
                     .rounded(px(9.))
                     .bg(if meter.amber() { p.warns } else { p.card2 })
                     .border_1()
@@ -333,7 +333,7 @@ impl Drawer {
                             })),
                     ),
             );
-            anchor = anchor.child(popover);
+            anchor = anchor.child(deferred(popover).with_priority(2));
         }
         Some(anchor.into_any_element())
     }

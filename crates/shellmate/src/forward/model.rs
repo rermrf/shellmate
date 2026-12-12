@@ -89,6 +89,15 @@ pub struct FormCheck {
 }
 
 impl RuleForm {
+    pub fn from_rule(rule: &ForwardRule, duplicate: bool) -> Self {
+        Self {
+            kind: rule.kind,
+            name: if duplicate { format!("{} 副本", rule.name) } else { rule.name.clone() },
+            listen: if duplicate { String::new() } else { rule.listen.to_string() },
+            target: rule.target.as_ref().map(ToString::to_string).unwrap_or_default(),
+        }
+    }
+
     /// Placeholder of the listen field.
     pub fn listen_placeholder(&self) -> &'static str {
         match self.kind {
@@ -127,7 +136,7 @@ impl RuleForm {
         let mut warnings = Vec::new();
         if let Ok(listen) = &listen {
             warnings = self::warnings(self.kind, listen);
-            if let Some(clash) = clash(self.kind, listen, existing) {
+            if let Some(clash) = clash(self.kind, listen, existing, &id) {
                 listen_error = Some(clash);
             }
         }
@@ -152,14 +161,30 @@ impl RuleForm {
     }
 }
 
+/// Recheck the reviewed snapshot when another tab could have changed this host's rules.
+pub fn validate_update(rules: &[ForwardRule], previous: Option<&ForwardRule>, proposed: &ForwardRule) -> Result<Option<usize>, String> {
+    let index = rules.iter().position(|r| r.id == proposed.id);
+    if index.map(|i| &rules[i]) != previous {
+        return Err("规则已在其他窗口更改，请重新打开编辑".into());
+    }
+    if let Some(message) = clash(proposed.kind, &proposed.listen, rules, &proposed.id) {
+        return Err(message);
+    }
+    Ok(index)
+}
+
+pub fn requires_restart(old: &ForwardRule, proposed: &ForwardRule) -> bool {
+    old.enabled != proposed.enabled || old.kind != proposed.kind || old.listen != proposed.listen || old.target != proposed.target
+}
+
 /// An existing rule that would listen on the same port: on this machine for local and dynamic rules,
 /// on the server for remote ones (port 0 lets the server choose, so it never clashes).
-fn clash(kind: ForwardKind, listen: &Endpoint, existing: &[ForwardRule]) -> Option<String> {
+fn clash(kind: ForwardKind, listen: &Endpoint, existing: &[ForwardRule], id: &RuleId) -> Option<String> {
     if listen.port == 0 {
         return None;
     }
     let remote = kind == ForwardKind::Remote;
-    existing.iter().find(|other| (other.kind == ForwardKind::Remote) == remote && other.listen == *listen).map(
+    existing.iter().find(|other| &other.id != id && (other.kind == ForwardKind::Remote) == remote && other.listen == *listen).map(
         |other| {
             let side = if remote { "远端" } else { "本机" };
             format!("已有规则「{}」监听{side} {listen}", other.name)
@@ -196,7 +221,7 @@ pub enum RetryAction {
 pub struct RetryButton {
     /// What it does.
     pub action: RetryAction,
-    /// `换用 18080 重试`, `重试` or `立即重试`.
+    /// `更改为 18080…`, `重试` or `立即重试`.
     pub label: String,
 }
 
@@ -338,11 +363,20 @@ fn retry_button(error: &RuleError) -> Option<RetryButton> {
         }
         other => other
             .suggested_port()
-            .map(|port| RetryButton { action: RetryAction::OtherPort(port), label: format!("换用 {port} 重试") }),
+            .map(|port| RetryButton { action: RetryAction::OtherPort(port), label: format!("更改为 {port}…") }),
     }
 }
 
-/// The rule with its listen port replaced, for 换用 M 重试.
+pub fn port_change_text(rule: &ForwardRule, port: u16, persistent: bool) -> String {
+    let scope = if persistent {
+        "先保存新端口，再尝试启动。即使启动失败，下次连接仍使用新端口。"
+    } else {
+        "仅更改当前连接的规则并重试，连接关闭后不会保存。"
+    };
+    format!("{} · {} → {}\n\n{scope}", rule.name, rule.listen, with_listen_port(rule, port).listen)
+}
+
+/// The rule with its listen port replaced.
 pub fn with_listen_port(rule: &ForwardRule, port: u16) -> ForwardRule {
     let mut moved = rule.clone();
     moved.listen.port = port;
@@ -365,6 +399,8 @@ pub struct Summary {
 /// Everything a panel shows, as the workspace hands it over.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ForwardView {
+    /// Changes survive closing this connection.
+    pub persistent: bool,
     /// The top card.
     pub summary: Summary,
     /// The rules in their order.
@@ -395,6 +431,7 @@ pub fn summary_view(
         .map(|(ix, rule)| card(rule, runtime.get(ix).unwrap_or(&RuleRuntime::NotStarted), host))
         .collect();
     ForwardView {
+        persistent: true,
         summary: Summary {
             title: format!("{running} 条规则运行中"),
             subtitle: format!("经由 {host} 的 SSH 连接 · {AUTO_RESTORE_NOTE}"),
@@ -640,7 +677,7 @@ mod tests {
         assert_eq!((card.status.as_str(), card.tone), ("本地端口 8080 已被占用", Tone::Failed));
         assert_eq!(
             card.retry,
-            Some(RetryButton { action: RetryAction::OtherPort(18080), label: "换用 18080 重试".into() })
+            Some(RetryButton { action: RetryAction::OtherPort(18080), label: "更改为 18080…".into() })
         );
         assert!(card.traffic.is_none());
 
@@ -717,8 +754,43 @@ mod tests {
     }
 
     #[test]
+    fn stale_edits_do_not_replace_other_windows_and_renames_keep_the_listener() {
+        let original = rule(ForwardKind::Local, "8080", "127.0.0.1:3000");
+        let mut renamed = original.clone();
+        renamed.name = "新名称".into();
+        let rules = std::slice::from_ref(&original);
+        assert_eq!(validate_update(rules, Some(&original), &renamed), Ok(Some(0)));
+        assert!(!requires_restart(&original, &renamed));
+        let changed = with_listen_port(&original, 8081);
+        assert!(requires_restart(&original, &changed));
+        assert!(validate_update(&[changed], Some(&original), &renamed).is_err());
+        assert!(validate_update(&[], Some(&original), &renamed).is_err());
+        assert!(validate_update(rules, None, &renamed).is_err());
+        renamed.enabled = false;
+        assert!(requires_restart(&original, &renamed));
+    }
+
+    #[test]
+    fn editing_keeps_identity_and_copy_requires_a_new_listener() {
+        let existing = rule(ForwardKind::Local, "8080", "10.0.3.5:3000");
+        let rules = std::slice::from_ref(&existing);
+        let edit = RuleForm::from_rule(&existing, false);
+        assert_eq!(edit.check(rules, existing.id.clone()).rule.unwrap().id, existing.id);
+        let mut copy = RuleForm::from_rule(&existing, true);
+        assert_eq!(copy.target, edit.target);
+        assert!(copy.listen.is_empty());
+        copy.listen = edit.listen;
+        assert!(copy.check(rules, RuleId::generate()).rule.is_none());
+        copy.listen = "8081".into();
+        assert_ne!(copy.check(rules, RuleId::generate()).rule.unwrap().id, existing.id);
+    }
+
+    #[test]
     fn replacing_the_port_keeps_the_rest_of_the_rule() {
         let original = rule(ForwardKind::Local, "8080", "10.0.3.5:3000");
+        let saved = port_change_text(&original, 18080, true);
+        assert!(saved.contains(":8080") && saved.contains(":18080") && saved.contains("先保存"));
+        assert!(port_change_text(&original, 18080, false).contains("不会保存"));
         let moved = with_listen_port(&original, 18080);
         assert_eq!(moved.listen, Endpoint::new("127.0.0.1", 18080));
         assert_eq!(

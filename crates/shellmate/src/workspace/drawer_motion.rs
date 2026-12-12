@@ -63,7 +63,6 @@ impl Frame {
         12. * (self.ai_share + self.commands_share)
     }
 
-    #[cfg(debug_assertions)]
     fn occupied(self, ai_width: f32) -> f32 {
         self.width(ai_width) + self.gap()
     }
@@ -79,6 +78,10 @@ pub(super) struct DrawerMotion {
 }
 
 impl DrawerMotion {
+    pub(super) fn occupied(&self, ai_width: f32) -> f32 {
+        self.frame.occupied(ai_width)
+    }
+
     pub(super) fn changing_target(&self, target: Drawer) -> bool {
         self.target != Some(target)
     }

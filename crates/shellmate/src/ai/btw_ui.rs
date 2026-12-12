@@ -150,14 +150,9 @@ impl Drawer {
                     .gap(px(8.))
                     .child(agent_ui::status_badge("侧问", p.acc, p.accs, false))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .text_size(px(12.5))
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(p.tx)
-                            .child(question.clone()),
+                        crate::ui::ellipsis("btw-question", question.clone())
+                            .flex_1().text_size(px(12.5))
+                            .font_weight(gpui::FontWeight::MEDIUM).text_color(p.tx),
                     )
                     .child(
                         agent_ui::step_action("btw-close", "关闭", cx)

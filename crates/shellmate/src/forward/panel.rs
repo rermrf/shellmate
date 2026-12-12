@@ -17,13 +17,12 @@ use crate::ui::{SegmentItem, Surface, card_shadow, dot, field_box, field_input, 
 /// What the panel asks of the workspace.
 pub enum ForwardPanelEvent {
     /// A rule the form made: save it and start it.
-    Add(ForwardRule),
+    Save { previous: Option<ForwardRule>, rule: ForwardRule, persistent: bool },
     /// The toggle of a rule: switch it on or off (and save which).
     Toggle(RuleId, bool),
-    /// A retry button: 换用 M 重试 (listen on this port instead, save that and start the rule), or
-    /// 重试 / 立即重试 (ask the server for the remote port again).
-    Retry(RuleId, RetryAction),
-    /// The × of a rule: ask, and delete it.
+    Retry(RuleId),
+    /// The reviewed rule, new port and storage scope must still match when applied.
+    ChangePort(ForwardRule, u16, bool),
     Delete(RuleId),
 }
 
@@ -37,6 +36,8 @@ struct FormFields {
     target: Entity<InputState>,
     /// 添加并启动 was pressed with something wrong: every problem is shown, not only those of fields that were typed in.
     submitted: bool,
+    requested: Option<ForwardRule>,
+    previous: Option<ForwardRule>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -62,6 +63,12 @@ impl ForwardPanel {
 
     /// What the panel shows now.
     pub fn set_view(&mut self, view: ForwardView, cx: &mut Context<Self>) {
+        if let Some(requested) = self.form.as_ref().and_then(|f| f.requested.as_ref())
+            && view.rules.contains(requested)
+        {
+            self.form = None;
+            cx.notify();
+        }
         if self.view != view {
             self.view = view;
             cx.notify();
@@ -70,10 +77,24 @@ impl ForwardPanel {
 
     /// Opens or closes the new-rule form (the button on the top card).
     pub fn toggle_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.form.is_some() {
+        let Some(values) = self.values(cx) else {
+            self.scroll.set_offset(Default::default());
+            return self.open_form(RuleForm::default(), window, cx);
+        };
+        let original = self.form.as_ref().and_then(|f| f.previous.as_ref());
+        if values == original.map(|rule| RuleForm::from_rule(rule, false)).unwrap_or_default() {
             self.form = None;
         } else {
-            self.open_form(RuleForm::default(), window, cx);
+            let panel = cx.entity().downgrade();
+            crate::dialogs::confirm::ConfirmDialog::open(
+                "放弃填写？", "本次未保存的更改会丢失，已有规则不受影响。", "放弃填写", true,
+                move |_, cx| panel.update(cx, |s, cx| {
+                    if s.values(cx).as_ref() != Some(&values) { return Err("表单已变化，请重新确认".to_owned()); }
+                    s.form = None;
+                    cx.notify();
+                    Ok(())
+                }).map_err(|_| "面板已关闭")?, window, cx,
+            );
         }
         cx.notify();
     }
@@ -88,7 +109,7 @@ impl ForwardPanel {
         let subscriptions = Self::watch_form([&name,&listen,&target],window,cx);
         let kind = values.kind;
         let first = name.clone();
-        self.form = Some(FormFields { kind, name, listen, target, submitted: false, _subscriptions: subscriptions });
+        self.form = Some(FormFields { kind, name, listen, target, submitted: false, requested: None, previous: None, _subscriptions: subscriptions });
         self.set_placeholders(window, cx);
         first.update(cx, |input, cx| window.focus(&input.focus_handle(cx), cx));
         cx.notify();
@@ -153,22 +174,89 @@ impl ForwardPanel {
         cx.notify();
     }
 
-    /// 添加并启动: hands the rule to the workspace, or shows what is wrong with the form.
-    fn submit(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(values) = self.values(cx) else { return };
-        let check = values.check(&self.view.rules, RuleId::generate());
-        match check.rule {
-            Some(rule) => {
-                self.form = None;
-                cx.emit(ForwardPanelEvent::Add(rule));
-            }
-            None => {
-                if let Some(form) = &mut self.form {
-                    form.submitted = true;
-                }
-            }
+    fn begin_edit(&mut self, id: &RuleId, duplicate: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(rule) = self.view.rules.iter().find(|r| &r.id == id).cloned() else { return };
+        self.scroll.set_offset(Default::default());
+        if self.form.is_some() { cx.notify(); return; }
+        self.open_form(RuleForm::from_rule(&rule, duplicate), w, cx);
+        let form = self.form.as_mut().unwrap();
+        if duplicate {
+            form.listen.update(cx, |i, cx| i.focus(w, cx));
+        } else {
+            form.previous = Some(rule);
         }
-        cx.notify();
+    }
+
+    fn submit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let enabled = self.form.as_ref().and_then(|f| f.previous.as_ref()).is_none_or(|r| r.enabled);
+        self.save(enabled, w, cx);
+    }
+
+    fn save(&mut self, enabled: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(values) = self.values(cx) else { return };
+        let previous = self.form.as_ref().and_then(|f| f.previous.clone());
+        let id = previous.as_ref().map_or_else(RuleId::generate, |r| r.id.clone());
+        let Some(mut rule) = values.check(&self.view.rules, id).rule else {
+            self.form.as_mut().unwrap().submitted = true;
+            cx.notify();
+            return;
+        };
+        rule.enabled = enabled;
+        if previous.as_ref() == Some(&rule) {
+            self.form = None;
+            cx.notify();
+            return;
+        }
+        let persistent = self.view.persistent;
+        let route = |r: &ForwardRule| format!("{} · {} → {}", r.name, r.listen,
+            r.target.as_ref().map_or_else(|| "SOCKS5".into(), ToString::to_string));
+        let proposed = route(&rule);
+        let interrupts = previous.as_ref().is_some_and(|old| old.enabled && super::model::requires_restart(old, &rule));
+        let commit = move |s: &mut Self, cx: &mut Context<Self>| {
+            if s.values(cx).as_ref() != Some(&values) || persistent != s.view.persistent
+                || previous.as_ref().is_some_and(|old| !s.view.rules.contains(old)) {
+                return Err("规则已变化，请取消编辑后重新打开".to_owned());
+            }
+            s.form.as_mut().unwrap().requested = Some(rule.clone());
+            cx.emit(ForwardPanelEvent::Save { previous: previous.clone(), rule: rule.clone(), persistent });
+            Ok(())
+        };
+        if let Some(old) = self.form.as_ref().and_then(|f| f.previous.as_ref()).filter(|_| interrupts) {
+            let panel = cx.weak_entity();
+            let effect = if enabled { "原转发会停止，已有连接可能中断。随后将尝试启动更新后的规则。" }
+                else { "原转发会停止，已有连接可能中断。下次连接时也不会自动启动。" };
+            let scope = if persistent { "更改将保存到主机配置。" } else { "更改仅对当前连接有效。" };
+            crate::dialogs::confirm::ConfirmDialog::open(
+                "更新已启用的转发规则？", format!("原规则  {}\n新规则  {proposed}\n\n{effect}{scope}", route(old)),
+                if enabled { "更新并启动" } else { "更新并停用" }, true,
+                move |_, cx| panel.update(cx, &commit).map_err(|_| "面板已关闭")?, w, cx,
+            );
+        } else if let Err(error) = commit(self, cx) {
+            use gpui::component::{WindowExt as _, notification::Notification};
+            w.push_notification(Notification::error(error), cx);
+        }
+    }
+
+    fn retry(&self, id: &RuleId, action: RetryAction, w: &mut Window, cx: &mut Context<Self>) {
+        let RetryAction::OtherPort(port) = action else {
+            cx.emit(ForwardPanelEvent::Retry(id.clone()));
+            return;
+        };
+        let Some(rule) = self.view.rules.iter().find(|rule| &rule.id == id).cloned() else { return };
+        let persistent = self.view.persistent;
+        let panel = cx.entity().downgrade();
+        crate::dialogs::confirm::ConfirmDialog::open(
+            "更改监听端口？", super::model::port_change_text(&rule, port, persistent),
+            if persistent { "保存并重试" } else { "更改并重试" }, false,
+            move |_, cx| panel.update(cx, |s, cx| {
+                let retry = s.view.cards.iter().find(|c| c.id == rule.id).and_then(|c| c.retry.as_ref());
+                if s.view.persistent != persistent || !s.view.rules.contains(&rule) || retry.map(|r| r.action) != Some(action) {
+                    return Err("规则状态已变化，请重新确认".to_owned());
+                }
+                cx.emit(ForwardPanelEvent::ChangePort(rule.clone(), port, persistent));
+                Ok(())
+            }).map_err(|_| "面板已关闭")?, w, cx,
+        );
     }
 
     // ---- drawing -------------------------------------------------------------------------------
@@ -226,7 +314,8 @@ impl ForwardPanel {
                     .font_weight(FontWeight::SEMIBOLD)
                     .cursor_pointer()
                     .hover(|d| d.opacity(0.9))
-                    .child("新建规则")
+                    .when(self.form.is_some(), |d| d.bg(p.card2).text_color(p.tx2))
+                    .child(if self.form.as_ref().is_some_and(|f| f.previous.is_some()) { "取消编辑" } else if self.form.is_some() { "取消新建" } else { "新建规则" })
                     .on_click(cx.listener(|this, _, window, cx| this.toggle_form(window, cx))),
             )
             .into_any_element()
@@ -234,7 +323,8 @@ impl ForwardPanel {
 
     fn render_form(&self, form: &FormFields, p: &Palette, cx: &mut Context<Self>) -> gpui::AnyElement {
         let values = self.values(cx).unwrap_or_default();
-        let check = values.check(&self.view.rules, RuleId::from_raw("form"));
+        let id = form.previous.as_ref().map_or_else(|| RuleId::from_raw("form"), |r| r.id.clone());
+        let check = values.check(&self.view.rules, id);
         let show =
             |text: &str, error: &Option<String>| error.clone().filter(|_| form.submitted || !text.trim().is_empty());
         let listen_error = show(&values.listen, &check.listen_error);
@@ -285,7 +375,15 @@ impl ForwardPanel {
                     .gap(px(10.))
                     .child(slot(&form.listen, true))
                     .child(div().text_color(p.tx2).child("→"))
-                    .child(target_slot)
+                    .child(target_slot),
+            )
+            .child(div().flex().items_center().gap(px(8.))
+                .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(p.tx2)
+                    .child(if !self.view.persistent { "临时连接 · 关闭后不保留" } else if form.previous.is_some() { "编辑规则 · 仅保存将停用转发" } else { "仅保存的规则不会自动启动" }))
+                .child(div().id("fwd-save-only").flex_none().px(px(12.)).h(px(36.)).flex().items_center()
+                    .rounded(px(11.)).bg(p.card2).text_color(p.tx).cursor_pointer().hover(|d| d.bg(p.card3))
+                    .child(if self.view.persistent { "仅保存" } else { "暂不启动" })
+                    .on_click(cx.listener(|s, _, w, cx| s.save(false, w, cx))))
                     .child(
                         div()
                             .id("fwd-add")
@@ -301,8 +399,9 @@ impl ForwardPanel {
                             .font_weight(FontWeight::SEMIBOLD)
                             .cursor_pointer()
                             .hover(|d| d.opacity(0.9))
-                            .child("添加并启动")
-                            .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
+                            .child(if form.previous.as_ref().is_some_and(|r| r.enabled) { "保存更改" }
+                                else if form.previous.is_some() { "更新并启动" } else { "添加并启动" })
+                            .on_click(cx.listener(|this, _, window, cx| this.save(true, window, cx))),
                     ),
             )
             .children(listen_error.map(|text| problem("fwd-listen-error", text)))
@@ -335,6 +434,8 @@ impl ForwardPanel {
         let color = if card.tone == Tone::Off { p.tx2 } else { Self::tone_color(p, card.tone) };
         let toggle_id = card.id.clone();
         let delete_id = card.id.clone();
+        let edit_id = card.id.clone();
+        let copy_id = card.id.clone();
         let status = div().opacity(opacity)
             .min_w_0()
             .flex_none()
@@ -376,7 +477,8 @@ impl ForwardPanel {
                 let (bg, fg) = if card.tone == Tone::Failed { (p.errs, p.err) } else { (p.warns, p.warn) };
                 div()
                     .id(("fwd-retry", ix))
-                    .h(px(24.))
+                    .self_start()
+                    .h(px(26.))
                     .px(px(10.))
                     .rounded(px(8.))
                     .flex()
@@ -388,7 +490,7 @@ impl ForwardPanel {
                     .cursor_pointer()
                     .child(retry.label)
                     .on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(ForwardPanelEvent::Retry(id.clone(), retry.action))),
+                        cx.listener(move |s, _, w, cx| s.retry(&id, retry.action, w, cx)),
                     )
             }));
         let mut line = div()
@@ -455,23 +557,24 @@ impl ForwardPanel {
             line = line.child(status);
         }
         line = line
-            .child(Switch::new(("fwd-toggle", ix)).checked(card.enabled).color(p.ok).on_click(
-                cx.listener(move |_, on: &bool, _, cx| cx.emit(ForwardPanelEvent::Toggle(toggle_id.clone(), *on))),
-            ))
+            .child(div().flex_none().flex().flex_col().items_center().gap(px(4.))
+                .child(Switch::new(("fwd-toggle", ix)).checked(card.enabled).color(p.acc).on_click(
+                    cx.listener(move |_, on: &bool, _, cx| cx.emit(ForwardPanelEvent::Toggle(toggle_id.clone(), *on))),
+                ))
+                .child(div().text_size(px(11.)).text_color(p.tx2).child("随连接启用")))
+            .when(self.form.is_none(), |d| d.child(div().flex().flex_none().items_center().gap(px(4.))
+                .children([("fwd-edit", "编辑", edit_id, false), ("fwd-copy", "复制", copy_id, true)].into_iter().map(|(id, label, rule, duplicate)| {
+                    div().id((id, ix)).h(px(28.)).px(px(6.)).rounded(px(8.)).flex().items_center()
+                        .text_size(px(12.)).text_color(p.acc).cursor_pointer().hover(|d| d.bg(p.accs)).child(label)
+                        .on_click(cx.listener(move |s, _, w, cx| s.begin_edit(&rule, duplicate, w, cx)))
+                }))))
             .child(
                 div()
                     .id(("fwd-delete", ix))
-                    .size(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(9.))
-                    .text_color(p.tx3)
-                    .text_size(px(15.))
-                    .cursor_pointer()
-                    .hover(|d| d.bg(p.card2))
-                    .child("×")
+                    .h(px(28.)).px(px(6.)).flex_none().flex().items_center()
+                    .rounded(px(9.)).text_color(p.tx2).text_size(px(12.))
+                    .cursor_pointer().hover(|d| d.bg(p.errs).text_color(p.err))
+                    .child("删除")
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(ForwardPanelEvent::Delete(delete_id.clone())))),
             );
         div()

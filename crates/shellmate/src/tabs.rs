@@ -175,6 +175,11 @@ fn width_with(title: f32, local: bool, badge: Option<f32>, broadcast: bool) -> f
         + chips.map(|chip| chip + ITEM_GAP).sum::<f32>()
 }
 
+/// Room for the title after the actually visible chips and attention dot.
+pub fn title_room(width: f32, local: bool, dot: bool, badge: Option<f32>, broadcast: bool) -> f32 {
+    (width - width_with(0., local, badge, broadcast) - if dot { DOT_ROOM } else { 0. }).max(0.)
+}
+
 /// Width a tab needs for the leading indicator, `TITLE_FLOOR`, the given chips and the close control.
 fn needs(local: bool, badge: Option<f32>, broadcast: bool) -> f32 {
     width_with(TITLE_FLOOR, local, badge, broadcast)

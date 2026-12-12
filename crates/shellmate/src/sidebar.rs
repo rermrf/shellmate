@@ -393,12 +393,14 @@ impl Sidebar {
 
         let avatar = host_avatar(host, tone, live, Avatar { size: 32., radius: 10., dot: 12. }, p);
 
+        let room = 185. - if selected { if live.is_some() { 34. } else { 84. } } else { 0. }
+            - host.badge().map_or(0., |b| crate::tabs::chip_estimate(b) + 12.);
         let name_line = div().min_w_0()
             .flex()
             .items_center()
             .gap(px(5.))
             .child(
-                crate::ui::ellipsis(SharedString::from(format!("host-title-{}",host.id)),host.name.clone())
+                crate::ui::identity(SharedString::from(format!("host-title-{}",host.id)), &host.name, (room - if host.favorite { 16. } else { 0. }).max(48.), 13.5)
                     .text_size(px(13.5)).line_height(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.tx),
@@ -423,7 +425,7 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .child(name_line)
-                    .child(crate::ui::ellipsis(SharedString::from(format!("host-address-{}",host.id)),sub).mt(px(1.)).text_size(px(11.5)).line_height(px(13.)).text_color(p.tx2)),
+                    .child(crate::ui::identity(SharedString::from(format!("host-address-{}",host.id)), &sub, room.max(48.), 11.5).mt(px(1.)).text_size(px(11.5)).line_height(px(13.)).text_color(p.tx2)),
             )
             .children(host.badge().map(|b| {
                 div()
@@ -589,7 +591,7 @@ impl Sidebar {
             .rounded(px(14.))
             .when(!self.shared_footer(), |card| card.bg(p.card).shadow(card_shadow(&p)))
             .child(dot(if crate::prototype_fixture(){p.ok}else{p.tx3}, 8.))
-            .child(div().flex_1().text_size(px(12.)).line_height(px(15.)).font_weight(FontWeight::NORMAL).text_color(p.tx2).child(if crate::prototype_fixture(){"已同步 · WebDAV · 2 分钟前"}else{SYNC_STATUS}))
+            .child(div().flex_1().text_size(px(12.)).line_height(px(15.)).font_weight(FontWeight::NORMAL).text_color(p.tx2).child(SYNC_STATUS))
             .child(
                 div()
                     .id("settings")

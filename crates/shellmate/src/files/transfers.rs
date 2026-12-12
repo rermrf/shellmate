@@ -53,11 +53,6 @@ impl TransferList {
         self.items.iter().filter(|item| item.state == TransferState::AwaitingClash)
     }
 
-    /// Items that are not over: queued, running, waiting for an answer or paused.
-    pub fn unfinished(&self) -> usize {
-        self.items.iter().filter(|item| !item.state.is_finished()).count()
-    }
-
     /// Items that finished well.
     pub fn done(&self) -> usize {
         self.items.iter().filter(|item| item.state == TransferState::Done).count()
@@ -73,14 +68,26 @@ impl TransferList {
             .collect()
     }
 
-    /// `2 个进行中 · 1 个完成`
+    /// Lead with states that require attention, even when the queue is collapsed.
     pub fn summary(&self) -> String {
-        format!("{} 个进行中 · {} 个完成", self.unfinished(), self.done())
-    }
-
-    /// Whether "清除已完成" has anything to remove (done, failed and cancelled items go).
-    pub fn has_finished(&self) -> bool {
-        self.items.iter().any(|item| item.state.is_finished())
+        let mut counts = [0; 7];
+        for item in &self.items {
+            let index = match item.state {
+                TransferState::AwaitingClash => 0,
+                TransferState::Failed(_) => 1,
+                TransferState::Paused(_) => 2,
+                TransferState::Running => 3,
+                TransferState::Queued => 4,
+                TransferState::Done => 5,
+                TransferState::Cancelled => 6,
+            };
+            counts[index] += 1;
+        }
+        ["待处理", "失败", "暂停", "传输中", "排队", "完成", "取消"]
+            .into_iter().zip(counts)
+            .filter(|(_, count)| *count > 0)
+            .map(|(label, count)| format!("{label} {count}"))
+            .collect::<Vec<_>>().join(" · ")
     }
 }
 
@@ -93,6 +100,8 @@ pub enum RowAction {
     Resume,
     /// 处理: an item waiting for the answer about names that exist.
     Handle,
+    /// 重试: no files in this failed selection have completed.
+    Retry,
     /// 打开: a finished item. A download is shown in Finder, an upload's folder is opened in the panel.
     Open,
 }
@@ -105,18 +114,19 @@ impl RowAction {
             Self::Resume => "续传",
             Self::Handle => "处理",
             Self::Open => "打开",
+            Self::Retry => "重试",
         }
     }
 }
 
-/// The main button of the row, if it has one. Items that failed or were cancelled have none
-/// (there is nothing to open, and "清除已完成" removes them).
+/// Avoid replaying a selection that already transferred some files.
 pub fn main_action(view: &TransferView) -> Option<RowAction> {
     match view.state {
         TransferState::Queued | TransferState::Running => Some(RowAction::Pause),
         TransferState::Paused(_) => Some(RowAction::Resume),
         TransferState::AwaitingClash => Some(RowAction::Handle),
         TransferState::Done => Some(RowAction::Open),
+        TransferState::Failed(_) if view.files_done == 0 => Some(RowAction::Retry),
         TransferState::Failed(_) | TransferState::Cancelled => None,
     }
 }
@@ -282,7 +292,7 @@ mod tests {
     #[test]
     fn the_header_counts_unfinished_items_and_finished_ones() {
         let mut list = TransferList::new();
-        assert_eq!(list.summary(), "0 个进行中 · 0 个完成");
+        assert_eq!(list.summary(), "");
         for (id, state) in [
             (1, TransferState::Running),
             (2, TransferState::Queued),
@@ -297,14 +307,14 @@ mod tests {
         }
         assert_eq!(
             list.summary(),
-            "4 个进行中 · 2 个完成",
+            "待处理 1 · 失败 1 · 暂停 1 · 传输中 1 · 排队 1 · 完成 2 · 取消 1",
             "paused and waiting items are not over; failed ones are not done"
         );
-        assert!(list.has_finished());
+        assert_eq!(list.done(), 2);
         assert_eq!(list.awaiting_clash().map(|v| v.id.0).collect::<Vec<_>>(), [4]);
-        list.apply(&TransferEvent::Removed(vec![ItemId(5), ItemId(6), ItemId(7), ItemId(8)]));
-        assert!(!list.has_finished());
-        assert_eq!(list.summary(), "4 个进行中 · 0 个完成");
+        list.apply(&TransferEvent::Removed(vec![ItemId(5), ItemId(6)]));
+        assert_eq!(list.done(), 0);
+        assert_eq!(list.summary(), "待处理 1 · 失败 1 · 暂停 1 · 传输中 1 · 排队 1 · 取消 1");
     }
 
     #[test]
@@ -356,16 +366,18 @@ mod tests {
             (TransferState::Paused(PauseReason::Disconnected), Some(RowAction::Resume), true),
             (TransferState::AwaitingClash, Some(RowAction::Handle), true),
             (TransferState::Done, Some(RowAction::Open), false),
-            (TransferState::Failed("x".into()), None, false),
+            (TransferState::Failed("x".into()), Some(RowAction::Retry), false),
             (TransferState::Cancelled, None, false),
         ];
         for (state, action, cancel) in cases {
             let item = up(1, state.clone());
             assert_eq!((main_action(&item), can_cancel(&item)), (action, cancel), "{state:?}");
         }
-        let labels: Vec<_> =
-            [RowAction::Pause, RowAction::Resume, RowAction::Handle, RowAction::Open].map(RowAction::label).into();
-        assert_eq!(labels, ["暂停", "续传", "处理", "打开"]);
+        let mut partial = up(2, TransferState::Failed("permission denied".into()));
+        partial.files_done = 1;
+        assert_eq!(main_action(&partial), None);
+        let labels = [RowAction::Pause, RowAction::Resume, RowAction::Handle, RowAction::Open, RowAction::Retry];
+        assert_eq!(labels.map(RowAction::label), ["暂停", "续传", "处理", "打开", "重试"]);
     }
 
     #[test]

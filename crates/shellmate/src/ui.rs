@@ -61,6 +61,12 @@ pub fn surface_ring(radius: f32, width: f32, color: Hsla) -> impl IntoElement {
 }
 
 /// One-line variable server text; the tooltip preserves the full value at every width.
+pub fn identity(id: impl Into<ElementId>, text: &str, room: f32, font: f32) -> Stateful<gpui::Div> {
+    let tip = text.to_owned();
+    div().id(id).min_w_0().truncate().child(crate::layout::identity_label(text, room, font))
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).max_w((w.viewport_size().width - px(48.)).min(px(680.))).whitespace_normal().build(w, cx))
+}
+
 pub fn ellipsis(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<gpui::Div> {
     let text=text.into();
     let tip=text.clone();

@@ -55,6 +55,14 @@ impl Drawer {
             return None;
         }
         let p = cx.palette();
+        let mut summary = div().flex().flex_col().gap(px(4.)).child(
+            div().id("task-strip-toggle").h(px(24.)).rounded(px(8.)).flex().items_center().gap(px(6.))
+                .text_size(px(11.5)).text_color(p.tx2).cursor_pointer().hover(|d| d.bg(p.card2))
+                .child(crate::icons::group_chevron(self.tasks_expanded))
+                .child(format!("{} 个后台任务运行中", running.len()))
+                .on_click(cx.listener(|s, _, _, cx| { s.tasks_expanded = !s.tasks_expanded; cx.notify(); })),
+        );
+        if !self.tasks_expanded { return Some(summary); }
         let mut strip = div()
             .id("running-command-list")
             .max_h(px(144.))
@@ -98,7 +106,8 @@ impl Drawer {
                             })))),
             );
         }
-        Some(div().child(strip))
+        summary = summary.child(strip);
+        Some(summary)
     }
     pub(super) fn permission_key(&self) -> &str {
         self.host.as_deref().unwrap_or("local")
@@ -374,7 +383,38 @@ impl Drawer {
         }
         cx.notify();
     }
-    pub(super) fn active_card(&self, key: &str, cx: &mut Context<Self>) -> AnyElement {
+    // Keep running tools visible. Only the selected pending request owns decision buttons.
+    pub(super) fn active_cards(&self, child: Option<&str>, w: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut cards = Vec::new();
+        let mut pending = Vec::new();
+        for (key, step) in self.state.active_steps.iter() {
+            if child.is_some_and(|id| !step.source.as_ref().is_some_and(|s| s.id == id)) { continue; }
+            if step.started.is_some() {
+                cards.push(self.active_card(key, None, w, cx));
+            } else {
+                pending.push(key);
+            }
+        }
+        if !pending.is_empty() {
+            let index = pending.iter().position(|k| Some(*k) == self.approval_selection.as_deref()).unwrap_or(0);
+            let switch = (pending.len() > 1).then(|| {
+                let next = pending[(index + 1) % pending.len()].to_owned();
+                let p = cx.palette().clone();
+                div().flex().items_center().justify_between().gap(px(4.))
+                    .text_size(px(11.5)).text_color(p.warn)
+                    .child(format!("待审批 {}/{}", index + 1, pending.len()))
+                    .child(pill_action("ai-next-approval", "下一条", ActionTone::Surface, cx)
+                        .h(px(24.)).px(px(8.))
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            s.approval_selection = Some(next.clone());
+                            cx.notify();
+                        })))
+            });
+            cards.push(self.active_card(pending[index], switch, w, cx));
+        }
+        cards
+    }
+    fn active_card(&self, key: &str, switch: Option<Div>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = cx.palette().clone();
         let step = self.state.active_steps.get(key).unwrap();
         let key = key.to_owned();
@@ -383,68 +423,213 @@ impl Drawer {
             .as_ref()
             .map(|i| classify(&i.read(cx).value()) == Class::RedLine)
             .unwrap_or(step.redline);
-        let scope=step.source.as_ref().map(|s|format!("child:{}",s.id)).unwrap_or_else(||"main".into());
-        let display_key=self.tool_key(&scope,&step.call.id,true);
-        let status=if step.started.is_some(){crate::ai::tool_model::Status::Running}else{crate::ai::tool_model::Status::Approval};
-        let expanded=self.tool_open(&display_key,status);
-        let detail=format!("{}执行{}{}{}",step.call.target.label(),if step.call.service.is_some(){" · 持续服务"}else{""},if step.automatic{" · 自动批准"}else{""},step.source.as_ref().map(|s|format!(" · 子任务：{}",s.description)).unwrap_or_default());
-        let detail=if let Some(target)=&step.call.destination{format!("{} · {} · {} · {}",target.label,target.protocol,target.cwd.as_deref().unwrap_or("目录未知"),detail)}else{detail};
-        let model=super::tool_ui::Card{key:display_key.clone(),title:if step.interaction{"终端交互"}else{"执行命令"}.into(),status,duration:step.started.map(|t|t.elapsed().as_millis().min(u64::MAX as u128)as u64),summary:step.call.command.clone(),detail};
-        let mut card=self.tool_shell(&model,cx);
-        if red&&step.started.is_none(){
-            card = card
-                .border_color(p.err.opacity(0.45))
+        let scope = step
+            .source
+            .as_ref()
+            .map(|s| format!("child:{}", s.id))
+            .unwrap_or_else(|| "main".into());
+        let display_key = self.tool_key(&scope, &step.call.id, true);
+        let status = if step.started.is_some() {
+            crate::ai::tool_model::Status::Running
+        } else {
+            crate::ai::tool_model::Status::Approval
+        };
+        let expanded = self.tool_open(&display_key, status);
+        let compact = self.layout.compact;
+        let pending = step.started.is_none();
+        let caps = step
+            .call
+            .session_id
+            .as_deref()
+            .and_then(|id| {
+                self.runtime
+                    .as_ref()?
+                    .router
+                    .catalog
+                    .resolve(id)
+                    .ok()
+                    .map(|e| e.binding.capabilities)
+            })
+            .unwrap_or_else(|| self.capabilities.clone());
+        let choose_target = pending && !step.interaction && caps.terminal && caps.background;
+        let mut details = Vec::new();
+        if let Some(target) = &step.call.destination {
+            details.push(format!(
+                "{} · {} · {}",
+                target.label,
+                target.protocol,
+                target.cwd.as_deref().unwrap_or("目录未知")
+            ));
+        } else if let Some(id) = step.call.session_id.as_deref() {
+            if let Ok(endpoint) = self.mention_catalog(cx).lookup(id) {
+                details.push(format!("{} · {}", endpoint.target.label, endpoint.target.protocol));
+            } else {
+                details.push("目标终端已不可用".to_owned());
+            }
+        } else if self.session.is_some() {
+            details.push(format!("{} · {}", self.label, self.protocol));
+        }
+        if !choose_target {
+            details.push(format!("{}执行", step.call.target.label()));
+        }
+        if step.call.service.is_some() {
+            details.push("持续服务".into());
+        }
+        if step.automatic {
+            details.push("自动批准".into());
+        }
+        let purpose = step.call.purpose.trim();
+        let title = if step.interaction {
+            "终端交互"
+        } else {
+            "执行命令"
+        };
+        let summary = if purpose.is_empty() || purpose == step.call.command.trim() {
+            title
+        } else {
+            purpose
+        };
+        if let Some(source) = &step.source {
+            details.push(if source.description == summary {
+                "子任务".into()
+            } else {
+                format!("子任务：{}", source.description)
+            });
+        }
+        let detail = details.join(" · ");
+        let mut card = if pending {
+            step_surface(&p)
+                .id(SharedString::from(display_key.clone()))
+                .flex_none()
+                .w_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .p(px(if compact { 8. } else { 12. }))
+                .gap(px(if compact { 6. } else { 8. }))
+                .when(red, |d| d.border_1().border_color(p.err.opacity(0.45)))
+                .when(!red && switch.is_none(), |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.warn)
+                            .child(crate::ui::dot(p.warn, 6.))
+                            .child("等待批准"),
+                    )
+                })
+                .children(switch)
                 .child(
                     div()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(10.))
-                        .bg(p.errs)
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .text_size(px(12.))
-                        .text_color(p.err)
+                        .text_size(px(13.))
+                        .line_height(px(18.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(crate::ui::dot(p.err, 6.))
-                        .child("高危命令，需要确认"),
-                );
-        }
-        if expanded {card=card.child(super::tool_ui::section("输入",&p));
-        card = if let Some(edit) = &step.edit {
-            card.child(
-                div()
-                    .p(px(8.))
-                    .rounded(px(12.))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.acc)
-                    .child(
-                        Textarea::new(edit)
-                            .appearance(false)
-                            .p_0()
-                            .text_size(px(12.5))
-                            .font_family(MONO_FONT),
-                    ),
-            )
+                        .text_color(p.tx)
+                        .whitespace_normal()
+                        .child(summary.to_owned()),
+                )
+                .child(
+                    div()
+                        .text_size(px(11.5))
+                        .line_height(px(16.))
+                        .text_color(p.tx2)
+                        .whitespace_normal()
+                        .child(detail),
+                )
         } else {
-            card.child(command_block(
-                &step.call.command,
-                SharedString::from(format!("{display_key}:command")),
-                self.selection_scroll.clone(),
+            self.tool_shell(
+                &super::tool_ui::Card {
+                    key: display_key.clone(),
+                    title: title.into(),
+                    status,
+                    duration: step
+                        .started
+                        .map(|t| t.elapsed().as_millis().min(u64::MAX as u128) as u64),
+                    summary: if expanded {
+                        purpose.to_owned()
+                    } else {
+                        step.call.command.clone()
+                    },
+                    detail,
+                },
                 cx,
-            ))
+            )
         };
+        if expanded {
+            if !pending {
+                card = card.child(super::tool_ui::section("输入", &p));
+            }
+            card = if let Some(edit) = &step.edit {
+                card.child(
+                    div()
+                        .p(px(8.))
+                        .rounded(px(12.))
+                        .bg(p.card)
+                        .border_1()
+                        .border_color(p.acc)
+                        .child(
+                            Textarea::new(edit)
+                                .appearance(false)
+                                .p_0()
+                                .text_size(px(12.5))
+                                .font_family(MONO_FONT),
+                        ),
+                )
+            } else if pending {
+                // Wrap the original text, never the shortened tool summary. Keep it selectable.
+                card.child(
+                    command_surface(cx)
+                        .id(SharedString::from(format!("{display_key}:scroll")))
+                        .max_h(px(if compact { 100. } else { 164. }))
+                        .overflow_y_scroll()
+                        .p(px(8.))
+                        .rounded(px(10.))
+                        .whitespace_normal()
+                        .child(super::subagent_ui::selectable(
+                            format!("{display_key}:command"),
+                            &step.call.command,
+                            window,
+                            cx,
+                        )),
+                )
+            } else {
+                card.child(command_block(
+                    &step.call.command,
+                    SharedString::from(format!("{display_key}:command")),
+                    self.selection_scroll.clone(),
+                    cx,
+                ))
+            };
         }
         if step.started.is_some() {
-            if expanded && let Some(output)=self.state.output_panes.get(&display_key){card=card.child(super::tool_ui::section("输出",&p)).child(output.clone());}
-            let scope=scope.clone();let call_id=step.call.id.clone();
-            card=card.child(step_actions().pt(px(8.)).border_t_1().border_color(p.line).child(pill_action(SharedString::from(format!("{display_key}:stop")),"停止任务",ActionTone::Danger,cx).on_click(cx.listener(move|s,_,_,cx|{if let Some(tasks)=s.tool_tasks(&scope)&&let Some(task)=s.tool_task(&scope,&call_id,None){tasks.stop(&task.id);}cx.notify();}))));
+            if expanded && let Some(output) = self.state.output_panes.get(&display_key) {
+                card = card.child(super::tool_ui::section("输出", &p)).child(output.clone());
+            }
+            let scope = scope.clone();
+            let call_id = step.call.id.clone();
+            card = card.child(
+                step_actions().pt(px(8.)).border_t_1().border_color(p.line).child(
+                    pill_action(
+                        SharedString::from(format!("{display_key}:stop")),
+                        "停止任务",
+                        ActionTone::Danger,
+                        cx,
+                    )
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if let Some(tasks) = s.tool_tasks(&scope)
+                            && let Some(task) = s.tool_task(&scope, &call_id, None)
+                        {
+                            tasks.stop(&task.id);
+                        }
+                        cx.notify();
+                    })),
+                ),
+            );
         } else {
-            let caps = step.call.session_id.as_deref().and_then(|id| {
-                self.runtime.as_ref()?.router.catalog.resolve(id).ok().map(|e| e.binding.capabilities)
-            }).unwrap_or_else(|| self.capabilities.clone());
-            if !step.interaction && caps.terminal && caps.background {
+            if choose_target {
                 let mut track = div()
                     .flex()
                     .items_center()
@@ -463,100 +648,135 @@ impl Drawer {
                                 "ai-target-background"
                             })
                             .h(px(26.))
-                            .px(px(12.))
+                            .px(px(if compact { 8. } else { 12. }))
                             .rounded(px(8.))
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
                             .text_size(px(11.5))
-                            .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                            .font_weight(if active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
                             .text_color(if active { p.tx } else { p.tx2 })
                             .when(active, |d| d.bg(p.card).shadow(crate::ui::item_shadow(&p)))
                             .when(!active, |d| d.hover(|d| d.text_color(p.tx)))
                             .child(target.label())
-                            .on_click(cx.listener({ let key=key.clone(); move |s, _, _, cx| {
-                                if let Some(step) = s.state.active_steps.get_mut(&key) {
-                                    step.call.target = target;
+                            .on_click(cx.listener({
+                                let key = key.clone();
+                                move |s, _, _, cx| {
+                                    if let Some(step) = s.state.active_steps.get_mut(&key) {
+                                        step.call.target = target;
+                                    }
+                                    cx.notify();
                                 }
-                                cx.notify();
-                            } })),
+                            })),
                     );
                 }
                 card = card.child(track);
             }
-            if let Some(reason) = &step.reason {
-                card = card.child(crate::ui::field_input(reason, crate::ui::Surface::Card2, false)).child(
-                    div().flex().justify_end().child(
-                        pill_action("ai-step-deny-confirm", "确认拒绝", ActionTone::Danger, cx)
-                            .h(px(32.))
-                            .px(px(14.))
-                            .rounded(px(10.))
-                            .text_size(px(12.5))
-                            .on_click(cx.listener({ let key=key.clone(); move |s, _, _, cx| s.approve(&key, true, cx) })),
-                    ),
+            // Keep the warning beside the decision even when scrolling to the bottom of a long card.
+            if red {
+                card = card.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(p.err)
+                        .child(crate::ui::dot(p.err, 6.))
+                        .child("高危命令，需要确认"),
                 );
+            }
+            if let Some(reason) = &step.reason {
+                card = card
+                    .child(crate::ui::field_input(reason, crate::ui::Surface::Card2, false))
+                    .child(
+                        div().flex().justify_end().child(
+                            pill_action("ai-step-deny-confirm", "确认拒绝", ActionTone::Danger, cx)
+                                .h(px(32.))
+                                .px(px(if compact { 8. } else { 14. }))
+                                .rounded(px(10.))
+                                .text_size(px(12.5))
+                                .on_click(cx.listener({
+                                    let key = key.clone();
+                                    move |s, _, _, cx| s.approve(&key, true, cx)
+                                })),
+                        ),
+                    );
             } else {
                 card = card.child(
                     div()
-                        .pt(px(8.))
-                        .border_t_1()
-                        .border_color(p.line)
                         .flex()
                         .flex_wrap()
                         .items_center()
-                        .gap(px(8.))
+                        .gap(px(if compact { 4. } else { 8. }))
                         .child(
                             dialogs::button(
                                 "ai-step-run",
-                                if step.interaction {"发送"}else{"运行"},
+                                if step.interaction { "发送" } else { "运行" },
                                 if red { Tone::Danger } else { Tone::Primary },
                                 true,
                             )
                             .h(px(32.))
-                            .px(px(14.))
+                            .px(px(if compact { 8. } else { 14. }))
                             .rounded(px(10.))
                             .text_size(px(12.5))
-                            .on_click(cx.listener({ let key=key.clone(); move |s, _, _, cx| s.approve(&key, false, cx) })),
+                            .on_click(cx.listener({
+                                let key = key.clone();
+                                move |s, _, _, cx| s.approve(&key, false, cx)
+                            })),
                         )
-                        .when(!step.interaction, |d| d.child(
-                            pill_action("ai-step-edit", "编辑", ActionTone::Card, cx)
-                                .h(px(32.))
-                                .px(px(12.))
-                                .rounded(px(10.))
-                                .text_size(px(12.5))
-                                .text_color(p.tx)
-                                .on_click(cx.listener({ let key=key.clone(); move |s, _, w, cx| {
-                                    if let Some(step) = s.state.active_steps.get_mut(&key) {
-                                        let command = step.call.command.clone();
-                                        let edit = cx.new(|cx| {
-                                            // Approval must expose the entire edited command too.
-                                            let mut i =
-                                                TextareaState::new(w, cx).auto_grow(1, usize::MAX);
-                                            i.set_value(command, w, cx);
-                                            i
-                                        });
-                                        step._edit_subscription =
-                                            Some(cx.observe(&edit, |_, _, cx| cx.notify()));
-                                        step.edit = Some(edit);
-                                    }
-                                    cx.notify();
-                                } })),
-                        ))
+                        .when(!step.interaction, |d| {
+                            d.child(
+                                pill_action("ai-step-edit", "编辑", ActionTone::Quiet, cx)
+                                    .h(px(32.))
+                                    .px(px(if compact { 8. } else { 12. }))
+                                    .rounded(px(10.))
+                                    .text_size(px(12.5))
+                                    .text_color(p.tx)
+                                    .on_click(cx.listener({
+                                        let key = key.clone();
+                                        move |s, _, w, cx| {
+                                            if let Some(step) = s.state.active_steps.get_mut(&key) {
+                                                let command = step.call.command.clone();
+                                                let edit = cx.new(|cx| {
+                                                    // Approval must expose the entire edited command too.
+                                                    let mut i = TextareaState::new(w, cx).auto_grow(1, usize::MAX);
+                                                    i.set_value(command, w, cx);
+                                                    i
+                                                });
+                                                step._edit_subscription =
+                                                    Some(cx.observe(&edit, |_, _, cx| cx.notify()));
+                                                step.edit = Some(edit);
+                                            }
+                                            cx.notify();
+                                        }
+                                    })),
+                            )
+                        })
                         .child(
-                            pill_action("ai-step-deny", "拒绝", ActionTone::Danger, cx)
+                            pill_action("ai-step-deny", "拒绝", ActionTone::Quiet, cx)
+                                .text_color(if red { p.tx } else { p.err })
                                 .h(px(32.))
-                                .px(px(12.))
+                                .px(px(if compact { 8. } else { 12. }))
                                 .rounded(px(10.))
                                 .text_size(px(12.5))
-                                .on_click(cx.listener({ let key=key.clone(); move |s, _, w, cx| {
-                                    if let Some(step) = s.state.active_steps.get_mut(&key) {
-                                        step.reason = Some(cx.new(|cx| {
-                                            InputState::new(w, cx).placeholder("拒绝原因（可选）")
-                                        }));
+                                .on_click(cx.listener({
+                                    let key = key.clone();
+                                    move |s, _, w, cx| {
+                                        if let Some(step) = s.state.active_steps.get_mut(&key) {
+                                            step.reason =
+                                                Some(cx.new(|cx| {
+                                                    InputState::new(w, cx).placeholder("拒绝原因（可选）")
+                                                }));
+                                        }
+                                        cx.notify();
                                     }
-                                    cx.notify();
-                                } })),
+                                })),
                         ),
                 );
             }
@@ -570,7 +790,6 @@ pub(super) enum ActionTone {
     Surface,
     Card,
     Accent,
-    Warn,
     Danger,
     Quiet,
 }
@@ -635,10 +854,6 @@ pub(super) fn pill_action(
             .bg(p.accs)
             .text_color(p.acc)
             .hover(|d| d.bg(p.acc.opacity(0.18))),
-        ActionTone::Warn => base
-            .bg(p.warns)
-            .text_color(p.warn)
-            .hover(|d| d.bg(p.warn.opacity(0.2))),
         ActionTone::Danger => base
             .bg(p.errs)
             .text_color(p.err)

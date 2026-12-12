@@ -702,6 +702,31 @@ impl MonitorPanel {
             .children(cards.into_iter().map(|card|div().w(px(cell_width)).h(px(157.)).flex_none().min_w_0().flex().child(card))))
     }
 
+    fn open_attention(&mut self, action: &AttentionAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            AttentionAction::AnalyzeDisk(mount) => cx.emit(MonitorPanelEvent::AnalyzeDisk(mount.clone())),
+            AttentionAction::ShowProcess(pid) => self.show_process(*pid, window, cx),
+            AttentionAction::ShowService(name) => self.show_service(name, window, cx),
+            AttentionAction::ShowContainer(name) => self.show_container(name, cx),
+        }
+    }
+
+    fn attention_summary(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let items = model::attention(&self.data);
+        let first = items.iter().find(|item| item.tone == Tone::Err).or_else(|| items.first())?;
+        let action = first.action.clone();
+        let (bg, fg) = tone_colors(p, first.tone);
+        let title = if first.detail.is_empty() { first.title.clone() } else { format!("{} · {}", first.title, first.detail) };
+        Some(div().id("monitor-first-alert").flex_none().min_w_0().flex().items_center().gap(px(10.))
+            .px(px(14.)).h(px(36.)).rounded(px(12.)).bg(bg).text_color(fg).text_size(px(12.5))
+            .cursor_pointer().hover(|d| d.opacity(0.85))
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(format!("需关注 {}", items.len())))
+            .child(ellipsis("monitor-first-alert-text", title).flex_1())
+            .child(div().flex_none().child(format!("{} →", first.action_label)))
+            .on_click(cx.listener(move |s, _, w, cx| s.open_attention(&action, w, cx)))
+            .into_any_element())
+    }
+
     fn render_attention(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let items = model::attention(&self.data);
         #[cfg(debug_assertions)] let items=if crate::proto::requested() && !self.data.local(){items.into_iter().map(|mut item|{if item.tag=="磁盘"{item.detail="按近 7 天增速约 11 天后写满 · 最大目录 /data/backups".into();}item}).collect::<Vec<_>>()}else{items};
@@ -763,12 +788,7 @@ impl MonitorPanel {
                         .text_color(p.acc)
                         .child(format!("{} →", item.action_label)),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| match &action {
-                    AttentionAction::AnalyzeDisk(mount) => cx.emit(MonitorPanelEvent::AnalyzeDisk(mount.clone())),
-                    AttentionAction::ShowProcess(pid) => this.show_process(*pid, window, cx),
-                    AttentionAction::ShowService(name) => this.show_service(name, window, cx),
-                    AttentionAction::ShowContainer(name) => this.show_container(name, cx),
-                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_attention(&action, window, cx)))
         });
         let list: Vec<_> = list.collect();
         self.card(p)
@@ -924,6 +944,7 @@ impl MonitorPanel {
             .child(crate::ui::scroll::page_scroll("overview-fades", div().id("monitor-overview-scroll").w_full().flex_1().min_h_0().min_w_0()
                 .overflow_y_scroll().track_scroll(&self.overview_scroll).flex().flex_col().gap(px(10.))
                 .when(stale,|d|d.opacity(0.5))
+                .when(!stale, |d| d.children(self.attention_summary(p, cx)))
                 .child(self.render_cards(&cards,clock,p,window,cx))
                 .child(self.render_lower(clock,p,window,cx)), &self.overview_scroll, p.win, 0.))
             .into_any_element()

@@ -2,7 +2,11 @@
 use shellmate_term::cast::{Cast, Data, Event, Header};
 
 pub fn standard(dark: bool) -> Cast {
-    let frames = super::DATA["REC"][0]["frames"].a();
+    recording(0, dark)
+}
+
+pub fn recording(row: usize, dark: bool) -> Cast {
+    let frames = super::DATA["REC"][row]["frames"].a();
     let mut header = Header::new(100, 26);
     header.timestamp = Some(super::timestamp("09:41"));
     let events = frames

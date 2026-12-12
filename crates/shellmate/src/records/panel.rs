@@ -89,11 +89,21 @@ impl OpenRecords {
     }
 }
 
+/// Keep the last known list available after a transient catalog or directory error.
+fn replace_list<T, E: std::fmt::Display>(rows: &mut Vec<T>, result: Result<Vec<T>, E>) -> Option<String> {
+    match result {
+        Ok(fresh) => { *rows = fresh; None }
+        Err(error) => Some(error.to_string()),
+    }
+}
+
 pub struct RecordsWindow {
     store: shellmate_store::SharedStore,
     log_root: PathBuf,
     recordings: Vec<Recording>,
     logs: Vec<LogFile>,
+    recording_error: Option<String>,
+    log_error: Option<String>,
     selected: usize,
     logs_tab: bool,
     active: HashSet<i64>,
@@ -108,6 +118,9 @@ pub struct RecordsWindow {
     show_times: bool,
     last_tick: Instant,
     query: Entity<InputState>,
+    record_query: Entity<InputState>,
+    before_search: Option<i64>,
+    exported: Option<(PathBuf, bool)>,
     log_lines: Vec<String>,
     log_scroll: gpui::UniformListScrollHandle,
     filtered: Vec<usize>,
@@ -130,11 +143,13 @@ impl RecordsWindow {
         cx: &mut App,
     ) -> OpenRecords {
         let body = cx.new(|cx| {
-            let recordings = store.borrow().recordings().unwrap_or_default();
+            let mut recordings = Vec::new();
+            let recording_error = replace_list(&mut recordings, store.borrow().recordings());
             let index = selected
                 .and_then(|id| recordings.iter().position(|r| r.id == id))
                 .unwrap_or(0);
-            let logs = session_log::list(&log_root).unwrap_or_default();
+            let mut logs = Vec::new();
+            let log_error = replace_list(&mut logs, session_log::list(&log_root));
             let terminal = cx.new(|cx| Terminal::new(cx.terminal_style().palette, cx));
             terminal.update(cx, |t, cx| {
                 t.replay_reset(80, 24);
@@ -161,6 +176,20 @@ impl RecordsWindow {
                 view.replay_time_color = cx.palette().tx3;
                 view
             });
+            let record_query = cx.new(|cx| InputState::new(window, cx).placeholder("搜索标题、主机或日期"));
+            let search = cx.subscribe(&record_query, |s: &mut Self, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) && !s.logs_tab {
+                    let text = input.read(cx).value();
+                    if text.trim().is_empty() {
+                        if let Some(id) = s.before_search.take()
+                            && let Some(i) = s.recordings.iter().position(|r| r.id == id) { s.select(i, cx); }
+                    } else {
+                        if s.before_search.is_none() { s.before_search = s.recordings.get(s.selected).map(|r| r.id); }
+                        s.ensure_match(cx);
+                    }
+                    cx.notify();
+                }
+            });
             let query = cx.new(|cx| InputState::new(window, cx).placeholder("过滤日志"));
             let subscription = cx.subscribe(&query, |this: &mut Self, _, event, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -172,6 +201,8 @@ impl RecordsWindow {
                 log_root,
                 recordings,
                 logs,
+                recording_error,
+                log_error,
                 selected: index,
                 logs_tab,
                 active,
@@ -195,7 +226,10 @@ impl RecordsWindow {
                 truncated: false,
                 rename: None,
                 progress: Rc::new(Cell::new(None)),
-                _subscriptions: vec![subscription],
+                record_query,
+                before_search: None,
+                exported: None,
+                _subscriptions: vec![subscription, search],
                 timer: None,
                 #[cfg(debug_assertions)]
                 demo_end: None,
@@ -273,10 +307,19 @@ impl RecordsWindow {
             }
         }
     }
+    fn ensure_match(&mut self, cx: &mut Context<Self>) {
+        let query = self.record_query.read(cx).value();
+        if self.logs_tab || query.trim().is_empty() { return; }
+        if !self.recordings.get(self.selected).is_some_and(|r| matches_recording(r, &query)) {
+            let index = self.recordings.iter().position(|r| matches_recording(r, &query)).unwrap_or(self.recordings.len());
+            if index != self.selected { self.select(index, cx); }
+        }
+    }
     fn load(&mut self, cx: &mut Context<Self>) {
         self.play.playing = false;
         self.play.position = 0.;
         self.timeline = None;
+        self.exported = None;
         self.error = None;
         self.rename = None;
         self.generation += 1;
@@ -284,6 +327,7 @@ impl RecordsWindow {
         if self.logs_tab {
             self.log_lines.clear();
             self.filtered.clear();
+            self.truncated = false;
             let Some(file) = self.logs.get(self.selected) else {
                 self.loading = false;
                 return;
@@ -322,6 +366,14 @@ impl RecordsWindow {
             };
             if self.active.contains(&row.id) {
                 self.loading = false;
+                return;
+            }
+            #[cfg(debug_assertions)]
+            if crate::prototype_fixture() && row.path.is_empty() {
+                self.loading = false;
+                self.terminal.update(cx, |t, _| t.replay_reset(100, 26));
+                self.timeline = Some(Timeline::new(crate::proto::replay::recording(self.selected, cx.is_dark())));
+                self.seek(0., true, cx);
                 return;
             }
             let path = PathBuf::from(&row.path);
@@ -383,10 +435,11 @@ impl RecordsWindow {
                 .is_some_and(|r| self.active.contains(&r.id));
             let selected = self.recordings.get(self.selected).map(|r| r.id);
             self.active = active;
-            self.recordings = self.store.borrow().recordings().unwrap_or_default();
-            self.selected = selected
-                .and_then(|id| self.recordings.iter().position(|r| r.id == id))
-                .unwrap_or(0);
+            self.recording_error = replace_list(&mut self.recordings, self.store.borrow().recordings());
+            if !self.logs_tab {
+                self.selected = selected.and_then(|id| self.recordings.iter().position(|r| r.id == id)).unwrap_or(0);
+            }
+            self.ensure_match(cx);
             if was_active && !self.logs_tab {
                 self.load(cx);
             }
@@ -473,8 +526,25 @@ impl RecordsWindow {
     fn switch(&mut self, logs: bool, cx: &mut Context<Self>) {
         self.logs_tab = logs;
         self.selected = 0;
-        self.logs = session_log::list(&self.log_root).unwrap_or_default();
+        self.reload_list(false, cx);
+    }
+    fn reload_list(&mut self, preserve: bool, cx: &mut Context<Self>) {
+        if self.logs_tab {
+            let path = self.logs.get(self.selected).map(|f| f.path.clone());
+            self.log_error = replace_list(&mut self.logs, session_log::list(&self.log_root));
+            if preserve {
+                self.selected = self.logs.iter().position(|f| Some(&f.path) == path.as_ref()).unwrap_or(0);
+            }
+        } else {
+            let id = self.recordings.get(self.selected).map(|r| r.id);
+            self.recording_error = replace_list(&mut self.recordings, self.store.borrow().recordings());
+            if preserve {
+                self.selected = self.recordings.iter().position(|r| Some(r.id) == id).unwrap_or(0);
+            }
+        }
         self.load(cx);
+        self.ensure_match(cx);
+        cx.notify();
     }
     pub(crate) fn delete_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.recordings.get(self.selected).cloned() else {
@@ -502,9 +572,12 @@ impl RecordsWindow {
                     .delete_recording(row.id)
                     .map_err(|e| e.to_string())?;
                 this.update(cx, |s, cx| {
-                    s.recordings = s.store.borrow().recordings().unwrap_or_default();
+                    s.recordings.retain(|r| r.id != row.id);
+                    s.recording_error = replace_list(&mut s.recordings, s.store.borrow().recordings());
                     s.selected = s.selected.min(s.recordings.len().saturating_sub(1));
                     s.load(cx);
+                    s.ensure_match(cx);
+                    cx.notify();
                 })
                 .ok();
                 Ok(())
@@ -518,36 +591,28 @@ impl RecordsWindow {
             return;
         };
         let source = PathBuf::from(&row.path);
-        let suggested = source
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or("recording.cast");
-        let picked = cx.prompt_for_new_path(
-            source.parent().unwrap_or(std::path::Path::new(".")),
-            Some(suggested),
-        );
+        let suggested = source.file_name().and_then(|n| n.to_str()).unwrap_or("recording.cast");
+        let picked = cx.prompt_for_new_path(source.parent().unwrap_or(std::path::Path::new(".")), Some(suggested));
+        let generation = self.generation;
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(path))) = picked.await {
-                let result = cx
-                    .background_executor()
-                    .spawn(async move {
-                        if path != source {
-                            std::fs::copy(source, path).map(|_| ())
-                        } else {
-                            Ok(())
-                        }
-                    })
-                    .await;
-                this.update(cx, |s, cx| {
-                    if let Err(e) = result {
-                        s.error = Some(format!("导出失败：{e}"));
-                    }
-                    cx.notify();
-                })
-                .ok();
-            }
-        })
-        .detach();
+            let result = match picked.await {
+                Ok(Ok(Some(path))) => cx.background_executor().spawn(async move {
+                    export_cast(&source, &path).map(|copied| (path, copied)).map_err(|e| format!("导出失败：{e}"))
+                }).await,
+                Ok(Ok(None)) => return,
+                _ => Err("无法选择导出位置".to_owned()),
+            };
+            _ = this.update(cx, |s, cx| {
+                if generation != s.generation { return; }
+                s.exported = None;
+                s.error = None;
+                match result {
+                    Ok(exported) => s.exported = Some(exported),
+                    Err(error) => s.error = Some(error),
+                }
+                cx.notify();
+            });
+        }).detach();
     }
     fn begin_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(row) = self.recordings.get(self.selected) {
@@ -578,6 +643,7 @@ impl RecordsWindow {
                 Err(e) => self.error = Some(e.to_string()),
             }
         }
+        self.ensure_match(cx);
         cx.notify();
     }
     #[cfg(debug_assertions)]
@@ -611,6 +677,18 @@ impl DialogBody for RecordsWindow {
         self.play.playing = false;
     }
 }
+fn export_cast(source: &std::path::Path, path: &std::path::Path) -> std::io::Result<bool> {
+    if path.try_exists()? && same_file::is_same_file(source, path)? { return Ok(false); }
+    std::fs::copy(source, path).map(|_| true)
+}
+
+fn matches_recording(row: &Recording, query: &str) -> bool {
+    if query.trim().is_empty() { return true; }
+    let haystack = format!("{} {} {} {} {}", row.title, row.host, row.label, date_label(row.started_at),
+        archive::local_time(row.started_at, "%Y-%m-%d %H:%M")).to_lowercase();
+    query.to_lowercase().split_whitespace().all(|word| haystack.contains(word))
+}
+
 fn date_label(unix: i64) -> String {
     let now = archive::now();
     #[cfg(debug_assertions)]
@@ -674,7 +752,11 @@ impl Render for RecordsWindow {
                 );
             }
         } else {
+            let query = self.record_query.read(cx).value();
+            let mut count = 0;
             for (i, row) in self.recordings.iter().enumerate() {
+                if !matches_recording(row, &query) { continue; }
+                count += 1;
                 let deletable = !self.active.contains(&row.id);
                 let error = self.errors.get(&row.id).cloned().or_else(|| {
                     (!crate::prototype_fixture() && !std::path::Path::new(&row.path).is_file())
@@ -793,6 +875,9 @@ impl Render for RecordsWindow {
                         }),
                 );
             }
+            if count == 0 && !query.trim().is_empty() {
+                list = list.child(div().p(px(12.)).text_color(p.tx2).text_size(px(12.)).child("试试主机名或日期"));
+            }
         }
         let nav = div()
             .w(px(246.))
@@ -867,6 +952,7 @@ impl Render for RecordsWindow {
                             )
                     }),
             )
+            .when(!self.logs_tab, |d| d.child(Input::new(&self.record_query).small().cleanable(true)))
             .child(dialogs::scroll_body("archive-list", list));
         let mut body = div()
             .flex_1()
@@ -875,10 +961,20 @@ impl Render for RecordsWindow {
             .flex()
             .flex_col()
             .gap(px(12.));
+        let list_error = if self.logs_tab { &self.log_error } else { &self.recording_error };
+        if let Some(error) = list_error {
+            let has_rows = if self.logs_tab { !self.logs.is_empty() } else { !self.recordings.is_empty() };
+            let label = if has_rows { "刷新失败，显示上次记录" } else { "列表读取失败" };
+            body = body.child(div().flex_none().min_w_0().flex().items_center().gap(px(8.))
+                .child(crate::ui::ellipsis("records-load-error", format!("{label} · {error}"))
+                    .flex_1().text_size(px(12.)).text_color(p.err))
+                .child(dialogs::button("records-retry", "重新加载", dialogs::Tone::Plain, true)
+                    .on_click(cx.listener(|s, _, _, cx| s.reload_list(true, cx)))));
+        }
         if self.logs_tab {
             let selected = self.logs.get(self.selected);
             let heading = selected.map_or_else(
-                || "暂无会话日志".into(),
+                || if self.log_error.is_some() { "会话日志不可用" } else { "暂无会话日志" }.into(),
                 |f| format!("{} · {}", f.host, f.date),
             );
             let path = selected.map(|f| f.path.clone());
@@ -928,6 +1024,10 @@ impl Render for RecordsWindow {
                                 }),
                         ),
                 )
+                .when(!self.loading && self.error.is_none() && selected.is_some() && self.filtered.is_empty(), |d| {
+                    d.child(div().text_size(px(12.5)).text_color(p.tx2)
+                        .child(if self.log_lines.is_empty() { "此日志还没有内容" } else { "没有匹配的日志行，请更改筛选条件" }))
+                })
                 .when(self.truncated, |d| {
                     d.child(
                         div()
@@ -988,10 +1088,13 @@ impl Render for RecordsWindow {
                         )
                         .child(crate::ui::scroll::scroll_fades(self.log_scroll.0.borrow().base_handle.clone(), p.card)),
                 );
+        } else if self.recordings.get(self.selected).is_none() && !self.record_query.read(cx).value().trim().is_empty() {
+            body = body.child(div().flex_1().flex().items_center().justify_center().text_color(p.tx2)
+                .child("没有匹配的录制"));
         } else {
             let row = self.recordings.get(self.selected);
             let recording = row.is_some_and(|r| self.active.contains(&r.id));
-            let title = row.map_or_else(|| "暂无录制".into(), |r| r.title.clone());
+            let title = row.map_or_else(|| if self.recording_error.is_some() { "录制列表不可用" } else { "暂无录制" }.into(), |r| r.title.clone());
             let sub = row.map_or_else(String::new, |r| {
                 format!("{} · {} · asciinema v2", r.label, date_label(r.started_at))
             });
@@ -1018,7 +1121,16 @@ impl Render for RecordsWindow {
                         .text_color(p.tx2)
                         .child(sub),
                 );
-            body = body.child(header).child(
+            body = body.child(header)
+                .children(self.exported.clone().map(|(path, copied)| {
+                    let text = if copied { "已导出" } else { "已选择原文件，无需复制" };
+                    div().flex().flex_none().gap(px(8.)).items_center()
+                        .child(crate::ui::ellipsis("record-export-path", format!("{text} · {}", path.display()))
+                            .flex_1().text_size(px(12.)).text_color(p.tx2))
+                        .child(dialogs::button("show-export", "显示文件", dialogs::Tone::Plain, true)
+                            .on_click(move |_, _, cx| cx.reveal_path(&path)))
+                }))
+                .child(
                 div()
                     .flex_1()
                     .min_h_0()
@@ -1039,13 +1151,26 @@ impl Render for RecordsWindow {
                                 .p(px(22.))
                                 .text_size(px(13.))
                                 .text_color(p.tx2)
+                                .flex_col().gap(px(14.))
                                 .child(if recording {
                                     "正在录制，停止后可回放"
                                 } else if self.loading {
                                     "正在读取录制…"
                                 } else {
                                     "选择一条录制开始回放"
-                                }),
+                                })
+                                .children(row.filter(|_| recording).map(|r| {
+                                    let id = r.id;
+                                    dialogs::button("return-to-terminal", "返回所在终端", dialogs::Tone::Primary, true)
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            if crate::workspace::Workspace::locate_recording(id, cx) {
+                                                s.dismiss(w, cx);
+                                            } else {
+                                                s.error = Some("未找到录制中的终端，请刷新列表".to_owned());
+                                                cx.notify();
+                                            }
+                                        }))
+                                })),
                         )
                     }),
             );
@@ -1387,5 +1512,44 @@ mod tests {
             ITEM_ACTIONS[1].1.handler(),
             RecordsWindow::delete_selected as ItemHandler
         ));
+    }
+}
+
+#[cfg(test)]
+mod list_tests {
+    use super::replace_list;
+
+    #[test]
+    fn matches_by_title_host_and_date_together() {
+        let row = super::Recording {
+            id: 4, title: "检查 Nginx".into(), host: "production-01".into(), label: "运维".into(),
+            started_at: 1_700_000_000, cols: 80, rows: 24, size: 0, duration: 0., path: String::new(),
+        };
+        assert!(super::matches_recording(&row, "NGINX prod 2023-11"));
+        assert!(super::matches_recording(&row, "运维"));
+        assert!(!super::matches_recording(&row, "prod 2025"));
+    }
+
+    #[test]
+    fn exporting_to_the_original_or_its_alias_preserves_the_recording() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("demo.cast");
+        let dst = root.path().join("export.cast");
+        std::fs::write(&src, "recorded output").unwrap();
+        assert!(!super::export_cast(&src, &src).unwrap());
+        std::fs::hard_link(&src, &dst).unwrap();
+        assert!(!super::export_cast(&src, &dst).unwrap());
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "recorded output");
+        std::fs::remove_file(&dst).unwrap();
+        assert!(super::export_cast(&src, &dst).unwrap());
+    }
+
+    #[test]
+    fn read_error_keeps_last_success_but_empty_success_clears_it() {
+        let mut rows = vec![42];
+        assert_eq!(replace_list(&mut rows, Err("unavailable")).as_deref(), Some("unavailable"));
+        assert_eq!(rows, [42]);
+        assert_eq!(replace_list(&mut rows, Ok::<_, &str>(vec![])), None);
+        assert!(rows.is_empty());
     }
 }

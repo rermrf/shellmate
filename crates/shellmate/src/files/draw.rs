@@ -200,6 +200,25 @@ impl FilesPanel {
         let offline = (!ready).then_some(if self.is_local() { "目录就绪后可用" } else { "连接就绪后可用" });
         let no_selection = if ready { Some("先选中要下载的文件或目录") } else { offline };
         let can_download = self.model.download_path().is_some();
+        let address = div().min_w_0().flex().items_center().gap(px(6.));
+        let address = if let Some(locator) = &self.locator {
+            address.when(locator.path && self.model.follow() && self.width >= 570., |d| d.child(
+                div().flex_none().text_size(px(11.5)).text_color(p.tx2).child("跳转后暂停跟随")))
+                .child(div().flex_1().min_w_0().child(Input::new(&locator.input).small()))
+                .when(locator.path, |d| d.child(Self::button("jump-path", "跳转", true, p)
+                    .tooltip(|w, cx| Tooltip::new("成功跳转后暂停跟随终端").build(w, cx))
+                    .on_click(cx.listener(|s, _, w, cx| s.accept_locator(w, cx)))))
+                .when(!locator.path, |d| d.child(div().flex_none().text_color(p.tx2).text_size(px(12.))
+                    .child(format!("{} 项", self.model.visible_count()))))
+                .child(Self::button("close-locator", "取消", false, p)
+                    .on_click(cx.listener(|s, _, w, cx| s.end_locator(w, cx))))
+        } else {
+            address.child(div().flex_1().min_w_0().overflow_hidden().flex().child(self.render_breadcrumbs(p, cx)))
+                .child(Self::tool("edit-path", "路径", false, offline, p)
+                    .when(ready, |d| d.on_click(cx.listener(|s, _, w, cx| s.locate(true, w, cx)))))
+                .child(Self::button("filter-files", "筛选", false, p)
+                    .on_click(cx.listener(|s, _, w, cx| s.locate(false, w, cx))))
+        };
         div().w_full().min_w_0().opacity(opacity)
             .flex().flex_wrap()
             .items_center()
@@ -208,7 +227,8 @@ impl FilesPanel {
             .pr(px(14.))
             .pt(px(12.))
             .pb(px(10.))
-            .child(div().min_w_0().flex().when(crate::layout::Responsive::at(self.width).files_toolbar_stacked,|d|d.w_full().flex_none()).when(!crate::layout::Responsive::at(self.width).files_toolbar_stacked,|d|d.flex_1()).child(self.render_breadcrumbs(p,cx)))
+            .child(address.when(crate::layout::Responsive::at(self.width).files_toolbar_stacked || self.width < 1060., |d| d.w_full().flex_none())
+                .when(self.width >= 1060., |d| d.flex_1()))
             .child(self.render_follow(p, cx))
             .child(
                 Self::tool("new-folder", "新建文件夹", false, offline, p)
@@ -457,7 +477,7 @@ impl FilesPanel {
                 });
                 self.message(reason.clone(), p.err, back, Some(Lucide::CircleAlert))
             }
-            (_, View::List) if self.model.entries().is_empty() => {
+            (_, View::List) if self.model.visible_count() == 0 => {
                 let parent = if self.model.has_parent() { self.render_row(0, p, cx) } else { None };
                 div()
                     .flex_1()
@@ -471,7 +491,7 @@ impl FilesPanel {
                             .text_center()
                             .text_size(px(13.))
                             .text_color(p.tx2)
-                            .child("空目录 · 拖入文件或新建文件夹"),
+                            .child(if self.model.filter().is_empty() { "空目录 · 拖入文件或新建文件夹" } else { "没有匹配项 · 按 Esc 清除筛选" }),
                     )
                     .into_any_element()
             }
@@ -807,7 +827,7 @@ impl Render for FilesPanel {
             .child(div().flex().flex_1().min_w_0().min_h_0().gap(px(10.)).opacity(details)
                 .child(self.render_files_card(toolbar,&p,cx))
                 .when(inline,|d|d.child(self.render_details(window,&p,cx))))
-            .children(self.render_queue(&p,cx))
+            .children(self.render_queue(window.viewport_size().height.into(), &p, cx))
             .children(self.render_menu(&p,cx))
             .when(!inline&&self.details_open,|d|d.child(
                 div().id("file-detail-overlay").absolute().inset_0().occlude().bg(p.scrim).flex().justify_end()

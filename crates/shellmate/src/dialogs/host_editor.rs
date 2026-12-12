@@ -67,6 +67,7 @@ pub struct HostEditor {
     proxy: Entity<crate::proxy_settings::ProxyEditor>,
     ai_note: Entity<TextareaState>,
     ai_note_load_error: Option<String>,
+    pending_note: Option<(HostId, String)>,
     workspace: WeakEntity<Workspace>,
     /// The saved host being edited (`None` for new hosts and copies).
     original: Option<Host>,
@@ -276,6 +277,7 @@ impl HostEditor {
                 proxy,
                 ai_note,
                 ai_note_load_error: note.as_ref().err().cloned(),
+                pending_note: None,
                 base: original.clone().unwrap_or_else(|| {
                     let mut host = Host::new("", "");
                     // Copies retain compatibility data that the form no longer exposes.
@@ -811,8 +813,33 @@ impl HostEditor {
     }
 }
 
+impl HostEditor {
+    // Once the library has committed, retries must not write the host or credentials again.
+    fn save_pending_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use gpui::component::{WindowExt as _, notification::Notification};
+        let Some((id, name)) = &self.pending_note else { return false };
+        let text = self.ai_note.read(cx).value().to_string();
+        match self.workspace.update(cx, |ws, _| ws.save_ai_host_note(id, &text)) {
+            Ok(Ok(())) => {
+                window.push_notification(Notification::success(format!("已保存 {name}")), cx);
+                true
+            }
+            Ok(Err(message)) => {
+                self.error = Some(message.into());
+                self.ai_note.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+                false
+            }
+            Err(_) => true,
+        }
+    }
+}
+
 impl DialogBody for HostEditor {
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pending_note.is_some() {
+            return self.save_pending_note(window, cx);
+        }
         let home = std::env::home_dir();
         let draft = match build_draft(&self.fields(cx), Some(&self.base), home.as_deref()) {
             Ok(draft) => draft,
@@ -835,12 +862,12 @@ impl DialogBody for HostEditor {
             crate::security::ensure_unlocked(manager,"保存凭据",window,cx,move|ok,w,cx|{this.update(cx,|s,cx|{if ok{s.submit(w,cx);}else{s.error=Some("已取消保存凭据与主机".into());cx.notify();}}).ok();});
             return false;
         }
-        let saved = self.workspace.update(cx, |workspace, cx| {
-            workspace.save_host_draft(draft, credential, window, cx)?;
-            workspace.save_ai_host_note(&id,&ai_note)
-        });
-        match saved {
-            Ok(Ok(())) => true,
+        let name = draft.host.name.clone();
+        match self.workspace.update(cx, |ws, cx| ws.save_host_draft(draft, credential, window, cx)) {
+            Ok(Ok(())) => {
+                self.pending_note = Some((id, name));
+                self.save_pending_note(window, cx)
+            }
             Ok(Err(message)) => {
                 self.error = Some(message.into());
                 cx.notify();
@@ -870,6 +897,20 @@ impl Drop for HostEditor {
 impl Render for HostEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        if let Some((_, name)) = &self.pending_note {
+            return div().size_full().flex().flex_col().p(px(24.)).gap(px(14.)).text_color(p.tx)
+                .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("主机已保存，AI 说明未保存"))
+                .child(crate::ui::ellipsis("saved-host-name", name.clone()).text_size(px(13.)).text_color(p.tx2))
+                .children(self.error.clone().map(|e| notice(Notice::Error, e, &p)))
+                .child(div().flex_1().min_h_0().child(Textarea::new(&self.ai_note)
+                    .bordered(false).font_family(crate::theme::MONO_FONT).text_size(px(13.)).bg(p.card2).rounded(px(11.))))
+                .child(super::actions(vec![
+                    button("editor-dismiss-note", "放弃本次说明", Tone::Plain, true)
+                        .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
+                    button("editor-retry-note", "仅重试 AI 说明", Tone::Primary, true)
+                        .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx))),
+                ]));
+        }
         let this = cx.entity().downgrade();
         let protocols = [
             Protocol::Ssh,

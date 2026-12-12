@@ -341,6 +341,25 @@ impl Workspace {
             cx,
         );
     }
+    /// Resolve at click time so moving a tab between windows cannot redirect the action.
+    pub(crate) fn locate_recording(recording: i64, cx: &mut gpui::App) -> bool {
+        let session = cx.global::<Hub>().services.running_recordings.borrow().iter()
+            .find_map(|(&session, item)| (item.row.id == recording).then_some(session));
+        let Some(session) = session else { return false };
+        cx.defer(move |cx| {
+            if let Some(owner) = Route::Session(session).target(cx) {
+                owner.update(cx, move |ws, w, cx| {
+                    if let Some(ix) = ws.sessions.iter().position(|s| s.id == session) {
+                        ws.show_window(w, cx);
+                        ws.activate_tab(ix, false, w, cx);
+                        ws.show_panel(Panel::Terminal, w, cx);
+                    }
+                });
+            }
+        });
+        true
+    }
+
     pub(super) fn open_records(
         &mut self,
         selected: Option<i64>,

@@ -185,7 +185,8 @@ impl Workspace {
     fn forward_view(&self, group_id: usize, host: &Host) -> ForwardView {
         let owner_id = self.forward_owner(&host.id).unwrap_or(group_id);
         let mut notes = Vec::new();
-        if !self.forward_persisted(&host.id) {
+        let persistent = self.forward_persisted(&host.id);
+        if !persistent {
             notes.push(TEMPORARY_NOTE.to_string());
         }
         if owner_id != group_id {
@@ -209,7 +210,9 @@ impl Workspace {
                 None => RuleRuntime::Disabled,
             })
             .collect();
-        model::summary_view(&host.name, &forward.rules, &runtime, forward.forwarder.running_rules(), &notes)
+        let mut view = model::summary_view(&host.name, &forward.rules, &runtime, forward.forwarder.running_rules(), &notes);
+        view.persistent = persistent;
+        view
     }
 
     /// Creates the forwarding panel of the tab at `ix` if it has none yet. `false` if it cannot be made.
@@ -254,9 +257,25 @@ impl Workspace {
             return;
         };
         match event {
-            ForwardPanelEvent::Add(rule) => self.add_rule(&host, rule.clone(), window, cx),
+            ForwardPanelEvent::Save { previous, rule, persistent } => {
+                self.save_panel_rule(&host, previous.as_ref(), rule, *persistent, window, cx);
+            }
             ForwardPanelEvent::Toggle(id, on) => self.toggle_rule(&host, id, *on, window, cx),
-            ForwardPanelEvent::Retry(id, action) => {if !self.retry_mosh_panel(session_id,window,cx){self.retry_rule(&host,id,*action,window,cx);}},
+            ForwardPanelEvent::Retry(id) => {
+                if !self.retry_mosh_panel(session_id, window, cx) {
+                    self.retry_rule(&host, id, RetryAction::Again, window, cx);
+                }
+            }
+            ForwardPanelEvent::ChangePort(rule, port, persistent) => {
+                let valid = self.forward_persisted(&host) == *persistent
+                    && self.with_rules(&host, window, cx, |f| Ok(f.rules.contains(rule))) == Some(true);
+                if valid {
+                    self.retry_rule(&host, &rule.id, RetryAction::OtherPort(*port), window, cx);
+                } else {
+                    window.push_notification(Notification::error("规则或保存位置已变化，请重新确认"), cx);
+                    self.sync_forward(&host, cx);
+                }
+            }
             ForwardPanelEvent::Delete(id) => self.confirm_delete_rule(&host, id, window, cx),
         }
     }
@@ -295,6 +314,36 @@ impl Workspace {
         save(&mut self.hub.store.borrow_mut()).map_err(|err| format!("无法保存端口转发规则：{err}"))
     }
 
+    fn save_panel_rule(&mut self, host: &HostId, previous: Option<&ForwardRule>, rule: &ForwardRule,
+                       persistent: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let store = self.hub.store.clone();
+        if self.forward_persisted(host) != persistent {
+            window.push_notification(Notification::error("主机的保存位置已变化，请重新确认"), cx);
+            self.sync_forward(host, cx);
+            return;
+        }
+        self.with_rules(host, window, cx, |forward| {
+            let index = model::validate_update(&forward.rules, previous, rule)?;
+            if persistent {
+                store.borrow_mut().save_forward_rule(host, rule)
+                    .map_err(|e| format!("无法保存端口转发规则：{e}"))?;
+            }
+            if let Some(i) = index {
+                forward.rules[i] = rule.clone();
+            } else {
+                forward.rules.push(rule.clone());
+            }
+            if previous.is_some_and(|old| !model::requires_restart(old, rule)) { return Ok(()); }
+            if forward.started && rule.enabled {
+                forward.forwarder.start(rule.clone());
+            } else if previous.is_some_and(|r| r.enabled) {
+                forward.forwarder.stop(&rule.id);
+            }
+            Ok(())
+        });
+        self.sync_forward(host, cx);
+    }
+
     pub(super) fn add_rule(&mut self, host: &HostId, rule: ForwardRule, window: &mut Window, cx: &mut Context<Self>) {
         if let Err(message) = self.persist(host, |store| store.save_forward_rule(host, &rule)) {
             window.push_notification(Notification::error(message).title("端口转发"), cx);
@@ -302,7 +351,7 @@ impl Workspace {
         }
         self.with_rules(host, window, cx, |forward| {
             forward.rules.push(rule.clone());
-            if forward.started {
+            if forward.started && rule.enabled {
                 forward.forwarder.start(rule);
             }
             Ok(())

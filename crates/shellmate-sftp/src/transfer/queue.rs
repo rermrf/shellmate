@@ -389,14 +389,47 @@ impl TransferQueue {
         schedule(&self.inner);
     }
 
+    /// Replace an entirely failed transfer, checking names again and never reusing a clash choice.
+    /// Once a file has succeeded, replaying the selection could duplicate or overwrite it.
+    pub fn retry_failed(&self, id: ItemId) -> Option<ItemId> {
+        let item = {
+            let mut state = self.inner.lock();
+            let index = state.items.iter().position(|item| {
+                item.id == id && matches!(item.state, TransferState::Failed(_)) && item.files_done == 0
+            })?;
+            state.items.remove(index)
+        };
+        self.inner.emit(TransferEvent::Removed(vec![id]));
+        Some(match item.selection {
+            Selection::Local(paths) => self.enqueue_upload(paths, &item.destination),
+            Selection::Remote(paths) => self.enqueue_download(paths, item.destination.into()),
+        })
+    }
+
+    /// Remove successful transfers only. Failed and cancelled records stay available for review.
+    pub fn clear_completed(&self) {
+        self.remove_finished(|item| item.state == TransferState::Done);
+    }
+
+    /// Dismiss a single finished record without changing any files.
+    pub fn dismiss(&self, id: ItemId) {
+        self.remove_finished(|item| item.id == id);
+    }
+
     /// Removes finished items (done, failed, cancelled) from the queue.
     pub fn clear_finished(&self) {
-        let removed: Vec<ItemId> = {
-            let mut state = self.inner.lock();
-            let removed = state.items.iter().filter(|item| item.state.is_finished()).map(|item| item.id).collect();
-            state.items.retain(|item| !item.state.is_finished());
-            removed
-        };
+        self.remove_finished(|_| true);
+    }
+
+    fn remove_finished(&self, matches: impl Fn(&Item) -> bool) {
+        let mut removed = Vec::new();
+        self.inner.lock().items.retain(|item| {
+            if item.state.is_finished() && matches(item) {
+                removed.push(item.id);
+                return false;
+            }
+            true
+        });
         if !removed.is_empty() {
             self.inner.emit(TransferEvent::Removed(removed));
         }
@@ -836,5 +869,42 @@ impl Reporter {
                 item.result = Some(path);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn clearing_success_preserves_errors_and_retry_checks_for_partial_success() {
+        let (queue, events) = TransferQueue::new(Handle::current());
+        let add = || queue.enqueue_upload(vec![PathBuf::from("a.txt")], "/incoming");
+        let (done, failed, partial, cancelled, waiting) = (add(), add(), add(), add(), add());
+        {
+            let mut state = queue.inner.lock();
+            state.items[0].state = TransferState::Done;
+            state.items[1].state = TransferState::Failed("disk full".into());
+            state.items[2].state = TransferState::Failed("partial".into());
+            state.items[2].files_done = 1;
+            state.items[3].state = TransferState::Cancelled;
+        }
+        while events.try_recv().is_ok() {}
+        queue.clear_completed();
+        assert!(matches!(events.try_recv(), Ok(TransferEvent::Removed(ids)) if ids == [done]));
+        assert_eq!(queue.view(failed).unwrap().state, TransferState::Failed("disk full".into()));
+        queue.dismiss(waiting);
+        assert!(queue.view(waiting).is_some());
+        queue.dismiss(cancelled);
+        assert!(queue.view(cancelled).is_none());
+        assert_eq!(queue.retry_failed(partial), None);
+        assert_eq!(queue.retry_failed(waiting), None);
+        let new_id = queue.retry_failed(failed).unwrap();
+        assert_eq!(queue.retry_failed(failed), None);
+        let view = queue.view(new_id).unwrap();
+        assert_eq!(view.state, TransferState::Queued);
+        assert_eq!(view.destination, "/incoming");
+        assert_eq!(view.name, "a.txt");
+        assert!(!queue.inner.lock().items.last().unwrap().ready);
     }
 }

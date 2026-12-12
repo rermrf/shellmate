@@ -270,7 +270,7 @@ impl Drawer {
                 .as_ref()
                 .map_or(current, |id| id == &row.id);
             let id = row.id.clone();
-            let close_id = id.clone();
+
             let tone = match row.status {
                 "等待批准" | "待回答" | "已暂停" => p.warn,
                 "运行中" => p.acc,
@@ -304,37 +304,20 @@ impl Drawer {
                             }),
                     );
                 }
+                let title = row.title.clone();
+                let target = row.target.clone();
                 actions = actions.child(
                     div()
                         .id(SharedString::from(format!("picker-close-{id}")))
-                        .size(px(22.))
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(p.tx3)
-                        .cursor_pointer()
-                        .hover(|d| d.bg(p.card3).text_color(p.err))
-                        .child("×")
-                        .tooltip(move |w, cx| {
-                            Tooltip::new(if row.active {
-                                "停止并关闭此对话"
-                            } else {
-                                "关闭此对话"
-                            })
-                            .build(w, cx)
-                        })
+                        .h(px(24.)).px(px(6.)).rounded(px(7.))
+                        .flex().items_center().text_size(px(11.5))
+                        .text_color(p.tx2).cursor_pointer()
+                        .hover(|d| d.bg(p.errs).text_color(p.err))
+                        .child(if row.active { "停止并关闭…" } else { "关闭…" })
                         .on_click(cx.listener(move |s, _, w, cx| {
                             cx.stop_propagation();
-                            let ws = s.workspace.clone();
-                            let id = close_id.clone();
-                            if id == s.state.id {
-                                s.close_conversation_picker(w, cx);
-                            }
-                            w.defer(cx, move |w, cx| {
-                                ws.update(cx, |s, cx| s.close_ai_conversation(&id, w, cx))
-                                    .ok();
-                            });
+                            s.close_conversation_picker(w, cx);
+                            s.confirm_close(runtime.clone(), &title, &target, w, cx);
                         })),
                 );
             }
@@ -412,7 +395,7 @@ impl Drawer {
                     .track_focus(&self.conversation_picker.focus)
                     .absolute()
                     .top(px(32.))
-                    .left_0()
+                    .min_w(px(310.))
                     .right_0()
                     .p(px(6.))
                     .rounded(px(16.))

@@ -128,6 +128,8 @@ pub enum Cause {
     Initial,
     /// The user navigated (click, double-click, Enter, ⌘↑): following the terminal stops.
     Hand,
+    /// Validate a typed path before leaving the current directory.
+    Typed,
     /// The terminal changed directory and the panel follows.
     Follow,
     /// The same directory again.
@@ -215,6 +217,9 @@ pub struct FilesModel {
     /// The directory the list is of (or that failed to list: see [`View::Error`]).
     cwd: String,
     entries: Vec<Entry>,
+    filter: String,
+    matches: Vec<usize>,
+    before_filter: Option<(Option<Selection>, std::collections::BTreeSet<String>)>,
     /// `stat` of `cwd` itself (its size, time, owner and permissions for the details panel).
     dir_entry: Option<Entry>,
     view: View,
@@ -256,6 +261,9 @@ impl FilesModel {
             link: LinkStatus::Connecting,
             cwd: String::new(),
             entries: Vec::new(),
+            filter: String::new(),
+            matches: Vec::new(),
+            before_filter: None,
             dir_entry: None,
             view: View::Loading,
             selection: None,
@@ -320,6 +328,48 @@ impl FilesModel {
         &self.entries
     }
 
+    pub fn typed_path(&mut self, text: &str) -> Result<Request, &'static str> {
+        if !self.ops_enabled() { return Err("请等待目录就绪"); }
+        if text.trim().is_empty() || text.contains(['\0', '\n', '\r']) { return Err("请输入有效的目录路径"); }
+        let dir = path::join(&self.cwd, text);
+        self.navigate(&dir, Cause::Typed).ok_or("目录暂不可用")
+    }
+
+    pub fn filter(&self) -> &str { &self.filter }
+
+    fn rebuild_matches(&mut self) {
+        self.matches.clear();
+        if self.filter.is_empty() { return; }
+        let query = self.filter.to_lowercase();
+        self.matches.extend(self.entries.iter().enumerate().filter_map(|(i, e)| {
+            e.name.to_lowercase().contains(&query).then_some(i)
+        }));
+    }
+
+    pub fn set_filter(&mut self, text: &str) {
+        if self.filter == text { return; }
+        if self.filter.is_empty() {
+            self.before_filter = Some((self.selection.clone(), self.additional.clone()));
+        }
+        self.filter = text.into();
+        self.rebuild_matches();
+        if self.filter.is_empty() {
+            if let Some((selection, mut additional)) = self.before_filter.take() {
+                self.selection = selection.filter(|sel| self.selection_exists(sel));
+                additional.retain(|name| self.entries.iter().any(|e| e.name == *name));
+                self.additional = additional;
+            }
+        } else {
+            self.additional.clear();
+            if self.selected_index().is_none() { self.selection = None; }
+        }
+        self.reset_draft();
+    }
+
+    pub fn visible_count(&self) -> usize {
+        if self.filter.is_empty() { self.entries.len() } else { self.matches.len() }
+    }
+
     /// Whether `..` is the first row: everywhere but at the root.
     pub fn has_parent(&self) -> bool {
         !self.cwd.is_empty() && path::parent(&self.cwd).is_some()
@@ -327,7 +377,7 @@ impl FilesModel {
 
     /// The number of rows.
     pub fn row_count(&self) -> usize {
-        if matches!(self.view, View::List) { self.entries.len() + usize::from(self.has_parent()) } else { 0 }
+        if matches!(self.view, View::List) { self.visible_count() + usize::from(self.has_parent()) } else { 0 }
     }
 
     pub fn row(&self, index: usize) -> Option<Row<'_>> {
@@ -337,7 +387,10 @@ impl FilesModel {
         let offset = usize::from(self.has_parent());
         match index.checked_sub(offset) {
             None if offset == 1 => Some(Row::Parent),
-            Some(entry) => self.entries.get(entry).map(Row::Entry),
+            Some(entry) => {
+                let index = if self.filter.is_empty() { entry } else { *self.matches.get(entry)? };
+                self.entries.get(index).map(Row::Entry)
+            }
             None => None,
         }
     }
@@ -357,6 +410,8 @@ impl FilesModel {
         let offset = usize::from(self.has_parent());
         match self.selection.as_ref()? {
             Selection::Parent => (offset == 1).then_some(0),
+            Selection::Name(name) if !self.filter.is_empty() => self.matches.iter()
+                .position(|&index| self.entries[index].name == *name).map(|i| i + offset),
             Selection::Name(name) => self.entries.iter().position(|e| &e.name == name).map(|i| i + offset),
         }
     }
@@ -372,6 +427,7 @@ impl FilesModel {
         let before = self.entries.len();
         self.entries.retain(|entry| !self.hidden.contains(&entry.path));
         if self.entries.len() != before {
+            self.rebuild_matches();
             if self.selection.as_ref().is_some_and(|selection| !self.selection_exists(selection)) {
                 self.selection = None;
             }
@@ -512,12 +568,18 @@ impl FilesModel {
             Ok(mut entries) => {
                 let dir = dir.unwrap_or_else(|| request.dir.clone());
                 let keep = matches!(request.cause, Cause::Refresh) && dir == self.cwd;
+                if request.cause == Cause::Typed { self.follow = false; }
+                if !keep || self.after.is_some() {
+                    self.filter.clear();
+                    self.before_filter = None;
+                }
                 let previous = self.selection.clone();
                 self.cwd = dir;
                 self.dir_entry = stat;
                 entries.retain(|entry| !self.hidden.contains(&entry.path));
                 // The server lists directories in a sorted order already; keep it as it is.
                 std::mem::swap(&mut self.entries, &mut entries);
+                self.rebuild_matches();
                 self.view = View::List;
                 self.banner = self.banner_after.take();
                 self.selection = previous.filter(|_| keep).filter(|sel| self.selection_exists(sel));
@@ -549,12 +611,13 @@ impl FilesModel {
                         self.cwd = dir;
                         self.dir_entry = stat;
                         self.entries.clear();
+                        self.set_filter("");
                         self.view = View::Error(reason);
                         self.banner = None;
                         self.selection = None;
                         self.reset_draft();
                     }
-                    Cause::Follow | Cause::Refresh => {
+                    Cause::Typed | Cause::Follow | Cause::Refresh => {
                         // Keep what is on screen: never a blank panel.
                         if matches!(self.view, View::Loading) {
                             self.cwd = dir;
@@ -563,6 +626,8 @@ impl FilesModel {
                             self.reset_draft();
                         } else {
                             self.banner = Some(match request.cause {
+                                Cause::Typed if reason.contains(&request.dir) => format!("无法打开目录 · {reason}"),
+                                Cause::Typed => format!("无法打开 {}：{reason}", request.dir),
                                 Cause::Follow => format!("无法打开终端当前目录 {}：{reason}", request.dir),
                                 _ => reason,
                             });
@@ -584,6 +649,7 @@ impl FilesModel {
         if self.link == LinkStatus::Ready && self.next_request == id + 1 && self.pending.is_none() {
             entries.retain(|entry| !self.hidden.contains(&entry.path));
             self.entries = entries;
+            self.rebuild_matches();
         }
     }
 
@@ -668,6 +734,7 @@ impl FilesModel {
     }
 
     fn set_selection(&mut self, selection: Option<Selection>) {
+        self.before_filter = None;
         self.additional.clear();
         if self.selection != selection {
             self.selection = selection;
@@ -703,7 +770,7 @@ impl FilesModel {
     /// The terminal reported a directory (OSC 7). With following on, the panel goes there.
     pub fn on_terminal_cwd(&mut self, dir: &str) -> Option<Request> {
         self.terminal_cwd = Some(dir.to_string());
-        if !self.follow || (self.cwd == dir && !self.is_loading() && matches!(self.view, View::List)) {
+        if self.pending.as_ref().is_some_and(|r| r.cause == Cause::Typed) || !self.follow || (self.cwd == dir && !self.is_loading() && matches!(self.view, View::List)) {
             return None;
         }
         self.navigate(dir, Cause::Follow)
@@ -979,6 +1046,40 @@ mod tests {
         model.apply(request.id, ok(&request, listing()));
         model.set_follow(true);
         model
+    }
+
+    #[test]
+    fn typed_paths_preserve_spaces_and_commit_only_on_success() {
+        let mut m = at_app();
+        m.select_name(".env");
+        assert!(m.typed_path(" ").is_err());
+        let bad = m.typed_path("../no access").unwrap();
+        assert_eq!(bad.dir, "/srv/no access");
+        m.apply(bad.id, Err(SftpError::PermissionDenied { path: bad.dir }));
+        assert!(m.follow());
+        assert_eq!(m.banner().unwrap().matches("/srv/no access").count(), 1);
+        assert_eq!(m.cwd(), "/srv/app");
+        assert_eq!(m.selected_entry().unwrap().name, ".env");
+        let good = m.typed_path("/var/My Documents").unwrap();
+        m.apply(good.id, ok(&good, vec![]));
+        assert_eq!(m.cwd(), "/var/My Documents");
+        assert!(!m.follow());
+    }
+
+    #[test]
+    fn filtered_rows_are_mapped_to_real_entries_and_hidden_selections_are_inert() {
+        let mut m = at_app();
+        m.select_name(".env");
+        m.set_filter("NGINX");
+        assert_eq!(m.visible_count(), 1);
+        assert!(matches!(m.row(1), Some(Row::Entry(e)) if e.name == "nginx.conf"));
+        assert!(m.selected_paths().is_empty() && m.download_path().is_none());
+        m.set_filter("");
+        assert_eq!(m.selected_entry().unwrap().name, ".env");
+        m.set_filter("nginx");
+        m.select_row(1);
+        m.set_filter("");
+        assert_eq!(m.selected_entry().unwrap().name, "nginx.conf");
     }
 
     #[test]

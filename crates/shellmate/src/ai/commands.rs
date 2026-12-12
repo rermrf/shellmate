@@ -350,6 +350,21 @@ mod tests {
         }
     }
     #[test]
+    fn every_keyboard_selection_matches_completion_and_submission() {
+        let mut popup = Popup::default();
+        popup.changed("/");
+        for down in [true, false] {
+            for _ in 0..COMMANDS.len() {
+                popup.navigate(down);
+                let label = format!("/{}", popup.matches()[popup.selected].name);
+                assert_eq!(popup.complete().unwrap().trim(), label);
+                assert_eq!(popup.submission("/").trim(), label);
+            }
+            assert_eq!(popup.selected, 0);
+        }
+    }
+
+    #[test]
     fn popup_filter_wrap_completion_escape() {
         let mut p = Popup::default();
         p.changed("/");

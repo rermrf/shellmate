@@ -118,6 +118,24 @@ pub(super) fn session_catalog(cx: &mut App) -> crate::ai::session_catalog::Catal
     .detach();
     catalog
 }
+/// The source is the focused terminal at invocation, independent of the conversation's default.
+fn can_ask_in_place(source: Option<usize>, target: Option<usize>, has_draft: bool) -> bool {
+    !has_draft && source == target
+}
+
+fn same_source(
+    source: Option<usize>,
+    focused: Option<usize>,
+    lease: Option<&Arc<std::sync::atomic::AtomicBool>>,
+    current: Option<&Arc<std::sync::atomic::AtomicBool>>,
+) -> bool {
+    source == focused && match (source, lease, current) {
+        (Some(_), Some(old), Some(new)) => Arc::ptr_eq(old, new),
+        (None, None, None) => true,
+        _ => false,
+    }
+}
+
 impl Workspace {
     pub(crate) fn close_ai_conversation(&mut self,id:&str,w:&mut Window,cx:&mut Context<Self>) {
         self.hub.conversations.remove(id);
@@ -409,12 +427,70 @@ impl Workspace {
         });
         self.open_ai(w, cx);
         if let Some(line) = line {
-            let drawer = self.ai_drawer.clone().unwrap();
-            w.defer(cx, move |w, cx| {
-                drawer.update(cx, |d, cx| d.ask(format!("解释这段报错：\n{line}"), w, cx))
-            });
+            let drawer = self.ai_drawer.as_ref().unwrap().read(cx);
+            let id = drawer.conversation_id().to_owned();
+            self.offer_ai_question(&id, format!("解释这段报错：\n{line}"), w, cx);
         } else {
             w.push_notification(Notification::info("当前可见终端中没有发现报错"), cx);
+        }
+    }
+    pub(crate) fn offer_ai_question(&mut self, id: &str, question: String, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(original) = self.ai_drawer.clone() else { return };
+        let drawer = original.read(cx);
+        if drawer.conversation_id() != id { return; }
+        let session = self.focused_session();
+        let source = session.map(|s| s.id);
+        let label = session.map_or_else(|| "无会话".to_owned(), |s| s.display_title(cx).to_string());
+        let lease = self.ai_binding(source, cx).map(|b| b.alive);
+        let separate = !can_ask_in_place(source, drawer.default_session(), drawer.has_composer_draft(cx));
+        let current = drawer.label.clone();
+        let id = id.to_owned();
+        #[cfg(debug_assertions)]
+        let fixture = drawer.fixture;
+        let workspace = cx.entity().downgrade();
+        let preview = format!("当前对话 · {current}\n新对话 · {label}\n\n{question}\n\n原对话和草稿将保留，图片和引用不会一起发送。");
+        let send = move |w: &mut Window, cx: &mut App| -> Result<(), String> {
+            // Release the workspace before ask() reads the terminal context from it.
+            let drawer = workspace.update(cx, |ws, cx| {
+                let same = ws.ai_drawer.as_ref() == Some(&original)
+                    && original.read(cx).conversation_id() == id
+                    && same_source(
+                        source, ws.focused_session().map(|s| s.id), lease.as_ref(),
+                        ws.ai_binding(source, cx).as_ref().map(|b| &b.alive),
+                    );
+                if !same { return None; }
+                if separate { ws.new_ai_conversation(w, cx); }
+                ws.ai_drawer.clone()
+            }).ok().flatten().ok_or("对话或来源终端已变化，请重新提问")?;
+            drawer.update(cx, |d, cx| {
+                if !can_ask_in_place(source, d.default_session(), d.has_composer_draft(cx)) {
+                    return Err("输入或目标终端已变化，未发送".into());
+                }
+                #[cfg(debug_assertions)]
+                if fixture && separate {
+                    d.fixture = true;
+                    d.configured = true;
+                }
+                d.ask(question.clone(), w, cx);
+                Ok(())
+            })
+        };
+        if separate {
+            // A new turn can open an authorization dialog. Close this modal first.
+            crate::dialogs::confirm::ConfirmDialog::open(
+                "在新对话中提问？", preview, "单独提问", false,
+                move |w, cx| {
+                    let send = send.clone();
+                    w.defer(cx, move |w, cx| {
+                        if let Err(e) = send(w, cx) { w.push_notification(Notification::info(e), cx); }
+                    });
+                    Ok(())
+                }, w, cx,
+            );
+        } else {
+            w.defer(cx, move |w, cx| {
+                if let Err(e) = send(w, cx) { w.push_notification(Notification::info(e), cx); }
+            });
         }
     }
     pub(crate) fn open_ai_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -489,5 +565,30 @@ impl Workspace {
             id,
             text,
         )
+    }
+}
+
+#[cfg(test)]
+mod source_tests {
+    use super::{can_ask_in_place, same_source};
+    use std::sync::{Arc, atomic::AtomicBool};
+
+    #[test]
+    fn explaining_another_terminal_requires_a_separate_question() {
+        assert!(can_ask_in_place(Some(1), Some(1), false));
+        assert!(!can_ask_in_place(Some(2), Some(1), false));
+        assert!(!can_ask_in_place(Some(2), None, false));
+        assert!(!can_ask_in_place(Some(2), Some(2), true));
+    }
+
+    #[test]
+    fn changing_panes_or_reconnecting_invalidates_a_pending_preview() {
+        let first = Arc::new(AtomicBool::new(true));
+        let renewed = Arc::new(AtomicBool::new(true));
+        assert!(same_source(Some(2), Some(2), Some(&first), Some(&first)));
+        assert!(!same_source(Some(2), Some(1), Some(&first), Some(&first)));
+        assert!(!same_source(Some(2), Some(2), Some(&first), Some(&renewed)));
+        assert!(!same_source(Some(2), None, Some(&first), None));
+        assert!(!same_source(Some(2), Some(2), None, None));
     }
 }

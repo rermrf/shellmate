@@ -73,14 +73,23 @@ impl FilesPanel {
             Self::card_button(("tq-main", id.0), action.label(), Some(56.), p)
                 .on_click(cx.listener(move |this, _, _, cx| this.row_action(id, action, cx)))
         });
-        let cancel = can_cancel(view).then(|| {
-            Self::card_button(("tq-cancel", id.0), "取消", Some(52.), p).text_color(p.tx2).on_click(cx.listener(
+        let cancel = if matches!(view.state, TransferState::Failed(_) | TransferState::Cancelled) {
+            Some(Self::card_button(("tq-dismiss", id.0), "移除", Some(52.), p).text_color(p.tx2)
+                .on_click(cx.listener(move |this, _, _, _| {
+                    if let Some(queue) = &this.queue { queue.dismiss(id); }
+                })))
+        } else if can_cancel(view) {
+            Some(Self::card_button(("tq-cancel", id.0), "取消", Some(52.), p).text_color(p.tx2).on_click(cx.listener(
                 move |this, _, _, cx| {
                     this.cancel_item(id);
                     cx.notify();
                 },
-            ))
-        });
+            )))
+        } else { None };
+        let mut status = status_line(view);
+        if matches!(view.state, TransferState::Failed(_)) && view.files_done > 0 {
+            status = format!("已传 {} 个文件 · {status}", view.files_done);
+        }
         // Rows keep their height: with many items the list scrolls instead of squeezing them.
         div()
             .id(("tq-row", id.0))
@@ -116,7 +125,7 @@ impl FilesPanel {
                             .text_color(p.tx),
                     )
                     .child(
-                        div().truncate().text_size(px(11.5)).text_color(text_color(tone, p)).child(status_line(view)),
+                        crate::ui::ellipsis(("transfer-status", id.0), status).text_size(px(11.5)).text_color(text_color(tone, p)),
                     ),
             )
             .child(
@@ -145,61 +154,45 @@ impl FilesPanel {
     }
 
     /// The card: hidden while the connection's queue is empty.
-    pub(super) fn render_queue(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_queue(&self, height: f32, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
         let list = self.transfers.as_ref()?.read(cx);
-        if list.is_empty() {
-            return None;
-        }
-        let (summary, has_finished) = (list.summary(), list.has_finished());
-        // Newest on top, as in the prototype.
-        let items: Vec<TransferView> = list.items().to_vec();
-        let rows: Vec<AnyElement> = items.iter().map(|view| self.render_transfer_row(view, p, cx)).collect();
-        let clear = Self::card_button("tq-clear", "清除已完成", None, p).text_color(p.tx2);
-        let clear = if has_finished {
-            clear.on_click(cx.listener(|this, _, _, cx| {
-                this.clear_finished();
+        if list.is_empty() { return None; }
+        let summary = list.summary();
+        let done = list.done();
+        let attention = list.items().iter().position(|view| {
+            matches!(view.state, TransferState::AwaitingClash | TransferState::Failed(_))
+        });
+        let collapsed = self.queue_collapsed;
+        let rows = if collapsed { vec![] } else { list.items().to_vec() };
+        let toggle = Self::card_button("tq-toggle", if collapsed { "展开" } else { "收起" }, None, p)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.queue_collapsed = !this.queue_collapsed;
+                if !this.queue_collapsed && let Some(index) = attention {
+                    this.queue_scroll.scroll_to_item(index);
+                }
                 cx.notify();
-            }))
-        } else {
-            clear.opacity(0.5).cursor_not_allowed()
-        };
-        Some(
-            div().w_full().min_w_0()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .rounded(CARD_RADIUS)
-                .bg(p.card)
-                .shadow(card_shadow(p))
-                .pt(px(12.))
-                .pr(px(14.))
-                .pb(px(10.))
-                .pl(px(18.))
-                .child(
-                    div().min_w_0()
-                        .flex().flex_wrap()
-                        .items_center()
-                        .gap(px(10.))
-                        .mb(px(6.))
-                        .child(
-                            div().text_size(px(14.)).font_weight(FontWeight::BOLD).text_color(p.tx).child("传输队列"),
-                        )
-                        .child(div().text_size(px(12.)).text_color(p.tx2).child(summary))
-                        .child(div().flex_1())
-                        .child(clear),
-                )
-                .child(
-                    div().relative().min_h_0().child(div()
-                        .id("tq-list")
-                        .flex()
-                        .flex_col()
-                        .max_h(px(176.)).min_h_0()
-                        .overflow_y_scroll()
-                        .track_scroll(&self.queue_scroll)
-                        .children(rows))
-                        .child(crate::ui::scroll::scroll_fades(self.queue_scroll.clone(), p.card)),
-                )
-                .into_any_element(),
-        )
+            }));
+        let header = div().min_w_0().flex().items_center().gap(px(10.))
+            .child(div().flex_none().text_size(px(14.)).font_weight(FontWeight::BOLD).text_color(p.tx).child("传输队列"))
+            .child(div().flex_1().min_w_0().child(crate::ui::ellipsis("tq-summary", summary)
+                .text_size(px(12.)).text_color(if attention.is_some() { p.warn } else { p.tx2 })))
+            .when(done > 0 && !collapsed, |d| d.child(
+                Self::card_button("tq-clear", "清除已完成", None, p).text_color(p.tx2)
+                    .on_click(cx.listener(|this, _, _, _| this.clear_completed())),
+            ))
+            .child(toggle);
+        let mut card = div().w_full().min_w_0().flex().flex_col().flex_none()
+            .rounded(CARD_RADIUS).bg(p.card).shadow(card_shadow(p))
+            .py(px(if collapsed { 8. } else { 10. })).pr(px(14.)).pl(px(18.))
+            .child(header);
+        if !collapsed {
+            let list = div().id("tq-list").flex().flex_col()
+                .max_h(px(if height < 700. { 88. } else { 176. })).min_h_0()
+                .overflow_y_scroll().track_scroll(&self.queue_scroll)
+                .children(rows.iter().map(|view| self.render_transfer_row(view, p, cx)));
+            card = card.child(div().relative().mt(px(6.)).min_h_0().child(list)
+                .child(crate::ui::scroll::scroll_fades(self.queue_scroll.clone(), p.card)));
+        }
+        Some(card.into_any_element())
     }
 }

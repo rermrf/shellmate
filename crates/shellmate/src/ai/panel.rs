@@ -1,3 +1,5 @@
+#[path = "drawer_ui.rs"]
+mod drawer_ui;
 #[path = "questions_ui.rs"]
 mod questions_ui;
 #[path = "thinking_ui.rs"]
@@ -42,6 +44,8 @@ mod state;
 mod slash_ui;
 #[path = "context_ui.rs"]
 mod context_ui;
+#[path = "conversation_actions.rs"]
+mod conversation_actions;
 #[path="conversation_picker_ui.rs"]
 mod conversation_picker_ui;
 #[path="inline_references.rs"]
@@ -103,6 +107,7 @@ pub struct SessionContext {
     pub binding: Option<super::exec::Binding>,
 }
 pub struct Drawer {
+    layout: drawer_ui::DrawerLayout,
     runtime:Option<Arc<conversation_runtime::Runtime>>,
     runtime_revision:u64,
     chooser:bool,
@@ -111,6 +116,9 @@ pub struct Drawer {
     context_bound:bool,
     state: state::ConversationState,
     popup: super::commands::Popup,
+    slash_scroll: ScrollHandle,
+    approval_selection: Option<String>,
+    tasks_expanded: bool,
     context_focus: FocusHandle,
     compact_queue: Arc<Mutex<Option<Option<String>>>>,
     data_root: std::path::PathBuf,
@@ -141,6 +149,7 @@ pub struct Drawer {
     abort: Option<tokio::task::AbortHandle>,
     pub history: bool,
     history_rows: Vec<ConversationSummary>,
+    history_failed: bool,
     pub configured: bool,
     pub fixture: bool,
     scroll: ScrollHandle,
@@ -167,7 +176,7 @@ impl Drawer {
                 .auto_grow(1, 8)
                 .soft_wrap(true)
                 .submit_on_enter(true)
-                .placeholder("描述要做的事，例如：找出最占内存的 5 个进程")
+                .placeholder("描述任务，@ 引用终端")
         });
         let subscription = cx.subscribe_in(
             &input,
@@ -239,9 +248,13 @@ impl Drawer {
         })
         .detach();
         Self {
+            layout: drawer_ui::DrawerLayout::new(340.),
             runtime:None,runtime_revision:0,chooser:false,multi_fixture:false,context_bound:false,
             conversation_picker:conversation_picker_ui::Picker::new(cx),
             popup: Default::default(),
+            slash_scroll: ScrollHandle::new(),
+            approval_selection: None,
+            tasks_expanded: false,
             context_focus: cx.focus_handle(),
             compact_queue: Default::default(),
             data_root,
@@ -273,6 +286,7 @@ impl Drawer {
             abort: None,
             history: false,
             history_rows: vec![],
+            history_failed: false,
             configured,
             fixture: false,
             scroll,
@@ -340,6 +354,7 @@ impl Drawer {
         if self.state.mentions.open(){cx.notify();return;}
         if self.state.child_page.selected.is_some(){self.popup.escape();cx.notify();return;}
         self.popup.changed(&self.input.read(cx).value());
+        if self.popup.open { self.slash_scroll.scroll_to_item(self.popup.selected); }
         if self.popup.open { super::mode_popover::show(super::mode_popover::Kind::Slash,&mut self.permission_menu,&mut self.state.context_popover,&mut self.popup); }
         cx.notify();
     }
@@ -837,6 +852,7 @@ impl Drawer {
         self.popup.escape();
         self.permission_menu = false;
         self.history_rows.clear();
+        self.history_failed = false;
         self.history = false;
         self.release_context(cx);
         cx.notify();
@@ -874,8 +890,14 @@ impl Drawer {
     fn history(&mut self, cx: &mut Context<Self>) {
         self.chooser=false;
         self.history = !self.history;
-        if !self.fixture {
-            self.history_rows = self.db.borrow().ai_conversations().unwrap_or_default();
+        if self.history { self.refresh_history(cx); }
+        cx.notify();
+    }
+    fn refresh_history(&mut self, cx: &mut Context<Self>) {
+        if self.fixture { return; }
+        match self.db.borrow().ai_conversations() {
+            Ok(rows) => { self.history_rows = rows; self.history_failed = false; }
+            Err(e) => { self.history_failed = true; log::warn!("read AI history: {e}"); }
         }
         cx.notify();
     }
@@ -922,7 +944,7 @@ impl Drawer {
             }
         }
     }
-    fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn delete(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
         crate::workspace::hub::Hub::ai_services(cx).1.remove(id);
         if self.runtime.as_ref().is_some_and(|r|r.id==id){self.runtime=None;}
         // Stop can persist the final partial answer; do it before deleting the row.
@@ -945,9 +967,10 @@ impl Drawer {
                     self.permission_menu = false;
                 }
             }
-            Err(_) => self.state.save_error = Some("无法删除对话".into()),
+            Err(_) => return Err("无法删除对话，请重试".into()),
         }
         cx.notify();
+        Ok(())
     }
     fn settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let ws = self.workspace.clone();
@@ -1272,157 +1295,12 @@ impl Render for Drawer {
         if let Some(runtime)=&self.runtime{runtime.seen.store(self.runtime_revision,std::sync::atomic::Ordering::Release);}
         let agent_items = self.prepare_subagent_cards();
         self.prepare_output_views(cx);
+        if let Some(ws) = self.workspace.upgrade() {
+            self.layout = drawer_ui::DrawerLayout::new(ws.read(cx).drawer_width(window));
+        }
         if self.state.child_page.selected.is_some(){return self.render_child(window,cx);}
         let p = cx.palette().clone();
-        // Only the session label may shrink; the context prefix and line count
-        // keep their intrinsic widths below the title/actions row.
-        let context = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .min_w_0()
-            .mt(px(4.))
-            .text_size(px(11.5))
-            .line_height(px(15.))
-            .text_color(p.tx2)
-            .child(crate::ui::dot(
-                if self.session.is_some() { p.ok } else { p.tx3 },
-                6.,
-            ))
-            .child(div().flex_none().child("上下文："))
-            .when(self.session.is_some(), |d| {
-                d.child(
-                    div()
-                        .min_w_0()
-                        .flex_shrink_1()
-                        .text_ellipsis()
-                        .text_color(p.tx)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(self.label.clone()),
-                )
-                .child(div().flex_none().child(self.state.model.context_hint(true)))
-            })
-            .when(self.session.is_none(), |d| d.child(if self.runtime.is_some(){"对话记录".into()}else{self.state.model.context_hint(false).to_owned()}));
-        let new_disabled =
-            self.fixture && self.state.new_conversation_action(self.history) == NewConversation::Disabled;
-        let new_tip = new_conversation_tooltip(
-            self.save_conversations,
-            self.state.save_error.is_some(),
-        );
-        let header = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .px(px(16.))
-            .pt(px(16.))
-            .pb(px(12.))
-            .border_b_1()
-            .border_color(p.line)
-            .child(
-                div()
-                    .min_h(px(28.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(84.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .size(px(24.))
-                                    .flex_none()
-                                    .rounded(px(8.))
-                                    .bg(p.accs)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(crate::icons::AppIcon::Ai.at(14.).text_color(p.acc)),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_size(px(15.))
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(p.tx)
-                                    .child("AI 助手"),
-                            ),
-                    )
-                    .child(
-                        div().flex_none().flex().items_center().gap(px(6.)).ml_auto()
-                        .child(
-                            div()
-                                .id("ai-history")
-                                .size(px(28.))
-                                .rounded(px(9.))
-                                .bg(if self.history { p.accs } else { p.card2 })
-                                .text_color(if self.history { p.acc } else { p.tx2 })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|d| d.bg(p.card3).text_color(p.tx))
-                                .child(crate::icons::AppIcon::History.at(14.))
-                                .tooltip(|window, cx| Tooltip::new("历史对话").build(window, cx))
-                                .on_click(cx.listener(|s, _, _, cx| s.history(cx))),
-                        )
-                        .child(
-                            div()
-                                .id("ai-new")
-                                .h(px(28.))
-                                .px(px(10.))
-                                .rounded(px(9.))
-                                .bg(if new_disabled { p.card2 } else { p.accs })
-                                .text_color(if new_disabled { p.tx3 } else { p.acc })
-                                .when(new_disabled, |d| d.opacity(0.5).cursor_not_allowed())
-                                .when(!new_disabled, |d| {
-                                    d.cursor_pointer().hover(|d| d.bg(p.acc.opacity(0.18)))
-                                })
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(crate::icons::AppIcon::Plus.at(13.))
-                                .child("新对话")
-                                .tooltip(move |window, cx| Tooltip::new(new_tip).build(window, cx))
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    if !new_disabled {
-                                        s.new_conversation(w, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("ai-close")
-                                .size(px(28.))
-                                .rounded(px(9.))
-                                .bg(p.card2)
-                                .text_color(p.tx2)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_size(px(15.))
-                                .line_height(px(15.))
-                                .hover(|d| d.bg(p.card3).text_color(p.tx))
-                                .child("×")
-                                .tooltip(|window, cx| Tooltip::new("关闭 AI 助手").build(window, cx))
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    let ws = s.workspace.clone();
-                                    w.defer(cx, move |_, cx| {
-                                        ws.update(cx, |s, cx| s.close_ai(cx)).ok();
-                                    });
-                                })),
-                        ),
-                    ),
-            )
-            .child(context).children(self.conversation_controls(window,cx));
+        let header = self.drawer_header(window, cx);
         // GPUI applies this request during layout, using the new content height.
         if self.state.follow_bottom && !self.history {
             self.scroll.scroll_to_bottom();
@@ -1448,9 +1326,8 @@ impl Render for Drawer {
                         .ok();
                 });
             }))
-            .px(px(16.))
-            .pt(px(12.))
-            .pb(px(12.))
+            .px(px(self.layout.inset))
+            .py(px(if self.layout.compact { 8. } else { 12. }))
             .flex()
             .flex_col()
             .gap(px(12.));
@@ -1490,7 +1367,14 @@ impl Render for Drawer {
                             })),
                     ),
             );
-            if self.history_rows.is_empty() {
+            if self.history_failed {
+                body = body.child(
+                    div().flex().flex_col().items_start().gap(px(6.)).text_size(px(12.)).text_color(p.warn)
+                        .child(if self.history_rows.is_empty() { "历史记录读取失败" } else { "刷新失败，显示上次的记录" })
+                        .child(agent_ui::pill_action("ai-history-retry", "重新加载", agent_ui::ActionTone::Surface, cx)
+                            .on_click(cx.listener(|s, _, _, cx| s.refresh_history(cx)))),
+                );
+            } else if self.history_rows.is_empty() {
                 body = body.child(
                     div()
                         .p(px(16.))
@@ -1551,13 +1435,11 @@ impl Render for Drawer {
                                 .on_click(cx.listener(move |s, _, _, cx| s.load(&id, cx))),
                         )
                         .child(
-                            agent_ui::pill_action(
-                                SharedString::from(format!("delete-{del}")),
-                                "删除",
-                                agent_ui::ActionTone::Danger,
-                                cx,
-                            )
-                            .on_click(cx.listener(move |s, _, _, cx| s.delete(&del, cx))),
+                            div().id(SharedString::from(format!("delete-{del}")))
+                                .h(px(28.)).px(px(6.)).rounded(px(8.)).flex_none().flex().items_center()
+                                .cursor_pointer().text_size(px(11.5)).text_color(p.tx3)
+                                .hover(|d|d.bg(p.errs).text_color(p.err)).child("删除")
+                            .on_click(cx.listener(move |s, _, w, cx| s.confirm_delete(&del, w, cx))),
                         ),
                 );
             }
@@ -1604,77 +1486,13 @@ impl Render for Drawer {
                     .child(
                         crate::dialogs::button("ai-settings", "前往设置", crate::dialogs::Tone::Primary, true)
                             .h(px(34.))
-                            .px(px(16.))
+                            .px(px(self.layout.inset))
                             .rounded(px(11.))
                             .on_click(cx.listener(|s, _, w, cx| s.settings(w, cx))),
                     ),
             );
         } else if self.state.model.conversation.turns().is_empty() {
-            body = body.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .p(px(12.))
-                            .rounded(px(14.))
-                            .bg(p.card2)
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .size(px(32.))
-                                    .flex_none()
-                                    .rounded(px(10.))
-                                    .bg(p.accs)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(crate::icons::AppIcon::Ai.at(16.).text_color(p.acc)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(12.5))
-                                    .line_height(px(18.))
-                                    .text_color(p.tx2)
-                                    .whitespace_normal()
-                                    .child("用自然语言描述想做的事，或让我解释终端里的报错。"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pt(px(4.))
-                            .px(px(4.))
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.tx3)
-                            .child("快速开始"),
-                    )
-                    .children(SUGGESTIONS.into_iter().enumerate().map(|(i, label)| {
-                        div()
-                            .id(("ai-suggestion", i))
-                            .py(px(12.))
-                            .px(px(14.))
-                            .rounded(px(14.))
-                            .bg(p.card2)
-                            .cursor_pointer()
-                            .hover(|d| d.bg(p.card3))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .text_color(p.tx)
-                            .child(div().flex_1().min_w_0().child(label))
-                            .child(crate::icons::group_chevron(false).text_color(p.tx3))
-                            .on_click(cx.listener(move |s, _, w, cx| s.ask(label.into(), w, cx)))
-                    })),
-            );
+            body = body.child(self.quick_start(cx));
         }
         if !self.history {
             let timing_now=timing::Moment::now();
@@ -1996,26 +1814,12 @@ impl Render for Drawer {
         }
         // Keep the blocking card last so following the bottom reveals all its actions.
         if !self.history {
-            for (key,_) in self.state.active_steps.iter() { body=body.child(self.active_card(key,cx)); }
+            body = body.children(self.active_cards(None, window, cx));
         }
-        // M1's single-line Input ignores h(32); the 30px action determines the row.
-        // Clip the expanded inner editor at the field edge, before the button gap.
-        let line_height = (window.rem_size() * 1.25).round();
-        let rows = self.input.read(cx).display_map().wrap_row_count();
-        let layout = composer_layout::layout(rows, window.rem_size().into(), line_height.into());
-        let field_height = px(layout.viewport_height);
-        let inset = px(layout.text_inset);
-        let composer = div().relative().w_full().h(field_height).overflow_hidden().child(
-            div().absolute().left(-Size::XSmall.input_px()).right(-Size::XSmall.input_px()).top(inset).bottom(inset)
-                .child(self.media_textarea(cx).xsmall().appearance(false).p_0()
-                    .h(field_height - inset * 2.).min_h_0().max_h(field_height - inset * 2.).text_size(px(13.)))
-        );
-        let composer_focused = self.input.focus_handle(cx).is_focused(window);
-        let show_stop = self.can_stop_reply() && !self.composer_has_content(cx);
         let permission = self.permission_chip(cx);
         let context = self.context_indicator(cx);
         let composer_info = (permission.is_some() || context.is_some()).then(|| {
-            div().flex().items_start().justify_between().gap(px(8.))
+            div().flex().items_center().justify_between().gap(px(4.))
                 .children(permission.map(|chip|div().flex_1().min_w_0().when(!self.capabilities.available(), |d|d.whitespace_nowrap().overflow_hidden()).child(chip)))
                 .children(context.map(|indicator|div().ml_auto().child(indicator)))
         });
@@ -2023,58 +1827,23 @@ impl Render for Drawer {
             .on_drop(cx.listener(|s,paths: &ExternalPaths,_,cx|s.drop_images(paths,cx)))
             .relative()
             .flex_none()
-            .pt(px(10.))
-            .px(px(16.))
-            .pb(px(14.))
+            .pt(px(6.))
+            .px(px(self.layout.inset))
+            .pb(px(if self.layout.compact { 8. } else { 12. }))
             .border_t_1()
             .border_color(p.line)
             .flex()
             .flex_col()
-            .gap(px(8.))
+            .gap(px(4.))
             .children(self.task_strip(cx))
+            .children(self.interaction_bar(window,cx))
             .children(composer_info)
             .children(self.slash_popup(cx))
-            .children(self.interaction_bar(window,cx))
             .children(self.btw_card(window,cx))
             .children(self.reference_error(cx))
             .children(self.composer_execution_cards(cx))
             .children(self.media_composer(cx))
-            .child(
-                div()
-                    .relative()
-                    .children(self.mention_popover(window,cx))
-                    .flex()
-                    .flex_none()
-                    .h(px(layout.height))
-                    .items_end()
-                    .gap(px(6.))
-                    .px(px(4.))
-                    .py(px(composer_layout::VERTICAL_PADDING))
-                    .rounded(px(14.))
-                    .bg(p.card2)
-                    .border_1()
-                    .border_color(if composer_focused { p.acc } else { p.line })
-                    .child(self.image_picker(cx))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            composer,
-                        ),
-                    )
-                    .child(
-                        crate::dialogs::button(
-                            if show_stop {"ai-stop-reply"}else{"ai-send"},
-                            if show_stop {"停止"}else{"发送"},
-                            if show_stop {crate::dialogs::Tone::Danger}else{crate::dialogs::Tone::Primary},
-                            true,
-                        )
-                        .h(px(composer_layout::ACTION_HEIGHT))
-                        .px(px(14.))
-                        .rounded(px(10.))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if show_stop{s.stop_reply(cx)}else{s.send_input(w,cx)}
-                        })),
-                    ),
-            );
+            .child(self.main_composer(window, cx));
         div().key_context("AiLiveInteraction")
             .capture_action(cx.listener(Self::send_now_action))
             .capture_action(cx.listener(Self::slash_action::<input::MoveUp>))

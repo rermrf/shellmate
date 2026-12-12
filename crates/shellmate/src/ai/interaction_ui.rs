@@ -527,7 +527,7 @@ impl Drawer {
     pub(super) fn interaction_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
         let p = cx.palette().clone();
         let mut snapshot = self.state.control.snapshot();
-        snapshot.inputs.retain(|i|i.question_id.is_none());
+        snapshot.inputs.retain(|i| i.question_id.is_none());
         let running = self.state.model.busy
             || self.state.pending
             || (self.state.timing.live() && !self.state.timing.paused());
@@ -571,188 +571,201 @@ impl Drawer {
                     ),
             );
         }
-        for input in snapshot.inputs.iter().filter(|i|i.question_id.is_none()).take(if self.state.queue_expanded {
-            usize::MAX
-        } else {
-            4
-        }) {
-            let id = input.id.clone();
-            let edit = id.clone();
-            let copy = input.text.clone();
-            let (state_label, state_fg, state_bg) = if input.claimed {
-                ("已接收", p.acc, p.accs)
-            } else if input.editing {
-                ("编辑中", p.warn, p.warns)
-            } else if snapshot.held {
-                ("待恢复", p.warn, p.warns)
-            } else {
-                ("待处理", p.tx2, p.card3)
-            };
-            let text = div()
+        let expanded = self.state.queue_expanded;
+        let count = snapshot.inputs.len();
+        let phase = self.state.control.phase();
+        if expanded && count > 0 {
+            let mut entries = div()
+                .id("input-queue-scroll")
+                .max_h(px(if window.viewport_size().height < px(720.) {
+                    96.
+                } else {
+                    168.
+                }))
+                .overflow_y_scroll()
                 .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(div().flex_none().child(agent_ui::status_badge(
-                    state_label,
-                    state_fg,
-                    state_bg,
-                    false,
-                )))
-                .child(
-                    self.reference_message(
-                        format!("{}:queued:{id}", self.state.id), &input.text, &input.context, window, cx,
+                .flex_col();
+            for input in &snapshot.inputs {
+                let id = input.id.clone();
+                let edit = id.clone();
+                let copy = input.text.clone();
+                let (state_label, state_fg, state_bg) = if input.claimed {
+                    ("已接收", p.acc, p.accs)
+                } else if input.editing {
+                    ("编辑中", p.warn, p.warns)
+                } else if snapshot.held {
+                    ("待恢复", p.warn, p.warns)
+                } else {
+                    ("待处理", p.tx2, p.card3)
+                };
+                let text = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(agent_ui::status_badge(state_label, state_fg, state_bg, false)),
                     )
+                    .child(
+                        self.reference_message(
+                            format!("{}:queued:{id}", self.state.id),
+                            &input.text,
+                            &input.context,
+                            window,
+                            cx,
+                        )
                         .flex_1()
                         .min_w_0()
                         .text_ellipsis()
                         .overflow_hidden()
                         .whitespace_nowrap(),
-                );
-            let mut actions = agent_ui::step_actions().child(
-                    agent_ui::step_action(
-                        SharedString::from(format!("input-copy-{id}")), "复制", cx,
+                    );
+                let mut actions = agent_ui::step_actions().flex_wrap().gap(px(4.)).child(
+                    agent_ui::pill_action(
+                        SharedString::from(format!("input-copy-{id}")),
+                        "复制",
+                        agent_ui::ActionTone::Quiet,
+                        cx,
                     )
+                    .px(px(6.))
                     .on_click(move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                     }),
                 );
-            if !input.claimed {
-                actions = actions.child(
-                    agent_ui::step_action(
-                        SharedString::from(format!("input-edit-{id}")),
-                        "编辑",
-                        cx,
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if s.state.editing_message.as_deref()==Some(&edit){return;}
-                        let draft=s.input.read(cx).value().to_string();
-                        if (!draft.trim().is_empty()||!s.draft_images().is_empty())&&!s.queue_message(draft,w,cx){return;}
-                        if let Some(text) = s.state.control.edit(&edit, None) {
-                            s.reset_input_history();
-                            let queued=s.state.control.snapshot().inputs.into_iter().find(|i|i.id==edit);
-                            let images=queued.as_ref().map(|i|i.attachments.clone()).unwrap_or_default();
-                            let context=queued.map(|i|i.context).unwrap_or_default();
-                            s.restore_images(images);
-                            s.state.editing_message = Some(edit.clone());
-                            s.restore_reference_text(&text,&context,w,cx);
+                if !input.claimed {
+                    actions = actions.child(
+                        agent_ui::pill_action(
+                            SharedString::from(format!("input-edit-{id}")),
+                            "编辑",
+                            agent_ui::ActionTone::Quiet,
+                            cx,
+                        )
+                        .px(px(6.))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if s.state.editing_message.as_deref() == Some(&edit) {
+                                return;
+                            }
+                            let draft = s.input.read(cx).value().to_string();
+                            if (!draft.trim().is_empty() || !s.draft_images().is_empty())
+                                && !s.queue_message(draft, w, cx)
+                            {
+                                return;
+                            }
+                            if let Some(text) = s.state.control.edit(&edit, None) {
+                                s.reset_input_history();
+                                let queued = s.state.control.snapshot().inputs.into_iter().find(|i| i.id == edit);
+                                let images = queued.as_ref().map(|i| i.attachments.clone()).unwrap_or_default();
+                                let context = queued.map(|i| i.context).unwrap_or_default();
+                                s.restore_images(images);
+                                s.state.editing_message = Some(edit.clone());
+                                s.restore_reference_text(&text, &context, w, cx);
+                                s.persist();
+                                cx.notify();
+                            }
+                        })),
+                    );
+                    actions = actions.child(
+                        agent_ui::pill_action(
+                            SharedString::from(format!("input-remove-{id}")),
+                            "撤回",
+                            agent_ui::ActionTone::Quiet,
+                            cx,
+                        )
+                        .px(px(6.))
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            if s.state.editing_message.as_deref() != Some(&id) {
+                                let draft = s.input.read(cx).value().to_string();
+                                if (!draft.trim().is_empty() || !s.draft_images().is_empty())
+                                    && !s.queue_message(draft, w, cx)
+                                {
+                                    return;
+                                }
+                            }
+                            if let Some(input) = s.state.control.withdraw(&id) {
+                                s.reset_input_history();
+                                if s.state.editing_message.as_deref() == Some(&id) {
+                                    s.state.editing_message = None;
+                                } else {
+                                    s.restore_images(input.attachments);
+                                    s.restore_reference_text(&input.text, &input.context, w, cx);
+                                }
+                            }
                             s.persist();
                             cx.notify();
-                        }
-                    })),
-                );
-                actions = actions.child(
-                    agent_ui::step_action(
-                        SharedString::from(format!("input-remove-{id}")),
-                        "撤回",
-                        cx,
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if s.state.editing_message.as_deref()!=Some(&id){
-                            let draft=s.input.read(cx).value().to_string();
-                            if (!draft.trim().is_empty()||!s.draft_images().is_empty())&&!s.queue_message(draft,w,cx){return;}
-                        }
-                        if let Some(input)=s.state.control.withdraw(&id) {
-                            s.reset_input_history();
-                            if s.state.editing_message.as_deref()==Some(&id) {s.state.editing_message=None;}
-                            else {
-                                s.restore_images(input.attachments);s.restore_reference_text(&input.text,&input.context,w,cx);
-                            }
-                        }
-                        s.persist();
-                        cx.notify();
-                    })),
+                        })),
+                    );
+                }
+                entries = entries.child(
+                    div()
+                        .flex_none()
+                        .py(px(6.))
+                        .border_b_1()
+                        .border_color(p.line)
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .children(self.message_images(&format!("queue-{}", input.id), &input.attachments, cx))
+                        .child(text)
+                        .child(actions),
                 );
             }
-            bar = bar.child(
-                div()
-                    .p(px(8.))
-                    .rounded(px(10.))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.line)
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .children(self.message_images(&format!("queue-{}", input.id), &input.attachments, cx))
-                    .child(text)
-                    .child(actions),
-            );
+            bar = bar.child(entries);
+            if running {
+                let status = if self.state.model.busy || self.state.pending {
+                    phase.label()
+                } else {
+                    "等待异步任务"
+                };
+                bar = bar.child(div().text_color(p.tx3).child(status));
+            }
         }
-        if snapshot.inputs.len() > 4 {
-            bar = bar.child(
-                agent_ui::pill_action(
-                    "queue-expand",
-                    if self.state.queue_expanded {
-                        "收起队列"
-                    } else {
-                        "展开队列"
-                    },
-                    agent_ui::ActionTone::Quiet,
-                    cx,
-                )
+        let mut actions = div().flex().items_center().flex_wrap().gap(px(4.));
+        if count > 0 {
+            let state = if snapshot.held {
+                "待恢复"
+            } else if snapshot.inputs.iter().any(|i| i.editing) {
+                "编辑中"
+            } else if snapshot.inputs.iter().all(|i| i.claimed) {
+                "已接收"
+            } else {
+                "排队中"
+            };
+            let toggle = div()
+                .id("queue-expand")
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .rounded(px(8.))
+                .h(px(26.))
+                .cursor_pointer()
+                .hover(|d| d.bg(p.card2))
+                .text_color(if snapshot.held { p.warn } else { p.tx2 })
+                .child(crate::icons::group_chevron(expanded))
+                .child(format!("{count} 条{state}"))
                 .on_click(cx.listener(|s, _, _, cx| {
                     s.state.queue_expanded = !s.state.queue_expanded;
                     cx.notify();
-                })),
+                }));
+            actions = actions.child(toggle).child(div().flex_1()).child(
+                agent_ui::pill_action("input-now", "立即处理", agent_ui::ActionTone::Quiet, cx)
+                    .px(px(4.))
+                    .text_color(p.acc)
+                    .on_click(cx.listener(|s, _, w, cx| s.send_now(w, cx))),
             );
         }
-        let mut actions = agent_ui::step_actions();
-        if !snapshot.inputs.is_empty() {
+        if running && matches!(phase, Phase::Executing | Phase::Waiting(_)) {
             actions = actions.child(
-                agent_ui::pill_action(
-                    "input-now",
-                    "立即处理",
-                    agent_ui::ActionTone::Accent,
-                    cx,
-                )
-                .on_click(cx.listener(|s, _, w, cx| s.send_now(w, cx))),
+                agent_ui::pill_action("input-detach", "结束等待", agent_ui::ActionTone::Quiet, cx)
+                    .px(px(4.))
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        if let Some(tasks) = &s.tasks {
+                            tasks.promote_foreground();
+                        }
+                        cx.notify();
+                    })),
             );
         }
-        if running {
-            let phase = self.state.control.phase();
-            bar = bar.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(p.tx3)
-                    .child(if self.state.model.busy || self.state.pending {
-                        phase.label()
-                    } else {
-                        "等待异步任务"
-                    }),
-            );
-            if matches!(phase, Phase::Executing | Phase::Waiting(_)) {
-                actions = actions.child(
-                    agent_ui::step_action("input-detach", "结束等待", cx).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            if let Some(tasks) = &s.tasks {
-                                tasks.promote_foreground();
-                            }
-                            cx.notify();
-                        },
-                    )),
-                );
-            }
-
-        }
-        Some(
-            agent_ui::step_surface(&p)
-                .border_1()
-                .border_color(p.line)
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .id("input-queue-scroll")
-                        .max_h(px(if window.viewport_size().height < px(720.) {
-                            80.
-                        } else {
-                            160.
-                        }))
-                        .overflow_y_scroll()
-                        .child(bar),
-                )
-                .child(actions),
-        )
+        Some(bar.child(actions))
     }
 }

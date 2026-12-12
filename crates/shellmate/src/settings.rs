@@ -18,8 +18,10 @@ use gpui::{
 };
 use shellmate_store::{Backend, Preference as P, Preferences, TerminalFontSize};
 
-// Re-enable the placeholder rows when remote sync is available.
-const SHOW_REMOTE_SYNC: bool = false;
+#[path = "settings_search.rs"]
+mod search;
+pub(crate) use search::Group;
+use gpui::component::input::{Input, InputState, InputEvent};
 const LOCAL_TERMINAL: usize = 3;
 
 pub struct SettingsWindow {
@@ -28,6 +30,8 @@ pub struct SettingsWindow {
     proxy: Entity<crate::proxy_settings::ProxyEditor>,
     ai: Entity<crate::ai::settings::AiSettings>,
     section: usize,
+    search: Entity<InputState>,
+    group: Group,
     finder_enabled: Option<bool>,
     scroll: gpui::ScrollHandle,
     error: Option<String>,
@@ -49,6 +53,18 @@ impl SettingsWindow {
         cx: &mut App,
     ) -> Entity<Self> {
         let body = cx.new(|cx| {
+            let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置"));
+            cx.subscribe(&search, |s: &mut Self, input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let text = input.read(cx).value();
+                    if text.trim().is_empty() {
+                        s.navigate(s.section, Group::All, cx);
+                    } else if let Some(hit) = search::results(&text).first() {
+                        s.navigate(hit.section, hit.group, cx);
+                    }
+                    cx.notify();
+                }
+            }).detach();
             let master_input = cx.new(|cx| PasswordInput::new("输入主密码", crate::ui::Surface::Card, window, cx));
             let subscription = cx.subscribe_in(
                 &master_input,
@@ -82,7 +98,7 @@ impl SettingsWindow {
                 }
             }).detach();
             Self {
-                ai, workspace, proxy,
+                ai, workspace, proxy, search, group: Group::All,
                 preferences,
                 section,
                 finder_enabled: if section == LOCAL_TERMINAL { crate::finder::enabled() } else { None },
@@ -115,6 +131,19 @@ impl SettingsWindow {
             body.clone(),
         );
         body
+    }
+    fn navigate(&mut self, section: usize, group: Group, cx: &mut Context<Self>) {
+        self.section = section;
+        self.group = group;
+        if section == LOCAL_TERMINAL {
+            self.finder_enabled = crate::finder::enabled();
+        }
+        self.ai.update(cx, |ai, cx| {
+            ai.search_card = group;
+            cx.notify();
+        });
+        self.scroll.set_offset(Default::default());
+        cx.notify();
     }
     fn refresh_security(&mut self, cx: &mut Context<Self>) {
         self.selected_master = self.credentials.backend() == Backend::Master;
@@ -286,7 +315,9 @@ impl Render for SettingsWindow {
                 false
             }
         };
-        let names = ["凭据与安全", "同步与备份", "终端", "本地终端", "连接与保活", "AI 助手", "软件更新"];
+        let text = self.search.read(cx).value();
+        let hits = search::results(&text);
+        let empty = hits.is_empty();
         let nav = div()
             .w(px(186.))
             .flex_none()
@@ -302,9 +333,12 @@ impl Render for SettingsWindow {
                     .font_weight(FontWeight::BOLD)
                     .child("设置"),
             )
-            .children(names.into_iter().enumerate().map(|(index, name)| {
+            .child(Input::new(&self.search).small().cleanable(true))
+            .child(div().id("setting-results").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap(px(4.))
+            .children(hits.into_iter().enumerate().map(|(index, hit)| {
+                let selected = self.section == hit.section && self.group == hit.group;
                 div()
-                    .id(("setting-section", index))
+                    .id(("setting-section", index)).flex_none()
                     .px(px(12.))
                     .h(px(38.))
                     .flex()
@@ -313,26 +347,21 @@ impl Render for SettingsWindow {
                     .cursor_pointer()
                     .text_size(px(13.5))
                     .line_height(px(16.))
-                    .text_color(if self.section == index { p.tx } else { p.tx2 })
-                    .when(self.section == index, |d| {
+                    .text_color(if selected { p.tx } else { p.tx2 })
+                    .when(selected, |d| {
                         d.bg(p.card).font_weight(FontWeight::SEMIBOLD)
                     })
-                    .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.section = index;
-                        if index == LOCAL_TERMINAL {
-                            this.finder_enabled = crate::finder::enabled();
-                        }
-                        this.scroll.set_offset(gpui::point(px(0.), px(0.)));
-                        cx.notify();
-                    }))
-            }));
+                    .child(hit.name)
+                    .on_click(cx.listener(move |s, _, _, cx| s.navigate(hit.section, hit.group, cx)))
+            })));
         let mut content = div()
             .min_w_0()
             .flex()
             .flex_col()
             .gap(px(12.));
-        if self.section == 0 {
+        if empty {
+            content = content.child(div().text_color(p.tx2).child("没有匹配的设置，试试「历史」或「续写」"));
+        } else if self.section == 0 {
             content = content
                 .child(
                     div()
@@ -430,6 +459,10 @@ impl Render for SettingsWindow {
                         ),
                 );
             }
+            if self.selected_master {
+                content = content.child(div().px(px(12.)).text_size(px(12.)).text_color(p.tx2)
+                    .child(shellmate_vault::PASSWORD_MINIMUM));
+            }
             let touch_reason = security_model.touch_reason.clone();
             let rows = [
                 (
@@ -444,7 +477,7 @@ impl Render for SettingsWindow {
                 ),
                 (
                     "闲置 15 分钟后锁定",
-                    None,
+                    (!security_model.master && !demo_master).then(|| "先设置主密码凭据库".to_owned()),
                     security_model.idle_enabled,
                     self.credentials.backend() != Backend::Master && !demo_master,
                 ),
@@ -488,7 +521,7 @@ impl Render for SettingsWindow {
                                 )
                                 .child(
                                     Switch::new(("security-pref", index))
-                                        .checked(checked)
+                                        .checked(checked && !disabled)
                                         .disabled(disabled)
                                         .color(p.ok)
                                         .on_click(cx.listener(move |s, value: &bool, w, cx| {
@@ -557,60 +590,23 @@ impl Render for SettingsWindow {
             }
         } else if self.section == 1 {
             content=content.child(div().flex_none().p(px(18.)).py(px(16.)).rounded(px(18.)).bg(p.card).flex().items_center().gap(px(14.))
-                .child(div().flex_1().min_w_0().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::BOLD).child("导出加密配置包"))
+                .child(div().flex_1().min_w_0().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::BOLD).child("加密配置包"))
                 .child(dialogs::button("bundle-export","导出…",dialogs::Tone::Primary,true).h(px(36.)).on_click(cx.listener(|s,_,w,cx|s.export_bundle(w,cx))))
                 .child(dialogs::button("bundle-import","导入…",dialogs::Tone::Plain,true).h(px(36.)).on_click(cx.listener(|s,_,w,cx|s.import_bundle(w,cx)))));
-            content = content.when(SHOW_REMOTE_SYNC, |content| content
-                .child(
-                    div()
-                        .flex_none()
-                        .rounded(px(18.))
-                        .bg(p.card)
-                        .px(px(18.))
-                        .py(px(4.))
-                        .flex()
-                        .flex_col()
-                        .children(["WebDAV 同步", "Git 仓库同步"].into_iter().enumerate().map(
-                            |(index, label)| {
-                                div()
-                                    .h(px(56.))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .text_size(px(13.5))
-                                            .line_height(px(16.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(label)
-                                            .child(
-                                                div()
-                                                    .mt(px(4.))
-                                                    .text_size(px(12.))
-                                                    .line_height(px(15.))
-                                                    .font_weight(FontWeight::NORMAL)
-                                                    .text_color(p.tx3)
-                                                    .child("后续版本提供"),
-                                            ),
-                                    )
-                                    .child(
-                                        Switch::new(("sync-deferred", index))
-                                            .checked(false)
-                                            .disabled(true),
-                                    )
-                            },
-                        )),
-                )
-                .child(div().flex().justify_end().child(
-                    dialogs::button("sync-now", "立即同步", dialogs::Tone::Plain, false).h(px(36.)),
-                )));
+            content = content.child(div().flex_none().p(px(18.)).rounded(px(18.)).bg(p.card).flex().flex_col().gap(px(16.))
+                .children([
+                    ("可选内容", "主机、分组、快捷命令、端口转发规则和凭据。导出时可选择要包含的项目。"),
+                    ("不包含", "录制文件、会话日志、命令历史、AI 对话和私钥文件。请单独备份需要保留的文件。"),
+                    ("如何恢复", "选择导入，使用导出时设置的配置包口令解锁。预览项目并核对冲突后再确认导入。"),
+                ].into_iter().map(|(name, help)| div().flex().flex_col().gap(px(5.))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                    .child(div().text_size(px(12.5)).line_height(px(19.)).text_color(p.tx2).whitespace_normal().child(help)))));
         } else if self.section == 6 {
             content = content.child(crate::updater::settings(cx));
         } else if self.section==5 {
             content=content.child(self.ai.clone());
         } else {
-            if self.section == 2 {
+            if self.section == 2 && matches!(self.group, Group::All | Group::Appearance) {
                 let style = cx.terminal_style();
                 let color = shellmate_term::colors::to_hsla;
                 let font = style.font_size;
@@ -704,7 +700,7 @@ impl Render for SettingsWindow {
                         )),
                 );
             }
-            if self.section == 4 {
+            if self.section == 4 && self.group != Group::Window {
                 content = content.child(div().flex_none().rounded(px(18.)).bg(p.card).p(px(18.)).child(self.proxy.clone()));
             }
             let keys: &[P] = match self.section {
@@ -762,7 +758,20 @@ impl Render for SettingsWindow {
                             }),
                     )
             };
+            let mut last_group = None;
             for &key in keys {
+                let (group, title) = match key {
+                    P::History | P::SessionLog | P::AutoRecord => (Group::History, "历史与录制"),
+                    P::TabAlerts | P::SystemNotifications | P::LongCommandAlert => (Group::Alerts, "提醒与通知"),
+                    _ if self.section == 2 => (Group::Input, "输入与续写"),
+                    _ => (Group::Window, "窗口与会话"),
+                };
+                if !matches!(self.group, Group::All) && group != self.group { continue; }
+                if last_group != Some(group) && self.section != LOCAL_TERMINAL {
+                    rows = rows.child(div().pt(px(12.)).pb(px(4.)).flex().justify_between().text_size(px(12.)).text_color(p.tx2)
+                        .child(title).child("更改自动保存"));
+                    last_group = Some(group);
+                }
                 rows = rows.child(
                     preference_row(key.label(), key.description())
                         .when(key == P::History, |d| {
@@ -811,7 +820,7 @@ impl Render for SettingsWindow {
                 // Keep established prototype fixtures stable; the new scene exercises this row.
                 let show_close_policy = !crate::prototype_fixture()
                     || std::env::var("SHELLMATE_DEMO").is_ok_and(|s| s == "proto:set-conn-close-window");
-                if key == P::QuitOnWindowClose && show_close_policy {
+                if key == P::QuitOnWindowClose && (show_close_policy || self.group == Group::Window) {
                     use shellmate_store::CloseWindowWithSessions as Policy;
                     let selected = self.preferences.close_window_with_sessions;
                     let owner = cx.weak_entity();
@@ -848,7 +857,7 @@ impl Render for SettingsWindow {
                             .on_click(|_, _, _| crate::finder::show_settings())),
                 );
             }
-            content = content.child(rows);
+            if !matches!(self.group, Group::Appearance | Group::Proxy) { content = content.child(rows); }
         }
         div()
             .relative()

@@ -8,7 +8,7 @@ mod limits;
 mod web;
 #[path="settings_inline.rs"]
 mod inline;
-use crate::{security::password::PasswordInput, theme::ActivePalette};
+use crate::{security::password::PasswordInput, settings::Group, theme::ActivePalette};
 use crate::ui::{Surface, field_input};
 use futures::StreamExt;
 use gpui::{
@@ -19,7 +19,16 @@ use gpui::{
 use shellmate_ai::{ApiProtocol, Event, ReasoningLevel, RigClient};
 use shellmate_store::{CredentialStore, SecretKey, SecretStore, SharedStore, ai::Settings};
 use std::sync::Arc;
+// Kept only while this settings view is alive. Never retain the password field here.
+struct ProviderDraft {
+    protocol: ApiProtocol,
+    base: String,
+    model: String,
+    reasoning: ReasoningLevel,
+}
+
 pub struct AiSettings {
+    pub(crate) search_card: Group,
     models: models::Fields,
     inline:inline::Fields,
     web:web::Fields,
@@ -29,6 +38,10 @@ pub struct AiSettings {
     db: SharedStore,
     credentials: Arc<CredentialStore>,
     provider: ApiProtocol,
+    drafts: Vec<ProviderDraft>,
+    revision: u64,
+    form_result: Option<String>,
+    saved_model: Settings,
     base: Entity<InputState>,
     model: Entity<InputState>,
     reasoning: ReasoningLevel,
@@ -57,21 +70,27 @@ impl AiSettings {
         let key = cx.new(|cx| PasswordInput::new("输入 API Key", Surface::Card, w, cx));
         let mut subscriptions = vec![cx.subscribe_in(&model, w, |s: &mut Self, _, event: &gpui::component::input::InputEvent, w, cx| {
             if matches!(event, gpui::component::input::InputEvent::Change) {
+                s.form_changed();
                 s.reload_model_limits(w, cx);
             }
         })];
         subscriptions.push(cx.subscribe_in(&base,w,|s:&mut Self,_,event:&gpui::component::input::InputEvent,w,cx|{
-            if matches!(event,gpui::component::input::InputEvent::Change){s.models.invalidate();s.reload_inline_model(w,cx);cx.notify();}
+            if matches!(event,gpui::component::input::InputEvent::Change){s.form_changed();s.models.invalidate();s.reload_inline_model(w,cx);cx.notify();}
         }));
         subscriptions.push(cx.subscribe(&key, |s: &mut Self, _, event: &crate::security::password::PasswordEvent, cx| {
-            if matches!(event, crate::security::password::PasswordEvent::Changed) { s.models.invalidate(); cx.notify(); }
+            if matches!(event, crate::security::password::PasswordEvent::Changed) { s.form_changed(); s.models.invalidate(); cx.notify(); }
+        }));
+        let inline = inline::Fields::new(&db, &s.provider, w, cx);
+        subscriptions.push(cx.subscribe(&inline.model, |s: &mut Self, _, event: &gpui::component::input::InputEvent, cx| {
+            if matches!(event, gpui::component::input::InputEvent::Change) { s.inline.result = None; cx.notify(); }
         }));
         let web = web::Fields::new(&db, w, cx);
         subscriptions.extend(web.subscriptions(w, cx));
         for input in &limits.inputs { subscriptions.push(cx.subscribe(input, |_: &mut Self, _, _: &gpui::component::input::InputEvent, cx| cx.notify())); }
         Self {
+            search_card: Group::All,
             models: models::Fields::default(),
-            inline:inline::Fields::new(&db,&s.provider,w,cx),
+            inline,
             web,
             limits,
             _subscriptions: subscriptions,
@@ -79,6 +98,10 @@ impl AiSettings {
             db,
             credentials,
             provider: protocol,
+            drafts: Vec::new(),
+            revision: 0,
+            form_result: None,
+            saved_model: s.clone(),
             base,
             model,
             reasoning: s.reasoning,
@@ -104,13 +127,47 @@ impl AiSettings {
         self.replace = true;
         cx.notify();
     }
+    fn form_changed(&mut self) {
+        self.form_result = None;
+        self.revision += 1;
+        if let Some(task) = &self.abort { task.abort(); }
+    }
     fn select_provider(&mut self, protocol: ApiProtocol, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy || self.provider == protocol { return; }
+        if self.key.read(cx).expose().is_empty() {
+            return self.switch_provider(protocol, w, cx);
+        }
+        let this = cx.weak_entity();
+        crate::dialogs::confirm::ConfirmDialog::open(
+            "切换 API 协议？",
+            "切换会清空尚未保存的 API Key。当前地址、模型和思考等级会保留在本次设置中。",
+            "清空并切换", true,
+            move |w, cx| this.update(cx, |s, cx| {
+                if s.busy { return Err("请等待当前操作完成".to_owned()); }
+                s.switch_provider(protocol, w, cx);
+                Ok(())
+            }).map_err(|_| "设置已关闭")?, w, cx,
+        );
+    }
+    fn switch_provider(&mut self, protocol: ApiProtocol, w: &mut Window, cx: &mut Context<Self>) {
+        self.form_changed();
         self.models.invalidate();
+        let draft = self.drafts.iter().position(|d| d.protocol == protocol).map(|i| self.drafts.swap_remove(i));
+        let (base, reasoning, model) = if let Some(draft) = draft {
+            (draft.base, draft.reasoning, draft.model)
+        } else {
+            let saved = self.db.borrow().ai_settings_for_provider(protocol);
+            saved.map(|saved| (saved.provider.base_url().to_owned(), saved.reasoning, saved.model))
+                .unwrap_or_else(|_| (protocol.default_url().into(), ReasoningLevel::Default, String::new()))
+        };
+        self.drafts.push(ProviderDraft {
+            protocol: self.provider,
+            base: self.base.read(cx).value().to_string(),
+            model: self.model.read(cx).value().to_string(),
+            reasoning: self.reasoning,
+        });
         self.provider = protocol;
-        let saved = self.db.borrow().ai_settings_for_provider(protocol);
-        let (base, reasoning, model) = saved.map(|saved| (saved.provider.base_url().to_owned(), saved.reasoning, saved.model))
-            .unwrap_or_else(|_| (protocol.default_url().into(), ReasoningLevel::Default, String::new()));
+        self.key_saved = false;
         self.reasoning = reasoning;
         self.base.update(cx, |i, cx| {
             i.set_value(base, w, cx);
@@ -190,13 +247,14 @@ impl AiSettings {
         let settings = self.values(cx);
         self.limits.normalize_inputs(&settings, w, cx);
         if settings.provider.validate_endpoint().is_err() {
-            self.result = Some("Base URL 无效，请填写对应协议的 http(s) 地址".into());
+            self.form_result = Some("Base URL 无效，请填写对应协议的 http(s) 地址".into());
             cx.notify();
             return;
         }
         if self.key.read(cx).expose().is_empty() {
-            self.result = Some(
+            self.form_result = Some(
                 if self.db.borrow_mut().save_ai_settings(&settings).is_ok() {
+                    self.saved_model = settings.clone();
                     "设置已保存".into()
                 } else {
                     "设置保存失败".into()
@@ -206,7 +264,9 @@ impl AiSettings {
             cx.notify();
             return;
         }
+        self.form_result = None;
         self.busy = true;
+        let revision = self.revision;
         let this = cx.entity().downgrade();
         let key = self.key.update(cx, |i, cx| i.take(cx));
         let credentials = self.credentials.clone();
@@ -220,12 +280,13 @@ impl AiSettings {
                 if !ok {
                     this.update(cx, |s, cx| {
                         s.busy = false;
-                        s.result = Some("已取消，API Key 未保存".into());
+                        s.form_result = Some("已取消，API Key 未保存".into());
                         cx.notify();
                     })
                     .ok();
                     return;
                 }
+                let saved_model = settings.clone();
                 let task = cx.background_executor().spawn(async move {
                     credentials
                         .set(
@@ -242,12 +303,14 @@ impl AiSettings {
                     let result = task.await;
                     this.update(cx, |s, cx| {
                         s.busy = false;
-                        s.result = Some(
-                            result.map_or_else(str::to_owned, |_| "设置与 API Key 已保存".into()),
-                        );
-                        s.replace = false;
+                        if result.is_ok() { s.saved_model = saved_model; }
+                        if s.revision == revision {
+                            s.form_result = Some(result.map_or_else(str::to_owned, |_| "设置与 API Key 已保存".into()));
+                            s.replace = false;
+                        }
                         s.notify_configuration(cx);
                         s.refresh_key(cx);
+                        cx.notify();
                     })
                     .ok();
                 })
@@ -256,7 +319,30 @@ impl AiSettings {
         );
         cx.notify();
     }
+    fn confirm_remove_key(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy { return; }
+        let this = cx.weak_entity();
+        let protocol = self.provider;
+        crate::dialogs::confirm::ConfirmDialog::open(
+            "移除本机 API Key？",
+            format!("将立即移除 {} 在本机保存的 API Key。使用该密钥的模型需要重新配置，服务商端的密钥仍然有效。", protocol.label()),
+            "立即移除", true,
+            move |w, cx| {
+                // Let the confirmation close before opening a possible unlock dialog.
+                let this = this.clone();
+                w.defer(cx, move |w, cx| {
+                    _ = this.update(cx, |s, cx| {
+                        if s.provider == protocol && !s.busy { s.remove_key(w, cx); }
+                    });
+                });
+                Ok(())
+            }, w, cx,
+        );
+    }
     fn remove_key(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.form_result = None;
+        cx.notify();
         self.models.invalidate();
         let this = cx.entity().downgrade();
         let account = self.values(cx).key_account();
@@ -268,6 +354,7 @@ impl AiSettings {
             cx,
             move |ok, _, cx| {
                 if !ok {
+                    _ = this.update(cx, |s, cx| { s.busy = false; cx.notify(); });
                     return;
                 }
                 let task = cx
@@ -276,8 +363,9 @@ impl AiSettings {
                 cx.spawn(async move |cx| {
                     let result = task.await;
                     this.update(cx, |s, cx| {
+                        s.busy = false;
                         s.models.invalidate();
-                        s.result = Some(
+                        s.form_result = Some(
                             if result.is_ok() {
                                 "API Key 已移除"
                             } else {
@@ -286,6 +374,7 @@ impl AiSettings {
                             .into(),
                         );
                         s.refresh_key(cx);
+                        cx.notify();
                     })
                     .ok();
                 })
@@ -298,22 +387,24 @@ impl AiSettings {
             return;
         }
         if self.fixture {
-            self.result = Some("测试成功 · 演示响应（未连接网络）".into());
+            self.form_result = Some("测试成功 · 演示响应（未连接网络）".into());
             cx.notify();
             return;
         }
         if !self.key.read(cx).expose().is_empty() {
-            self.result = Some("请先保存 API Key，再测试连接".into());
+            self.form_result = Some("请先保存 API Key，再测试连接".into());
             cx.notify();
             return;
         }
         let settings = self.values(cx);
         if !settings.configured() {
-            self.result = Some("请先填写模型与有效的 Base URL".into());
+            self.form_result = Some("请先填写模型与有效的 Base URL".into());
             cx.notify();
             return;
         }
+        self.form_result = None;
         self.busy = true;
+        let revision = self.revision;
         let this = cx.entity().downgrade();
         super::authorize_settings(
             self.db.clone(),
@@ -323,11 +414,16 @@ impl AiSettings {
             cx,
             move |result, w, cx| {
                 this.update(cx, |s, cx| {
+                    if s.revision != revision {
+                        s.busy = false;
+                        cx.notify();
+                        return;
+                    }
                     let config = match result {
                         Ok(c) => c,
                         Err(e) => {
                             s.busy = false;
-                            s.result = Some(e.to_string());
+                            s.form_result = Some(e.to_string());
                             cx.notify();
                             return;
                         }
@@ -354,7 +450,8 @@ impl AiSettings {
                         this.update(cx, |s, cx| {
                             s.busy = false;
                             s.abort = None;
-                            s.result = Some(match result {
+                            if s.revision != revision { cx.notify(); return; }
+                            s.form_result = Some(match result {
                                 Ok(Ok(())) => "测试成功，服务商已响应".into(),
                                 Ok(Err(e)) => e.to_string(),
                                 Err(_) => "测试已停止".into(),
@@ -376,7 +473,7 @@ impl AiSettings {
         let workspace = self.workspace.clone();
         crate::dialogs::confirm::ConfirmDialog::open(
             "清除全部 AI 对话？",
-            "将永久删除本机保存的所有 AI 对话及消息，无法撤销。",
+            "将停止所有对话及其关联任务，并永久删除本机保存的全部 AI 对话、消息和输出，无法撤销。",
             "清除全部对话",
             true,
             move |_, cx| {
@@ -428,11 +525,11 @@ impl Render for AiSettings {
                     .child(
                         crate::dialogs::button(
                             "ai-key-remove",
-                            "移除",
+                            "移除…",
                             crate::dialogs::Tone::Danger,
-                            true,
+                            !self.busy,
                         )
-                        .on_click(cx.listener(|s, _, w, cx| s.remove_key(w, cx))),
+                        .on_click(cx.listener(|s, _, w, cx| s.confirm_remove_key(w, cx))),
                     ),
             );
         } else {
@@ -442,13 +539,31 @@ impl Render for AiSettings {
         let items = levels.iter().map(|level| segment(level.label(), self.reasoning == *level, self.busy)).collect();
         let this = cx.weak_entity();
         let reasoning = crate::ui::segmented("ai-reasoning", items, move |index, _, cx| {
-            this.update(cx, |s, cx| { if !s.busy { s.reasoning = levels[index]; cx.notify(); } }).ok();
+            this.update(cx, |s, cx| { if !s.busy { s.form_changed(); s.reasoning = levels[index]; cx.notify(); } }).ok();
         }, cx).max_w_full().flex_wrap();
         form = form.child(settings_row("思考等级", "等级越高，回答越慢、越耗 token", reasoning, cx));
+        let pending_key = !self.key.read(cx).expose().is_empty();
+        let mut draft = self.values(cx);
+        // History and memory have independent, immediate controls.
+        draft.save_conversations = self.saved_model.save_conversations;
+        draft.auto_memory = self.saved_model.auto_memory;
+        let unsaved = pending_key || draft != self.saved_model;
         form = form.child(
             div()
                 .py(px(12.))
-                .flex()
+                .flex().items_center()
+                .child(div().min_w_0().flex_1().text_size(px(12.)).text_color(p.tx2)
+                    .when(pending_key, |d| d.child("请先保存新密钥，再测试连接"))
+                    .children(self.form_result.as_ref().map(|text| {
+                        let model = self.model.read(cx).value();
+                        let detail = format!("{} · {}", self.provider.label(), model);
+                        div().min_w_0().child(crate::ui::ellipsis("ai-feedback-model", detail))
+                            .child(div().text_color(match result_notice(text) {
+                                crate::dialogs::Notice::Error => p.err,
+                                crate::dialogs::Notice::Info => p.ok,
+                                _ => p.warn,
+                            }).whitespace_normal().child(text.clone()))
+                    })))
                 .justify_end()
                 .gap(px(8.))
                 .child(
@@ -460,14 +575,14 @@ impl Render for AiSettings {
                             "测试连接"
                         },
                         crate::dialogs::Tone::Plain,
-                        !self.busy,
+                        !self.busy && !pending_key,
                     )
                     .on_click(cx.listener(|s, _, w, cx| s.test(w, cx))),
                 )
                 .child(
                     crate::dialogs::button(
                         "ai-save",
-                        "保存设置",
+                        "保存模型设置",
                         crate::dialogs::Tone::Primary,
                         !self.busy,
                     )
@@ -478,19 +593,19 @@ impl Render for AiSettings {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .child(
+            .when(self.search_card == Group::All, |d| d.child(
                 div()
                     .flex_none()
                     .flex()
                     .flex_col()
                     .gap(px(8.))
-                    .child(section_title("模型与接口", &p))
+                    .child(div().flex().items_center().justify_between().child(section_title("模型与接口", &p))
+                        .when(unsaved, |d| d.child(div().text_size(px(12.)).text_color(p.warn).child("有未保存的更改"))))
                     .child(form),
-            )
-            .child(self.limit_fields(cx))
-            .child(self.inline_card(cx))
-            .child(self.web_card(cx))
-            .child(
+            ).child(self.limit_fields(cx)))
+            .when(matches!(self.search_card, Group::All | Group::Completion), |d| d.child(self.inline_card(cx)))
+            .when(matches!(self.search_card, Group::All | Group::Web), |d| d.child(self.web_card(cx)))
+            .when(matches!(self.search_card, Group::All | Group::Conversation), |d| d.child(
                 div()
                     .flex_none()
                     .mt(px(4.))
@@ -535,8 +650,8 @@ impl Render for AiSettings {
                                 cx,
                             )),
                     ),
-            )
-            .child(self.memory_card(cx))
+            ))
+            .when(matches!(self.search_card, Group::All | Group::Memory), |d| d.child(self.memory_card(cx)))
             .children(
                 self.result
                     .clone()

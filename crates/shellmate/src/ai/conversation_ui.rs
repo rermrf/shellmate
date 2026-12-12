@@ -237,10 +237,20 @@ impl Drawer {
         self.context_bound = false;
         self.next_context = None;
     }
+    pub(crate) fn has_composer_draft(&self, cx: &App) -> bool {
+        let input = self.input.read(cx);
+        self.state.protect_composer(&input.value(), !input.content().tokens().is_empty())
+    }
+    pub(crate) fn default_session(&self) -> Option<usize> {
+        match &self.runtime {
+            Some(runtime) => runtime.router.resolve(None).ok().map(|e| e.binding.session),
+            None => self.session,
+        }
+    }
     pub(crate) fn empty_draft(&self, cx: &App) -> bool {
         self.runtime.is_none()
-            && self.state.media.values().all(|d| d.images.is_empty() && !d.loading)
-            && self.input.read(cx).value().trim().is_empty()
+            && !self.has_composer_draft(cx)
+            && self.state.control.snapshot().inputs.is_empty()
             && self.state.model.conversation.turns().is_empty()
             && !self.state.pending
     }
@@ -456,109 +466,37 @@ impl Drawer {
         self.capabilities.sessions = true;
         self.capabilities.web = runtime.tasks.web_enabled();
     }
-    pub(super) fn conversation_controls(&self, window:&Window, cx: &mut Context<Self>) -> Option<Div> {
-        if self.fixture && !self.multi_fixture {
-            return None;
-        }
-        let p = cx.palette().clone();
-        let all = crate::workspace::hub::Hub::ai_services(cx).1.list();
-        let pending = all
-            .iter()
-            .filter(|r| r.snapshot().approvals.values().any(|a| a.reply.is_some()))
-            .count();
-        let count = self.runtime.as_ref().map(|r| r.router.catalog.list().iter().filter(|e|e.connected).count())
-            .unwrap_or_else(|| crate::workspace::hub::Hub::ai_services(cx).0.list().iter().filter(|e|e.connected).count());
-        let conversations_btn = agent_ui::pill_action(
-            "ai-conversations",
-            if pending > 0 {
-                "对话 · 待处理"
-            } else {
-                "切换对话"
-            },
-            if pending > 0 {
-                agent_ui::ActionTone::Warn
-            } else if self.chooser {
-                agent_ui::ActionTone::Accent
-            } else {
-                agent_ui::ActionTone::Surface
-            },
-            cx,
-        );
-        let anchor=self.conversation_picker.anchor.clone();
-        let mut row = div()
-            .relative()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(6.))
-            .mt(px(8.))
-            .child(div().flex_none().on_children_prepainted(move|bounds,_,_|anchor.set(bounds.first().copied())).child(
-                conversations_btn.on_mouse_down(MouseButton::Left,cx.listener(|s,_,w,cx|s.toggle_conversation_picker(w,cx)))
-            ))
-            .child(
-                self.terminal_picker_button(agent_ui::pill_action(
-                    "ai-targets",
-                    SharedString::from(format!("终端 · {count} 可用")),
-                    if self.state.mentions.open() {
-                        agent_ui::ActionTone::Accent
-                    } else {
-                        agent_ui::ActionTone::Surface
-                    },
-                    cx,
+    pub(super) fn current_tab_notice(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let next = self.next_context.as_ref().filter(|next| next.session != self.session)?;
+        let p = cx.palette();
+        let label = format!("当前标签：{}", next.label);
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .rounded(px(10.))
+                .bg(p.card2)
+                .child(
+                    div()
+                        .id("ai-current-tab")
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(11.5))
+                        .text_color(p.tx2)
+                        .child(label.clone())
+                        .tooltip(move |w, cx| Tooltip::new(label.clone()).build(w, cx)),
                 )
-                .on_mouse_down(MouseButton::Left,cx.listener(|s, _, w, cx| {
-                    s.toggle_terminal_popover(w,cx);
-                }))),
-            );
-        if let Some(session) = self.session {
-            row = row.child(
-                agent_ui::pill_action("locate-default", "定位", agent_ui::ActionTone::Surface, cx)
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        let ws = s.workspace.clone();
-                        w.defer(cx, move |w, cx| {
-                            ws.update(cx, |s, cx| s.locate_ai_terminal(session, w, cx))
-                                .ok();
-                        });
-                    })),
-            );
-        }
-        if let Some(next) = &self.next_context
-            && next.session != self.session
-        {
-            row = row.child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .mt(px(4.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(10.))
-                    .bg(p.card2)
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .text_size(px(11.5))
-                            .text_color(p.tx2)
-                            .child(format!("当前标签：{}", next.label)),
-                    )
-                    .child(
-                        agent_ui::pill_action(
-                            "new-current-target",
-                            "为此新建",
-                            agent_ui::ActionTone::Accent,
-                            cx,
-                        )
+                .child(
+                    agent_ui::pill_action("new-current-target", "为此新建", agent_ui::ActionTone::Quiet, cx)
                         .h(px(24.))
-                        .px(px(8.))
+                        .px(px(4.))
+                        .text_color(p.acc)
                         .on_click(cx.listener(|s, _, w, cx| s.new_conversation(w, cx))),
-                    ),
-            );
-        }
-        Some(row.children(self.conversation_popover(window,cx)))
+                ),
+        )
     }
 }

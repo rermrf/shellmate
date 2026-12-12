@@ -151,8 +151,10 @@ impl Drawer {
                 self.input.focus_handle(cx).focus(w, cx);
             }
             ActionRoute::Composer(key) => match key {
-                ComposerKey::Previous => self.popup.navigate(false),
-                ComposerKey::Next => self.popup.navigate(true),
+                key @ (ComposerKey::Previous | ComposerKey::Next) => {
+                    self.popup.navigate(matches!(key, ComposerKey::Next));
+                    self.slash_scroll.scroll_to_item(self.popup.selected);
+                }
                 ComposerKey::Dismiss => self.popup.escape(),
                 ComposerKey::Complete => {
                     if let Some(text) = self.popup.complete() {
@@ -182,12 +184,15 @@ impl Drawer {
             return None;
         }
         let p = cx.palette().clone();
+        // The transcript ends at the top of the composer, including its optional cards.
+        let available = f32::from(self.scroll.bounds().bottom());
+        let height = if available > 0. { (available - 40.).clamp(68., 324.) } else { 260. };
         Some(
-            div()
+            deferred(div()
                 .id("ai-slash-popup")
                 .absolute()
                 .bottom(relative(1.))
-                .left(px(10.))
+                .w(px((self.layout.width - 20.).clamp(270., 420.)))
                 .right(px(10.))
                 .mb(px(6.))
                 .p(px(6.))
@@ -196,6 +201,10 @@ impl Drawer {
                 .border_1()
                 .border_color(p.line)
                 .shadow(crate::ui::card_shadow(&p))
+                .child(div().id("ai-slash-list")
+                .track_scroll(&self.slash_scroll)
+                .max_h(px(height))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -203,12 +212,13 @@ impl Drawer {
                     let name = c.name;
                     div()
                         .id(("slash-command", i))
+                        .flex_none().line_height(px(16.))
                         .px(px(10.))
                         .py(px(8.))
                         .rounded(px(10.))
                         .cursor_pointer()
                         .when(i == self.popup.selected, |d| d.bg(p.accs))
-                        .hover(|d| d.bg(p.card2))
+                        .when(i != self.popup.selected, |d| d.hover(|d| d.bg(p.card2)))
                         .child(
                             div()
                                 .flex()
@@ -246,8 +256,8 @@ impl Drawer {
                             };
                             s.dispatch_input(&text, w, cx);
                         }))
-                }))
-                .into_any_element(),
+                }))))
+                .with_priority(2).into_any_element(),
         )
     }
     pub(super) fn local_cards_at(&self, turn: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {

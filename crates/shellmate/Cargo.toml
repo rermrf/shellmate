@@ -47,6 +47,7 @@ objc2-app-kit = { workspace = true, features = ["NSScreen", "NSWorkspace", "NSVi
 raw-window-handle = "0.6.2"
 similar.workspace = true
 tempfile.workspace = true
+same-file = "1"
 # Already used by gpui-component; reuse the locked parser for safe Markdown preprocessing.
 markdown = "=1.0.0"
 # Already locked by GPUI; column indexing for virtualized literal command output.

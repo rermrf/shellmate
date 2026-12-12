@@ -168,13 +168,14 @@ impl MonitorPanel {
             (Tone::Plain, _) => (p.accs, p.acc),
             _ => (p.card2, p.tx),
         };
-        let tooltip = format!("{}{}", if spec.label == "×" { "删除" } else { spec.label }, if spec.id.starts_with("group-") { "项目容器" } else { "容器" });
+        let project = spec.id.starts_with("group-");
+        let tooltip = format!("{}{}", spec.label, if project { "项目中的容器" } else { "此容器" });
         let mut element = div()
             .id((spec.id, ix))
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .w(px(if spec.label == "×" { 28. } else { 44. }))
+            .w(px(if project { 68. } else { 40. }))
             .h(px(28.))
-            .px(px(10.))
+            .justify_center()
             .flex()
             .flex_none()
             .items_center()
@@ -184,7 +185,7 @@ impl MonitorPanel {
             .text_size(px(12.))
             .line_height(px(15.))
             .font_weight(FontWeight::SEMIBOLD)
-            .child(spec.label);
+            .child(if project { format!("批量{}", spec.label) } else { spec.label.to_owned() });
         element = if spec.enabled {
             element
                 .cursor_pointer()
@@ -253,7 +254,7 @@ impl MonitorPanel {
         for (id, label, action, enabled, tone) in [
             ("container-toggle", run_label, run_action, mutable && can_toggle, Tone::Off),
             ("container-restart", "重启", ContainerAction::Restart, row.can_exec && mutable, Tone::Off),
-            ("container-remove", "×", ContainerAction::Remove, mutable && self.container(&name).is_some_and(|c| !matches!(c.state, shellmate_monitor::docker::ContainerState::Other(_))), Tone::Err),
+            ("container-remove", "删除", ContainerAction::Remove, mutable && self.container(&name).is_some_and(|c| !matches!(c.state, shellmate_monitor::docker::ContainerState::Other(_))), Tone::Err),
         ] {
             let name = name.clone();
             buttons = buttons.child(self.row_button(spec(id, label, enabled, tone, false), ix,
@@ -451,7 +452,10 @@ impl MonitorPanel {
                     .px(px(20.))
                     .py(px(6.))
                     .child(
-                        div().id(("container-group", index)).truncate().child(group.name.clone())
+                        div().id(("container-group", index)).truncate()
+                            .child(if group.subtitle.is_empty() { group.name.clone() } else {
+                                format!("项目 · {} 个容器   {}", group.rows.len(), group.name)
+                            })
                             .flex_1().min_w_0()
                             .when(!group.subtitle.is_empty(), |d| d.tooltip(move |window, cx| Tooltip::new(details.clone()).max_w(px(600.)).build(window, cx)))
                             .font_weight(FontWeight::BOLD)

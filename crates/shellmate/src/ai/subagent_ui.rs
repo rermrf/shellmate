@@ -139,13 +139,15 @@ impl Drawer {
                 agent_ui::pill_action(
                     SharedString::from(format!("{key}:open")),
                     "查看对话 →",
-                    agent_ui::ActionTone::Accent,
+                    agent_ui::ActionTone::Quiet,
                     cx,
                 )
+                .px(px(4.)).text_color(p.acc)
                 .on_click(cx.listener(move |s, _, w, cx| s.open_child(&target, w, cx))),
             )
             .child(
-                agent_ui::step_action(SharedString::from(format!("{key}:message")), "追加消息", cx)
+                agent_ui::pill_action(SharedString::from(format!("{key}:message")), "追加消息", agent_ui::ActionTone::Quiet, cx)
+                    .px(px(4.))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.open_child(&message, w, cx);
                         s.input.focus_handle(cx).focus(w, cx);
