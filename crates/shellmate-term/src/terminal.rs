@@ -315,6 +315,7 @@ pub struct Terminal {
     /// The owner reconnects by itself when the transport drops: the line that reports the loss
     /// does not tell the user to press Enter (the owner prints its own countdown instead).
     auto_reconnect: bool,
+    remote_exit_notice: Option<fn(Option<u32>) -> &'static str>,
     /// Bumped on every attach so notifications of a replaced backend are ignored.
     generation: Arc<AtomicU64>,
     tx: async_channel::Sender<Msg>,
@@ -395,6 +396,7 @@ impl Terminal {
             ended: None,
             cwd: None,
             auto_reconnect: false,
+            remote_exit_notice: None,
             generation,
             tx,
             output_pending: Arc::new(AtomicBool::new(false)),
@@ -529,6 +531,11 @@ impl Terminal {
         self.auto_reconnect = on;
     }
 
+    /// Protocols with a detachable remote session can distinguish detach from exit.
+    pub fn set_remote_exit_notice(&mut self, notice: fn(Option<u32>) -> &'static str) {
+        self.remote_exit_notice = Some(notice);
+    }
+
     /// Prints the line that closes an ended session, with the "press Enter" hint unless an automatic
     /// reconnect is about to follow.
     fn print_end(&mut self, text: &str) {
@@ -630,7 +637,11 @@ impl Terminal {
                     let code_text = code.map_or_else(|| "未知".to_string(), |c| c.to_string());
                     let what = if self.local.is_some() { "进程" } else { "远程会话" };
                     let hint = if self.local.is_some() { "按回车重新启动" } else { "按回车重新连接" };
-                    if !self.managed_program{self.inject(&format!("\r\n\x1b[2m[{what}已退出，代码 {code_text}] {hint}\x1b[0m\r\n"));}
+                    if let Some(notice) = self.remote_exit_notice {
+                        self.inject(&format!("\r\n\x1b[2m{}\x1b[0m\r\n", notice(code)));
+                    } else if !self.managed_program {
+                        self.inject(&format!("\r\n\x1b[2m[{what}已退出，代码 {code_text}] {hint}\x1b[0m\r\n"));
+                    }
                     cx.emit(TerminalEvent::Exited(code));
                     output = true;
                 }

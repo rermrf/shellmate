@@ -451,8 +451,12 @@ impl Workspace {
             SidebarEvent::OpenLocal => self.focus_or_open_local(window, cx),
             SidebarEvent::ToggleSidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
             SidebarEvent::Connect(id) => self.connect_host(id, window, cx),
-            SidebarEvent::NewPersistent(id) => self.open_persistent_terminal(id, None, window, cx),
-            SidebarEvent::ResumePersistent(id, entry) => self.open_persistent_terminal(id, Some(entry.clone()), window, cx),
+            SidebarEvent::NamePersistent(id, entry) => self.name_persistent(id, entry, window, cx),
+            SidebarEvent::CheckPersistent(id, entry) => self.check_persistent(id, entry, window, cx),
+            SidebarEvent::ForgetPersistent(id, entry) => self.forget_persistent(id, entry, window, cx),
+            SidebarEvent::NewPersistent(id) => self.open_persistent_terminal(id, None, false, window, cx),
+            SidebarEvent::ResumePersistent(id, entry) => self.open_persistent_terminal(id, Some(entry.clone()), false, window, cx),
+            SidebarEvent::ReviewEndPersistent(id, entry) => self.open_persistent_terminal(id, Some(entry.clone()), true, window, cx),
             SidebarEvent::ActivateHost(id) => self.activate_host(id, window, cx),
             SidebarEvent::SearchHosts => self.open_palette(&OpenPalette, window, cx),
             SidebarEvent::Settings => self.open_settings(0,window,cx),
@@ -914,6 +918,7 @@ impl Workspace {
             .child(
                 div()
                     .id(("close-tab", s.id))
+                    .when(s.ssh().is_some_and(|ssh| ssh.persistent.is_some() && ssh.persistent_state != ssh::PersistentState::Gone), |d|d.tooltip(|w,cx|Tooltip::new("关闭标签，保留远端终端").build(w,cx)))
                     .flex_none()
                     .size(px(22.))
                     .flex()
@@ -1149,6 +1154,28 @@ impl Workspace {
             Some(s) => (s.title.clone(), self.session_subtitle(s, cx)),
             None => ("没有打开的会话".into(), "从左侧选择主机，或按 ⌘T 打开本机终端".to_string()),
         };
+        let persistent = session.and_then(|tab| {
+            let ssh = tab.ssh()?;
+            let entry = ssh.persistent.as_ref()?;
+            let id = tab.id;
+            let ending = ssh.persistent_state == ssh::PersistentState::Ending;
+            let gone = ssh.persistent_state == ssh::PersistentState::Gone;
+            let resume = ssh.can_resume_to_end();
+            let enabled = ssh.can_end_persistent() || resume;
+            let label = if ending { "正在结束…" } else if gone { "已结束" }
+                else if resume { "接回并结束…" } else { "结束远端…" };
+            let tip = if enabled { format!("结束 {} 的持久终端 {}，关闭标签仅分离",entry.destination(),entry.number) }
+                else if gone { "远端会话已结束，可关闭此标签".into() }
+                else if ending { "正在等待服务器确认".into() } else { "请先接回持久终端".into() };
+            Some(div().id("end-persistent").flex_none().h(px(28.)).px(px(10.)).rounded(px(10.))
+                .flex().items_center().text_size(px(12.)).font_weight(FontWeight::MEDIUM)
+                .bg(p.card).text_color(if enabled {p.err} else {p.tx3})
+                .tooltip(move |w,cx|Tooltip::new(tip.clone()).build(w,cx))
+                .on_mouse_down(MouseButton::Left, |_,_,cx|cx.stop_propagation())
+                .when(enabled, |d|d.cursor_pointer().hover(|d|d.bg(p.errs))
+                    .on_click(cx.listener(move |s,_,w,cx|s.confirm_end_persistent(id,w,cx))))
+                .child(label))
+        });
         let active_panel = session.map(|s| s.panel);
         let items = Panel::ALL
             .iter()
@@ -1180,6 +1207,7 @@ impl Workspace {
                     .child(crate::ui::ellipsis("session-heading",title).flex_shrink(1.).max_w(px(310.)).text_size(px(20.)).line_height(px(23.)).font_weight(FontWeight::BOLD).text_color(p.tx))
                     .child(crate::ui::ellipsis("session-subtitle",subtitle).flex_1().min_w_0().text_size(px(12.)).line_height(px(15.)).text_color(p.tx2)),
             )
+            .children(persistent)
             .child(
                 segmented(
                     "panels",

@@ -12,6 +12,10 @@ pub(crate) const NEVER_CREATED: u32 = 82;
 pub(crate) struct PersistentTerminal {
     pub id: Uuid,
     pub number: u32,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub last_attached: Option<i64>,
     host_id: String,
     address: String,
     port: u16,
@@ -20,8 +24,9 @@ pub(crate) struct PersistentTerminal {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Operation {
-    Create,
+    Create { cols: u16, rows: u16 },
     Attach,
+    Check,
     End,
 }
 
@@ -82,6 +87,8 @@ impl PersistentTerminal {
         let entry = Self {
             id: Uuid::new_v4(),
             number,
+            name: String::new(),
+            last_attached: None,
             host_id: host.id.to_string(),
             address: host.addr.clone(),
             port: host.port,
@@ -94,39 +101,101 @@ impl PersistentTerminal {
         Ok(entry)
     }
 
+    pub fn label(&self) -> String {
+        if self.name.is_empty() { format!("持久终端 {}", self.number) }
+        else { format!("{} · #{}", self.name, self.number) }
+    }
+
+    pub fn last_seen(&self) -> String {
+        self.last_attached.map_or_else(|| "尚无连接时间".into(), |at| {
+            format!("上次连接 {}", shellmate_term::archive::local_time(at, "%Y-%m-%d %H:%M"))
+        })
+    }
+
+    /// Update only display metadata. A delayed completion must never recreate a removed row.
+    fn update(&self, store: &mut HostStore, change: impl FnOnce(&mut Self)) -> Result<Self, String> {
+        let json = store.setting(&self.key()).map_err(|e| e.to_string())?.ok_or("本地记录已移除")?;
+        let mut latest: Self = serde_json::from_str(&json).map_err(|e| e.to_string())?;
+        if latest.key() != self.key() || latest.destination() != self.destination() {
+            return Err("终端目标已变化，请重新打开菜单".into());
+        }
+        change(&mut latest);
+        store.set_setting(&self.key(), &serde_json::to_string(&latest).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        Ok(latest)
+    }
+
+    pub fn rename(&self, store: &mut HostStore, name: &str) -> Result<Self, String> {
+        let name = name.trim();
+        if name.chars().count() > 32 || name.chars().any(char::is_control) {
+            return Err("名称不能超过 32 个字符或含换行符".into());
+        }
+        self.update(store, |row| row.name = name.into())
+    }
+
+    pub fn attached(&self, store: &mut HostStore) -> Result<Self, String> {
+        self.update(store, |row| row.last_attached = Some(shellmate_term::archive::now()))
+    }
+
+    pub fn destination(&self) -> String {
+        if self.address.contains(':') {
+            format!("{}@[{}]:{}", self.user, self.address, self.port)
+        } else {
+            format!("{}@{}:{}", self.user, self.address, self.port)
+        }
+    }
+
     pub fn forget(&self, store: &mut HostStore) -> Result<(), String> {
         store.delete_setting(&self.key()).map_err(|e| e.to_string())
     }
 
     pub fn command(&self, operation: Operation) -> String {
-        let action = match operation {
-            Operation::Create => "create",
-            Operation::Attach => "attach",
-            Operation::End => "end",
-        };
-        let script = include_str!("persistent_tmux.sh").replace('\'', "'\\''");
-        format!("sh -c '{script}' sh {action} sm-{}", self.id.simple())
+        use shellmate_core::shell_integration::{quote, remote_command};
+        let script = quote(include_str!("persistent_tmux.sh"));
+        let name = self.id.simple();
+        match operation {
+            Operation::Create { cols, rows } => {
+                let init =
+                    if std::env::var_os("SHELLMATE_SHELL_INTEGRATION").is_some_and(|v| v == "0") {
+                        String::new()
+                    } else {
+                        remote_command()
+                    };
+                format!(
+                    "sh -c {script} sh create sm-{name} {} {} {}",
+                    cols.max(1),
+                    rows.max(1),
+                    quote(&init)
+                )
+            }
+            Operation::Attach => format!("sh -c {script} sh attach sm-{name}"),
+            Operation::Check => format!("sh -c {script} sh check sm-{name}"),
+            Operation::End => format!("sh -c {script} sh end sm-{name}"),
+        }
     }
 
     pub async fn open(
         &self,
         connection: &shellmate_ssh::Connection,
         dims: shellmate_core::PtyDims,
-        create: bool,
+        prepare: Option<Operation>,
     ) -> Result<shellmate_ssh::PendingShell, OpenFailure> {
-        if create {
-            // Confirm the server has created the named session before declaring
-            // the tab connected or allowing it to be explicitly ended.
+        // SSH acknowledges the PTY command before tmux has necessarily checked
+        // the target. Verify the exact UUID before showing a destructive dialog.
+        if let Some(op) = prepare {
             let options = shellmate_ssh::ExecOptions {
                 timeout: std::time::Duration::from_secs(10),
                 max_output: 4096,
             };
-            let output = connection
-                .exec_with(&self.command(Operation::Create), options)
-                .await?;
+            let output = connection.exec_with(&self.command(op), options).await?;
             if !output.status.success() {
+                let action = if matches!(op, Operation::Create { .. }) {
+                    "创建"
+                } else {
+                    "检查"
+                };
                 return Err(OpenFailure {
-                    message: format!("创建远端会话失败：{}", output.stderr_text().trim()),
+                    message: format!("{action}远端会话失败：{}", output.stderr_text().trim()),
                     absent: matches!(output.status.code(), Some(GONE | NEVER_CREATED)),
                     transport_lost: false,
                 });
@@ -155,10 +224,14 @@ mod tests {
 [ "$1 $2 $3 $4" = "-L shellmate -f /dev/null" ] || exit 2
 shift 4
 case "$1" in
-    new-session) touch "$STATE/=$4" ;;
+    start-server)
+        while [ "$#" -gt 0 ] && [ "$1" != new-session ]; do shift; done
+        [ "$1 $2 $3 $5 $6 $7 $8" = "new-session -d -s -x 124 -y 38" ] || exit 3
+        touch "$STATE/=$4" ;;
+    set-option) [ "$2" = -t ] && [ "$4 $5" = "status off" ] && [ "${3%:}:" = "$3" ] && test -e "$STATE/${3%:}" ;;
+    -u) [ "$2 $3" = "attach-session -t" ] && test -e "$STATE/$4" ;;
     has-session) test -e "$STATE/$3" && exit 0
                  echo "can't find session: $3" >&2; exit 1 ;;
-    attach-session) test -e "$STATE/$3" ;;
     kill-session) rm "$STATE/$3" ;;
     *) exit 2 ;;
 esac
@@ -181,14 +254,65 @@ esac
         let host = Host::new("dev", "example.test");
         let a = PersistentTerminal::create(&mut store, &host, "alice").unwrap();
         let b = PersistentTerminal::create(&mut store, &host, "alice").unwrap();
+        assert_eq!(run(&a, Operation::Check), GONE);
         assert_eq!(run(&a, Operation::Attach), GONE);
         for entry in [&a, &a, &b] {
-            assert_eq!(run(entry, Operation::Create), 0);
+            assert_eq!(
+                run(
+                    entry,
+                    Operation::Create {
+                        cols: 124,
+                        rows: 38
+                    }
+                ),
+                0
+            );
         }
+        assert_eq!(run(&a, Operation::Check), 0);
         assert_eq!(run(&a, Operation::Attach), 0);
         assert_eq!(run(&a, Operation::End), 0);
+        assert_eq!(run(&a, Operation::Check), GONE);
         assert_eq!(run(&a, Operation::Attach), GONE);
         assert_eq!(run(&b, Operation::Attach), 0);
+    }
+
+    #[test]
+    fn only_creation_can_bootstrap_the_shell() {
+        let mut store = HostStore::open_in_memory().unwrap();
+        let host = Host::new("dev", "2001:db8::1");
+        let entry = PersistentTerminal::create(&mut store, &host, "alice").unwrap();
+        assert_eq!(entry.destination(), "alice@[2001:db8::1]:22");
+        for op in [Operation::Attach, Operation::Check, Operation::End] {
+            let command = entry.command(op);
+            assert!(!command.contains("SHELLMATE_INIT_DIR"));
+            assert!(command.ends_with(&format!(" sm-{}", entry.id.simple())));
+        }
+        let create = entry.command(Operation::Create { cols: 0, rows: 0 });
+        assert!(create.contains(&format!(" sm-{} 1 1 ", entry.id.simple())));
+    }
+
+    #[test]
+    fn names_are_local_only_and_updates_preserve_newer_metadata() {
+        let mut db = HostStore::open_in_memory().unwrap();
+        let host = Host::new("demo", "example.test");
+        let row = PersistentTerminal::create(&mut db, &host, "alice").unwrap();
+        let mut legacy = serde_json::to_value(&row).unwrap();
+        legacy.as_object_mut().unwrap().remove("name");
+        legacy.as_object_mut().unwrap().remove("last_attached");
+        db.set_setting(&row.key(), &legacy.to_string()).unwrap();
+        let renamed = row.rename(&mut db, "  观察日志  ").unwrap();
+        assert_eq!(renamed.label(), "观察日志 · #1");
+        assert_eq!(renamed.command(Operation::Attach), row.command(Operation::Attach));
+        assert!(row.rename(&mut db, &"字".repeat(33)).is_err());
+        let newer = row.attached(&mut db).unwrap();
+        assert_eq!(newer.name, "观察日志");
+        assert!(newer.last_attached.is_some());
+        let cleared = row.rename(&mut db, "").unwrap();
+        assert_eq!(cleared.last_attached, newer.last_attached);
+        assert_eq!(cleared.label(), "持久终端 1");
+        row.forget(&mut db).unwrap();
+        assert!(row.attached(&mut db).is_err());
+        assert!(PersistentTerminal::list(&db, &host, "alice").unwrap().is_empty());
     }
 
     #[test]

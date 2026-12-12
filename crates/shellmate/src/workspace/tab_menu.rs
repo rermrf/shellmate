@@ -238,11 +238,13 @@ impl Workspace {
             .child(div().flex_none().text_color(p.tx3).child("›"));
         let ssh = self.sessions.iter().find(|s| s.id == menu.id).and_then(Session::ssh);
         let persistent = ssh.is_some_and(|ssh| ssh.persistent.is_some());
-        let can_end = ssh.is_some_and(|ssh| ssh.status == super::ssh::SshStatus::Connected);
+        let resume = ssh.is_some_and(super::ssh::SshSession::can_resume_to_end);
+        let can_end = resume || ssh.is_some_and(super::ssh::SshSession::can_end_persistent);
+        let gone = ssh.is_some_and(|ssh|ssh.persistent_state == super::ssh::PersistentState::Gone);
         let close = menu::item("tab-menu-close", true, !persistent, &p)
             .on_hover(cx.listener(Self::hover_hides_flyout))
             .on_click(cx.listener(|this, _, window, cx| this.run_tab_menu(Choice::Close, window, cx)))
-            .child(if persistent { "关闭标签（保留远端）" } else { "关闭会话" });
+            .child(if gone { "关闭标签" } else if persistent { "关闭标签（保留远端）" } else { "关闭会话" });
         let card = deferred(
             anchored().position(geometry.card.origin()).snap_to_window_with_margin(px(MARGIN)).child(
                 menu::card("tab-menu", &p)
@@ -267,7 +269,7 @@ impl Workspace {
                     .when(persistent, |card| card.child(menu::item("tab-menu-end-persistent", can_end, true, &p)
                         .on_hover(cx.listener(Self::hover_hides_flyout))
                         .when(can_end, |row| row.on_click(cx.listener(|this, _, window, cx| this.run_tab_menu(Choice::EndPersistent, window, cx))))
-                        .child("结束远端会话"))),
+                        .child(if gone { "远端已结束" } else if resume { "接回并结束…" } else { "结束远端会话…" }))),
             ),
         )
         .with_priority(2)

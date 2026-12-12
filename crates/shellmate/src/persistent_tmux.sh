@@ -29,19 +29,43 @@ if [ "$action" = create ]; then
     # A lost SSH acknowledgement can cause the same create to be retried.
     # Reuse its exact UUID. A different tab always has a different UUID.
     if ! remote_tmux has-session -t "$target" 2>/dev/null; then
-        remote_tmux new-session -d -s "$name" || check_session || exit "$?"
+        # Configure the private server before its first pane is born. A pane
+        # needs tmux terminfo, not the xterm name of the outer SSH client.
+        term=screen
+        for candidate in tmux-256color screen-256color; do
+            if infocmp "$candidate" >/dev/null 2>&1; then term=$candidate; break; fi
+        done
+        cols=$3 rows=$4 init=$5
+        set -- start-server \; set-option -g status off \; set-option -g default-terminal "$term" \; \
+            new-session -d -s "$name" -x "$cols" -y "$rows"
+        # Only a new shell gets the same login bootstrap as ordinary SSH.
+        # The program in an existing pane must never receive startup input.
+        case "${SHELL##*/}" in
+            bash|zsh) if [ -n "$init" ]; then set -- "$@" /bin/sh -c "$init"; fi ;;
+        esac
+        remote_tmux "$@" || check_session || exit "$?"
     fi
     exit 0
 else
     check_session || exit "$?"
 fi
 
+if [ "$action" = check ]; then exit 0; fi
 if [ "$action" = end ]; then
     remote_tmux kill-session -t "$target" && exit 0
     check_session || exit "$?"
     exit 1
 fi
-remote_tmux attach-session -t "$target"
+# Also remove the extra status row on previously created terminals. Do not
+# restart their shells or change the TERM already inherited by running apps.
+remote_tmux set-option -t "${target}:" status off || exit 1
+# Advertise the outer emulator's RGB support on clients which accept -T.
+# Older tmux still gets UTF-8 and its normal capability negotiation.
+if remote_tmux -T RGB -V >/dev/null 2>&1; then
+    remote_tmux -u -T RGB attach-session -t "$target"
+else
+    remote_tmux -u attach-session -t "$target"
+fi
 status=$?
 # A normal tmux detach and exit of the last pane both close the client. Only
 # the latter removes the saved session. SSH loss may interrupt this entire shell.

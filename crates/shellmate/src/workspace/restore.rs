@@ -262,7 +262,7 @@ impl Workspace {
                         let mut ssh = ssh::SshSession::pending(Host::clone(host));
                         ssh.persistent = tab.persistent.clone();
                         let title = match &ssh.persistent {
-                            Some(entry) => format!("{} · 持久终端 {}", host.name, entry.number),
+                            Some(entry) => format!("{} · {}", host.name, entry.label()),
                             None => self.unique_session_name(&host.name, cx),
                         };
                         self.push_ssh_session(
@@ -495,14 +495,19 @@ impl Workspace {
     }
 
     fn snapshot_state(&self, cx: &mut Context<Self>) -> WindowState {
+        let keep: Vec<_> = self.sessions.iter()
+            .map(|s| s.ssh().is_none_or(ssh::SshSession::restorable))
+            .collect();
         WindowState {
             place: self.located.clone(),
             sidebar: self.sidebar_open,
-            active: self.active,
+            active: self.active.map(|index| snapshot::current_after(index, &keep)),
             tabs: self
                 .sessions
                 .iter()
-                .map(|session| self.tab_state(session, cx))
+                .zip(keep)
+                .filter(|(_, keep)| *keep)
+                .map(|(session, _)| self.tab_state(session, cx))
                 .collect(),
         }
     }

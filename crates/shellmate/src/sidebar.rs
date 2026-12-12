@@ -75,7 +75,11 @@ pub enum SidebarEvent {
     OpenLocal,
     Connect(HostId),
     NewPersistent(HostId),
+    NamePersistent(HostId, crate::persistent::PersistentTerminal),
+    CheckPersistent(HostId, crate::persistent::PersistentTerminal),
+    ForgetPersistent(HostId, crate::persistent::PersistentTerminal),
     ResumePersistent(HostId, crate::persistent::PersistentTerminal),
+    ReviewEndPersistent(HostId, crate::persistent::PersistentTerminal),
     /// A click on a host of the rail that has a tab: show it.
     ActivateHost(HostId),
     /// 搜索主机 on the rail: show the sidebar and put the cursor in its search field.
@@ -464,31 +468,42 @@ impl Sidebar {
                     .compact().w(px(24.)).h(px(24.)).bg(p.card2).rounded(px(7.))
                     .label("⋯").text_size(px(13.)).line_height(px(13.)).font_weight(FontWeight::NORMAL).text_color(p.tx2)
                     .tooltip("更多")
-                    .dropdown_menu(move |menu, _, _| {
-                        let item = |label: &'static str, icon: Lucide, event: fn(HostId) -> SidebarEvent| {
+                    .dropdown_menu(move |menu, window, cx| {
+                        let item = |label: &'static str, icon: Icon, event: fn(HostId) -> SidebarEvent| {
                             let (sidebar, host_id) = (sidebar.clone(), host_id.clone());
-                            PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(move |_, _, cx| {
+                            PopupMenuItem::new(label).icon(icon).on_click(move |_, _, cx| {
                                 sidebar.update(cx, |_, cx| cx.emit(event(host_id.clone()))).ok();
                             })
                         };
-                        let mut menu = menu.item(item("连接", Lucide::Play, SidebarEvent::Connect));
+                        let mut menu = menu.item(item("连接", Icon::new(Lucide::Play), SidebarEvent::Connect));
                         if let Some(host) = &persistent_host {
-                            menu = menu.item(item("打开持久终端", Lucide::Terminal, SidebarEvent::NewPersistent));
+                            menu = menu.item(item("打开持久终端", AppIcon::LocalTerminal.at(15.), SidebarEvent::NewPersistent));
                             match crate::persistent::PersistentTerminal::list(&store.borrow(), host, &crate::connect::default_user()) {
                                 Ok(entries) => for entry in entries {
                                     let sidebar = sidebar.clone();
                                     let id = host_id.clone();
-                                    menu = menu.item(PopupMenuItem::new(format!("继续持久终端 {}", entry.number)).on_click(move |_, _, cx| {
-                                        sidebar.update(cx, |_, cx| cx.emit(SidebarEvent::ResumePersistent(id.clone(), entry.clone()))).ok();
-                                    }));
+                                    menu = menu.submenu(entry.label(), window, cx, move |menu,_,_| {
+                                        let action = |label: &'static str, event: fn(HostId, crate::persistent::PersistentTerminal) -> SidebarEvent| {
+                                            let (sidebar,id,entry) = (sidebar.clone(),id.clone(),entry.clone());
+                                            PopupMenuItem::new(label).on_click(move |_,_,cx| {
+                                                sidebar.update(cx, |_,cx|cx.emit(event(id.clone(),entry.clone()))).ok();
+                                            })
+                                        };
+                                        menu.item(PopupMenuItem::new(entry.last_seen()).disabled(true))
+                                            .item(action("继续终端", SidebarEvent::ResumePersistent))
+                                            .item(action("重命名…", SidebarEvent::NamePersistent))
+                                            .item(action("检查状态", SidebarEvent::CheckPersistent))
+                                            .item(action("移除本地记录…", SidebarEvent::ForgetPersistent))
+                                            .separator().item(action("接回并结束…", SidebarEvent::ReviewEndPersistent))
+                                    });
                                 },
                                 Err(error) => log::error!("读取持久终端列表失败：{error}"),
                             }
                         }
-                        menu.item(item("编辑", Lucide::Pencil, SidebarEvent::EditHost))
-                            .item(item("复制为新主机", Lucide::Copy, SidebarEvent::DuplicateHost))
+                        menu.item(item("编辑", Icon::new(Lucide::Pencil), SidebarEvent::EditHost))
+                            .item(item("复制为新主机", Icon::new(Lucide::Copy), SidebarEvent::DuplicateHost))
                             .separator()
-                            .item(item("删除", Lucide::Trash, SidebarEvent::DeleteHost))
+                            .item(item("删除", Icon::new(Lucide::Trash), SidebarEvent::DeleteHost))
                     })
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {

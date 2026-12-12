@@ -47,6 +47,9 @@ impl TerminalBackend for Inert {
 impl Workspace {
     pub(crate) fn proto_scene(&mut self, scene: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (scene,_) = proto::request(scene);
+        let naming = scene == "persistent-rename";
+        let persistent_demo = naming || scene == "persistent-ssh";
+        let scene = if persistent_demo { "main" } else { scene };
         if !proto::SCENES.contains(&scene) && !proto::memory::SCENES.contains(&scene) && !proto::monitor::PORT_SCENES.contains(&scene) && !proto::monitor::SERVICE_SCENES.contains(&scene) {
             log::warn!("unknown prototype scene");
             return;
@@ -284,9 +287,20 @@ impl Workspace {
             self.refresh_all_terminal_suggestions(cx);
         }
 
+        if persistent_demo {
+            let tab = &mut self.sessions[0];
+            if let SessionKind::Ssh(ssh) = &mut tab.kind {
+                let terminal = crate::persistent::PersistentTerminal::create(&mut self.hub.store.borrow_mut(),&ssh.host,&crate::connect::default_user()).unwrap();
+                tab.title = format!("{} · 持久终端 {}",ssh.host.name,terminal.number).into();
+                ssh.persistent = Some(terminal);
+            }
+        }
         self.activate(if matches!(scene,"serial"|"serial-hex"){2}else if matches!(scene,"telnet"|"mosh"){4}else if scene=="tab-list-scroll"{11}else{0}, window, cx);
         self.broadcast.checked = [1, 2].into();
         self.sync_productivity(cx);
+        if naming && let Some(ssh) = self.sessions[0].ssh() && let Some(entry) = ssh.persistent.as_ref() {
+            self.name_persistent(&ssh.host.id, entry, window, cx);
+        }
         let settings = |section, window: &mut Window, cx: &mut Context<Self>| {
             crate::settings::SettingsWindow::open(cx.entity().downgrade(), self.hub.preferences.borrow().clone(),
                 self.hub.secrets.clone(), section, self.hub.store.clone(), window, cx)
