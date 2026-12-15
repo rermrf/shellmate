@@ -120,6 +120,11 @@ pub struct Sidebar {
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
 
+/// Creating and resuming persistent terminals depends only on the saved protocol.
+fn persistent_menu_host(host: &Host) -> Option<Host> {
+    (host.protocol == shellmate_core::Protocol::Ssh).then(|| host.clone())
+}
+
 /// Current unix time in seconds, for "x minutes ago" labels.
 fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
@@ -455,7 +460,7 @@ impl Sidebar {
             .children(selected.then(|| {
                 let sidebar = cx.entity().downgrade();
                 let host_id = host.id.clone();
-                let persistent_host = (crate::theme::windows_chrome() && host.protocol == shellmate_core::Protocol::Ssh).then(|| host.clone());
+                let persistent_host = persistent_menu_host(host);
                 let store = self.store.clone();
                 crate::ui::more_button(SharedString::from(format!("menu-{}", host.id)))
                     .bg(p.card2).text_color(p.tx2)
@@ -726,5 +731,28 @@ impl Render for Sidebar {
                 .h(px(40. + 8. * openness)).rounded(px(13. + openness))
                 .bg(palette.card).shadow(card_shadow(&palette)))
             .child(viewport)
+    }
+}
+
+#[cfg(test)]
+mod persistent {
+    use super::persistent_menu_host;
+    use crate::persistent::PersistentTerminal;
+    use shellmate_core::{Host, Protocol};
+    use shellmate_store::HostStore;
+
+    #[test]
+    fn ssh_menu_offers_creation_and_finds_existing_terminals_on_every_platform() {
+        let mut store = HostStore::open_in_memory().unwrap();
+        let mut host = Host::new("work", "example.test");
+        let target = persistent_menu_host(&host).expect("SSH should offer a new persistent terminal");
+        let entry = PersistentTerminal::create(&mut store, &target, "alice").unwrap();
+        let reopened = persistent_menu_host(&host).unwrap();
+        assert_eq!(PersistentTerminal::list(&store, &reopened, "alice").unwrap(), [entry]);
+
+        for protocol in [Protocol::Mosh, Protocol::Telnet, Protocol::Serial] {
+            host.protocol = protocol;
+            assert!(persistent_menu_host(&host).is_none(), "{protocol:?}");
+        }
     }
 }
