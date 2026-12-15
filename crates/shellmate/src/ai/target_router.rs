@@ -447,6 +447,7 @@ mod tests {
         r.catalog.update(vec![]);
         reply
             .send(Approval::Approve {
+                run_in_background: false,
                 command: "touch should-not-exist".into(),
                 target: Target::Background,
             })
@@ -559,6 +560,7 @@ mod tests {
         let reply = tokio::select! {_=&mut future=>panic!("remote must ask"),message=rx.recv()=>match message.unwrap(){Ui::Approval{reply,..}=>reply,_=>panic!("approval")}};
         reply
             .send(Approval::Approve {
+                run_in_background: false,
                 command: "pwd".into(),
                 target: Target::Background,
             })

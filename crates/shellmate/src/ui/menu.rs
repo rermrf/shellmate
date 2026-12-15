@@ -2,6 +2,29 @@
 use crate::theme::Palette;
 use gpui::{BoxShadow, Div, ElementId, Stateful, black, div, point, prelude::*, px};
 
+/// Use the same item height for component-backed menus as custom context cards.
+/// Keeping the GPUI item preserves checked state, key handling and dismissal.
+pub fn option(label: impl Into<gpui::SharedString>) -> gpui::component::menu::PopupMenuItem {
+    let label = label.into();
+    gpui::component::menu::PopupMenuItem::element(move |_, _| {
+        div()
+            .flex()
+            .items_center()
+            .flex_auto()
+            .min_w_0()
+            .h(px(ITEM_HEIGHT))
+            .px(px(3.))
+            .text_size(px(13.))
+            .child(div().min_w_0().truncate().child(label.clone()))
+    })
+}
+
+/// A consistent minimum width leaves room for an explicit trailing check mark.
+pub fn options(menu: gpui::component::menu::PopupMenu) -> gpui::component::menu::PopupMenu {
+    menu.min_w(px(156.))
+        .check_side(gpui::component::Side::Right)
+}
+
 pub const WIDTH: f32 = 196.;
 pub const PADDING: f32 = 6.;
 pub const ITEM_HEIGHT: f32 = 32.;
@@ -11,6 +34,33 @@ pub const SEPARATOR_HEIGHT: f32 = 9.;
 /// The height of a card with this many items and separators.
 pub fn card_height(items: usize, separators: usize) -> f32 {
     2. * PADDING + items as f32 * ITEM_HEIGHT + separators as f32 * SEPARATOR_HEIGHT
+}
+
+/// Move through the enabled items without implicitly activating a default action.
+pub fn navigate<T: Copy + Eq>(items: &[T], current: Option<T>, next: bool) -> Option<T> {
+    if items.is_empty() {
+        return None;
+    }
+    let index = current.and_then(|id| items.iter().position(|it| *it == id));
+    let offset = match (index, next) {
+        (Some(i), true) => (i + 1) % items.len(),
+        (Some(i), false) => (i + items.len() - 1) % items.len(),
+        (None, true) => 0,
+        (None, false) => items.len() - 1,
+    };
+    Some(items[offset])
+}
+
+/// The outer chrome shared by anchored cards and rich picker popovers.
+pub fn surface<S: gpui::Styled>(base: S, p: &Palette) -> S {
+    base.p(px(PADDING))
+        .rounded(px(14.))
+        .bg(p.card)
+        .shadow(shadow(p))
+}
+
+pub fn icon(name: gpui::assets::IconName) -> gpui::component::Icon {
+    gpui::component::Icon::new(name).size(px(16.)).flex_none()
 }
 
 /// A deep drop shadow and a one-pixel ring.
@@ -41,10 +91,7 @@ pub fn card(id: impl Into<ElementId>, p: &Palette) -> Stateful<Div> {
         .flex()
         .flex_col()
         .w(px(WIDTH))
-        .p(px(PADDING))
-        .rounded(px(14.))
-        .bg(p.card)
-        .shadow(shadow(p))
+        .map(|d| surface(d, p))
 }
 
 /// A row of the card. The caller adds the label and, when `enabled`, the click handler.
@@ -54,11 +101,15 @@ pub fn item(id: impl Into<ElementId>, enabled: bool, danger: bool, p: &Palette) 
         .flex()
         .items_center()
         .h(px(ITEM_HEIGHT))
+        .gap(px(8.))
         .px(px(10.))
         .rounded(px(9.))
         .text_size(px(13.))
         .text_color(if danger { p.err } else { p.tx })
-        .when(enabled, |d| d.cursor_pointer().hover(|d| d.bg(p.card2)))
+        .when(enabled, |d| {
+            d.cursor_pointer()
+                .hover(|d| d.bg(if danger { p.errs } else { p.card2 }))
+        })
         .when(!enabled, |d| d.opacity(0.45).cursor_not_allowed())
 }
 
@@ -70,6 +121,15 @@ pub fn separator(p: &Palette) -> Div {
 mod tests {
     use super::*;
 
+    #[test]
+    fn keyboard_wraps_and_revalidates_the_current_item() {
+        let rows = [5, 7, 11];
+        assert_eq!(navigate(&rows, None, true), Some(5));
+        assert_eq!(navigate(&rows, Some(5), false), Some(11));
+        assert_eq!(navigate(&rows, Some(11), true), Some(5));
+        assert_eq!(navigate(&rows, Some(6), false), Some(11));
+        assert_eq!(navigate::<usize>(&[], None, true), None);
+    }
     #[test]
     fn card_height_counts_padding_items_and_separators() {
         assert_eq!(card_height(7, 0), 12. + 7. * 32.);

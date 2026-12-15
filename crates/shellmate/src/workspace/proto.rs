@@ -47,6 +47,9 @@ impl TerminalBackend for Inert {
 impl Workspace {
     pub(crate) fn proto_scene(&mut self, scene: &str, window: &mut Window, cx: &mut Context<Self>) {
         let (scene,_) = proto::request(scene);
+        let naming = scene == "persistent-rename";
+        let persistent_demo = naming || scene == "persistent-ssh";
+        let scene = if persistent_demo { "main" } else { scene };
         if !proto::SCENES.contains(&scene) && !proto::memory::SCENES.contains(&scene) && !proto::monitor::PORT_SCENES.contains(&scene) && !proto::monitor::SERVICE_SCENES.contains(&scene) {
             log::warn!("unknown prototype scene");
             return;
@@ -284,9 +287,20 @@ impl Workspace {
             self.refresh_all_terminal_suggestions(cx);
         }
 
+        if persistent_demo {
+            let tab = &mut self.sessions[0];
+            if let SessionKind::Ssh(ssh) = &mut tab.kind {
+                let terminal = crate::persistent::PersistentTerminal::create(&mut self.hub.store.borrow_mut(),&ssh.host,&crate::connect::default_user()).unwrap();
+                tab.title = format!("{} · 持久终端 {}",ssh.host.name,terminal.number).into();
+                ssh.persistent = Some(terminal);
+            }
+        }
         self.activate(if matches!(scene,"serial"|"serial-hex"){2}else if matches!(scene,"telnet"|"mosh"){4}else if scene=="tab-list-scroll"{11}else{0}, window, cx);
         self.broadcast.checked = [1, 2].into();
         self.sync_productivity(cx);
+        if naming && let Some(ssh) = self.sessions[0].ssh() && let Some(entry) = ssh.persistent.as_ref() {
+            self.name_persistent(&ssh.host.id, entry, window, cx);
+        }
         let settings = |section, window: &mut Window, cx: &mut Context<Self>| {
             crate::settings::SettingsWindow::open(cx.entity().downgrade(), self.hub.preferences.borrow().clone(),
                 self.hub.secrets.clone(), section, self.hub.store.clone(), window, cx)
@@ -582,7 +596,7 @@ impl Workspace {
     fn proto_local(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let terminal = cx.new(|cx| Terminal::new(cx.terminal_style().palette, cx));
         let palette = cx.terminal_style().palette;
-        terminal.update(cx,|t,cx|{t.attach(move|sink,_|{let dim=palette.dim;let green=palette.ansi[2];let blue=palette.ansi[4];let text=format!("\x1b[38;2;{};{};{}mLast login: Thu Nov 12 09:12:40 on ttys002\r\n\x1b[1;38;2;{};{};{}mchen@MacBook-Pro\x1b[0m \x1b[1;38;2;{};{};{}m~\x1b[0m % \x1b[?25l",dim.r,dim.g,dim.b,green.r,green.g,green.b,blue.r,blue.g,blue.b);sink.output(text.as_bytes());Ok(Box::new(Inert))},cx);});
+        terminal.update(cx,|t,cx|{t.attach(move|sink,_|{let dim=palette.dim;let green=palette.ansi[2];let blue=palette.ansi[4];let text=if theme::windows_chrome(){"Windows PowerShell\r\n\r\nPS C:\\Users\\chen> \x1b[?25l".to_owned()}else{format!("\x1b[38;2;{};{};{}mLast login: Thu Nov 12 09:12:40 on ttys002\r\n\x1b[1;38;2;{};{};{}mchen@MacBook-Pro\x1b[0m \x1b[1;38;2;{};{};{}m~\x1b[0m % \x1b[?25l",dim.r,dim.g,dim.b,green.r,green.g,green.b,blue.r,blue.g,blue.b)};sink.output(text.as_bytes());Ok(Box::new(Inert))},cx);});
         let view = cx.new(|cx| TerminalView::new(terminal.clone(), cx.terminal_style(), cx).with_search_icon(crate::icons::AppIcon::Search.at(14.)));
         let id = self.hub.session_ids.allocate();
         let subscription = self.watch_terminal(id, &terminal, window, cx);
@@ -608,7 +622,7 @@ impl Workspace {
             _subscription: Some(subscription),
         });
 
-        *self.hub.user_host.borrow_mut() = "chen@MacBook-Pro".into();
+        *self.hub.user_host.borrow_mut() = if theme::windows_chrome() { "chen@DESKTOP" } else { "chen@MacBook-Pro" }.into();
         self.activate(4, window, cx);
     }
 

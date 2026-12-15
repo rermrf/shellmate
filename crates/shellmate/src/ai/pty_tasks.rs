@@ -80,12 +80,13 @@ impl Pool {
         let Some(r) = self.get(id) else {
             return false;
         };
-        r.stopped.store(true, Ordering::Release);
-        if let Some(tx) = self.bridge.get() {
-            let _ = tx.try_send(Ui::StopPty {
-                session: r.endpoint.binding.session,
-                close: false,
-            });
+        let Some(tx) = self.bridge.get() else { return false };
+        if r.info.lock().unwrap().status != Status::Running || r.stopped.swap(true, Ordering::AcqRel) {
+            return false;
+        }
+        if tx.try_send(Ui::StopPty { session: r.endpoint.binding.session, close: false }).is_err() {
+            r.stopped.store(false, Ordering::Release);
+            return false;
         }
         true
     }
@@ -169,9 +170,16 @@ mod tests {
         assert!(catalog.resolve(&e.target.session_id).is_ok());
         assert!(catalog.resolve(&parent.target.session_id).is_err());
         assert_eq!(root.list().len(), 1);
+        let rows = root.overview();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].pty());
+        assert_eq!(rows[0].scope, "main");
+        assert_eq!(rows[0].info.owner.as_deref(), Some("agent-1"));
         assert!(!record.stopped.load(Ordering::Acquire));
         assert!(rx.try_recv().is_err());
         assert!(root.stop(&e.target.session_id));
+        assert!(root.overview()[0].stopping);
+        assert!(!root.stop(&e.target.session_id));
         assert!(record.stopped.load(Ordering::Acquire));
         assert!(matches!(
             rx.try_recv().unwrap(),

@@ -2,8 +2,15 @@
 
 pub mod menu;
 pub mod scroll;
+mod controls;
+mod segmented;
+pub use segmented::{SegmentItem, Segments, segmented};
+mod checkbox;
+pub use controls::{ActionTone, ButtonSize, action, check_icon, chevron, close_button, close_icon, icon_button, more_button, select};
+pub use checkbox::Checkbox;
 mod field;
-pub use field::{Surface, field_box, field_input};
+pub use field::{Surface, field_box, field_input, search_input};
+pub(crate) use field::clear_search;
 
 use gpui::component::tooltip::Tooltip;
 use gpui::prelude::*;
@@ -61,6 +68,12 @@ pub fn surface_ring(radius: f32, width: f32, color: Hsla) -> impl IntoElement {
 }
 
 /// One-line variable server text; the tooltip preserves the full value at every width.
+pub fn identity(id: impl Into<ElementId>, text: &str, room: f32, font: f32) -> Stateful<gpui::Div> {
+    let tip = text.to_owned();
+    div().id(id).min_w_0().truncate().child(crate::layout::identity_label(text, room, font))
+        .tooltip(move |w, cx| Tooltip::new(tip.clone()).max_w((w.viewport_size().width - px(48.)).min(px(680.))).whitespace_normal().build(w, cx))
+}
+
 pub fn ellipsis(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stateful<gpui::Div> {
     let text=text.into();
     let tip=text.clone();
@@ -70,6 +83,12 @@ pub fn ellipsis(id: impl Into<ElementId>, text: impl Into<SharedString>) -> Stat
 
 pub fn dot(color: Hsla, size: f32) -> impl IntoElement {
     div().size(px(size)).flex_none().rounded_full().bg(color)
+}
+
+/// Non-interactive labels retain the semantic palette supplied by their feature.
+pub fn badge<T: gpui::Styled>(base: T, bg: Hsla, fg: Hsla) -> T {
+    base.px(px(6.)).py(px(2.)).rounded(px(6.)).bg(bg).text_color(fg)
+        .text_size(px(11.)).line_height(px(15.)).font_weight(FontWeight::MEDIUM)
 }
 
 /// Keyboard hint like `⌘K`.
@@ -82,103 +101,9 @@ pub fn kbd(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
         .rounded(px(6.))
         .bg(p.card2)
         .text_size(px(11.))
+        .when(crate::theme::windows_chrome(), |d| d.line_height(px(16.)).whitespace_nowrap().font_weight(FontWeight::MEDIUM))
         .text_color(p.tx3)
         .child(text.into())
-}
-
-pub struct SegmentItem {
-    pub label: SharedString,
-    pub active: bool,
-    pub enabled: bool,
-    pub tooltip: Option<SharedString>,
-    pub badge: Option<SharedString>,
-}
-
-impl SegmentItem {
-    pub fn new(label: impl Into<SharedString>, active: bool) -> Self {
-        Self {
-            label: label.into(),
-            active,
-            enabled: true,
-            tooltip: None,
-            badge: None,
-        }
-    }
-
-    pub fn disabled(mut self, tooltip: impl Into<SharedString>) -> Self {
-        self.enabled = false;
-        self.tooltip = Some(tooltip.into());
-        self
-    }
-}
-
-/// Segmented control. `on_pick` receives the index of the clicked item.
-pub fn segmented(
-    id: impl Into<ElementId>,
-    items: Vec<SegmentItem>,
-    on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> Stateful<gpui::Div> {
-    let p = cx.palette().clone();
-    let on_pick = std::rc::Rc::new(on_pick);
-    let id = id.into();
-    let compact = matches!(&id, ElementId::Name(name) if matches!(name.as_ref(),"process-sort"|"service-filter"|"fwd-kind"));
-    let panels = id == ElementId::Name("panels".into());
-    let editor = matches!(&id, ElementId::Name(name) if matches!(name.as_ref(),"editor-protocol"|"editor-auth"));
-    let host_filter = id == ElementId::Name("host-filter".into());
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(2.))
-        .p(px(3.))
-        .rounded(px(11.))
-        .bg(p.card3)
-        .children(items.into_iter().enumerate().map(|(i, item)| {
-            let on_pick = on_pick.clone();
-            let mut seg = div()
-                .id(i)
-                .flex()
-                .flex_auto()
-                .when(editor || host_filter, |d|d.flex_1().min_w_0())
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .h(px(if editor {32.} else if panels { 30. } else { 28. }))
-                .px(px(if compact {12.}else{14.}))
-                .rounded(px(if panels { 9. } else { 8. }))
-                .text_size(px(if host_filter || compact { 12.5 } else { 13. }))
-                .line_height(px(if host_filter || compact { 15. } else { 16. }))
-                .font_weight(if item.active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::MEDIUM
-                })
-                .text_color(if item.active { p.tx } else { p.tx2 })
-                .when(item.active, |d| d.bg(p.card).shadow(item_shadow(&p)))
-                .child(div().when(host_filter, |d|d.relative().top(px(-1.))).child(item.label.clone()))
-                .children(item.badge.clone().map(|b| {
-                    div()
-                        .px(px(5.))
-                        .rounded(px(5.))
-                        .bg(p.card3)
-                        .text_size(px(10.5))
-                        .text_color(p.tx2)
-                        .child(b)
-                }));
-            if item.enabled {
-                seg = seg
-                    .cursor_pointer()
-                    .when(!item.active, |d| d.hover(|d| d.text_color(p.tx)))
-                    .on_click(move |_, window, cx| on_pick(i, window, cx));
-            } else {
-                seg = seg.when(!editor, |d|d.opacity(0.4)).cursor_not_allowed();
-            }
-            if let Some(tip) = item.tooltip {
-                seg = seg.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx));
-            }
-            seg
-        }))
 }
 
 /// A small `−  value  +` control for a whole number, built like the segmented control. `on_step`
@@ -295,6 +220,7 @@ pub struct Toggle {
     checked: bool,
     disabled: bool,
     color: Option<Hsla>,
+    accessible: Option<SharedString>,
     change: Option<std::rc::Rc<ToggleChange>>,
 }
 type ToggleChange = dyn Fn(&bool, &mut Window, &mut App);
@@ -305,6 +231,7 @@ impl Toggle {
             checked: false,
             disabled: false,
             color: None,
+            accessible: None,
             change: None,
         }
     }
@@ -314,6 +241,10 @@ impl Toggle {
     }
     pub fn disabled(mut self, value: bool) -> Self {
         self.disabled = value;
+        self
+    }
+    pub fn accessibility_label(mut self, name: impl Into<SharedString>) -> Self {
+        self.accessible = Some(name.into());
         self
     }
     pub fn color(mut self, value: Hsla) -> Self {
@@ -333,7 +264,7 @@ impl gpui::RenderOnce for Toggle {
             .read(cx)
             .clone();
         let x = if self.checked { 18. } else { 0. };
-        let x = if crate::prototype_fixture() {
+        let x = if !crate::motion::enabled(cx) {
             px(x)
         } else {
             gpui::base::spring(
@@ -345,6 +276,7 @@ impl gpui::RenderOnce for Toggle {
             )
         };
         gpui::base::Switch::new(self.id)
+            .when_some(self.accessible, |s, label| s.accessibility_label(label))
             .checked(self.checked)
             .disabled(self.disabled)
             .track_focus(&focus)
@@ -380,5 +312,25 @@ impl gpui::RenderOnce for Toggle {
                             }]),
                     ),
             )
+    }
+}
+
+/// Primary modifier for app fields and file selection. Ctrl+Alt is AltGr on
+/// some Windows layouts and must remain available to text input.
+pub(crate) fn primary_modifier(modifiers: gpui::Modifiers) -> bool {
+    if cfg!(windows) { modifiers.control && !modifiers.alt && !modifiers.platform } else { modifiers.platform }
+}
+
+#[cfg(test)]
+mod modifier_tests {
+    use super::*;
+    #[test]
+    fn app_controls_use_the_desktop_modifier() {
+        let ctrl = gpui::Modifiers { control: true, ..Default::default() };
+        let cmd = gpui::Modifiers { platform: true, ..Default::default() };
+        assert_eq!(primary_modifier(ctrl), cfg!(windows));
+        assert_eq!(primary_modifier(cmd), !cfg!(windows));
+        assert!(!primary_modifier(gpui::Modifiers { alt: true, ..ctrl }));
+        assert!(!primary_modifier(Default::default()));
     }
 }

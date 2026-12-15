@@ -169,8 +169,8 @@ pub async fn execute(
     let owner = executor.tasks.interaction_owner(
         source
             .as_ref()
-            .map(|s| s.description.clone())
-            .unwrap_or_else(|| "Agent".into()),
+            .map(|s| format!("子任务 · {}", s.description))
+            .unwrap_or_else(|| "主对话".into()),
     );
     let control = executor.tasks.control();
     let work = async {
@@ -287,6 +287,7 @@ async fn input_action(
         if router
             .ui
             .send(Ui::TuiApproval {
+                action: super::host::TerminalAction::Input,
                 source,
                 call,
                 reply,
@@ -297,7 +298,7 @@ async fn input_action(
             return LocalResult::error("审批界面不可用");
         }
         match rx.await {
-            Ok(Approval::Approve { command, target })
+            Ok(Approval::Approve { command, target, run_in_background: false })
                 if command == summary && target == Target::Terminal => {}
             Ok(Approval::Deny { reason }) => {
                 return LocalResult::error(format!(
@@ -388,9 +389,12 @@ async fn next_screen(
     )
     .await?
     {
-        Reply::Screen { screen, .. } => {
-            Ok(screen)
+        Reply::Screen { screen, .. } if screen.paused => {
+            let mut error = InteractionError::new(ErrorCode::UserTakeover, "用户已接管终端，等待结束，程序继续运行");
+            error.screen = Some(Box::new(screen));
+            Err(error)
         }
+        Reply::Screen { screen, .. } => Ok(screen),
         _ => Err(InteractionError::new(
             ErrorCode::InvalidReference,
             "读屏响应无效",
@@ -701,6 +705,7 @@ pub(super) mod tests {
                         *count.lock().unwrap() += 1;
                         assert_eq!(call.session_id.as_deref(), Some(id.as_str()));
                         let _ = reply.send(Approval::Approve {
+                            run_in_background: false,
                             command: call.command,
                             target: Target::Terminal,
                         });
@@ -767,6 +772,7 @@ pub(super) mod tests {
                             if stale {
                                 alive.store(false, Ordering::Release);
                                 let _ = reply.send(Approval::Approve {
+                                    run_in_background: false,
                                     command: call.command,
                                     target: Target::Terminal,
                                 });
@@ -917,6 +923,36 @@ pub(super) mod tests {
         }
     }
     #[tokio::test]
+    async fn manual_takeover_wakes_a_pending_wait_without_sending_any_input() {
+        let (_dir, executor, rx, id) = fixture();
+        let owner = executor.tasks.interaction_owner("主对话".into());
+        let bridge = async {
+            let Ui::TerminalInteraction { operation: Operation::Observe { .. }, reply, .. } =
+                rx.recv().await.unwrap() else { panic!("expected an observation") };
+            let (tx, updates) = async_channel::bounded(1);
+            let _ = reply.send(Ok(Reply::Observation(shellmate_term::ObservationWatch {
+                baseline: None, screen: screen(), updates,
+            })));
+            tx.send(()).await.unwrap();
+            let Ui::TerminalInteraction { operation: Operation::Read { .. }, reply, .. } =
+                rx.recv().await.unwrap() else { panic!("takeover must not write to the terminal") };
+            let mut current = screen();
+            current.paused = true;
+            let _ = reply.send(Ok(Reply::Screen { screen: current, owned: false }));
+        };
+        let work = execute(&executor, Request::Wait(Wait {
+            screen_id: None, absent_text: None, exited: false, session_id: id, region: None,
+            text: Some("never".into()), fingerprint: None, stable_ms: None, timeout_ms: 10000,
+        }), ExecLimits::default(), None, "wait");
+        let (out, ()) = tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(work, bridge) }).await.unwrap();
+        assert!(out.is_error);
+        let error: InteractionError = serde_json::from_str(&out.inline).unwrap();
+        assert_eq!(error.code, ErrorCode::UserTakeover);
+        assert_eq!(error.actions_sent, 0);
+        assert!(owner.active());
+        assert!(rx.try_recv().is_err());
+    }
+    #[tokio::test]
     async fn stopping_wait_releases_controller_without_sending_interrupt() {
         let (_dir, executor, rx, id) = fixture();
         let owner = executor.tasks.interaction_owner("test".into());
@@ -985,6 +1021,7 @@ pub(super) mod tests {
                     match event {
                         Ui::TuiApproval { call, reply, .. } => {
                             let _ = reply.send(Approval::Approve {
+                                run_in_background: false,
                                 command: call.command,
                                 target: Target::Terminal,
                             });

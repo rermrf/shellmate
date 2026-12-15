@@ -188,15 +188,15 @@ impl PasswordInput {
                 cx.emit(PasswordEvent::Submit);
                 cx.stop_propagation();
             }
-            "a" if key.modifiers.platform => {
+            "a" if crate::ui::primary_modifier(key.modifiers) => {
                 self.select_all(&gpui::component::input::SelectAll, window, cx);
                 cx.stop_propagation();
             }
-            "v" if key.modifiers.platform => {
+            "v" if crate::ui::primary_modifier(key.modifiers) => {
                 self.paste(&gpui::component::input::Paste, window, cx);
                 cx.stop_propagation();
             }
-            "c" | "x" if key.modifiers.platform => cx.stop_propagation(),
+            "c" | "x" if crate::ui::primary_modifier(key.modifiers) => cx.stop_propagation(),
             "backspace" => {
                 if self.selection.is_empty() {
                     let end = self.selection.end;

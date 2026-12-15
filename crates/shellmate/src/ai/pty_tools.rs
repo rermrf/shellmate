@@ -45,8 +45,8 @@ pub async fn execute(
     let owner = executor.tasks.interaction_owner(
         source
             .as_ref()
-            .map(|s| s.description.clone())
-            .unwrap_or_else(|| "Agent".into()),
+            .map(|s| format!("子任务 · {}", s.description))
+            .unwrap_or_else(|| "主对话".into()),
     );
     let lease = match &args {
         Request::Create(a) => executor
@@ -153,6 +153,15 @@ async fn run(
         router
             .ui
             .send(Ui::TuiApproval {
+                action: match &args {
+                    Request::Create(_) => super::host::TerminalAction::Start,
+                    Request::Manage(spec) => match spec.action {
+                        shellmate_ai::session_tools::ManageAction::Stop => super::host::TerminalAction::Stop,
+                        shellmate_ai::session_tools::ManageAction::Close => super::host::TerminalAction::Close,
+                        shellmate_ai::session_tools::ManageAction::Resize => super::host::TerminalAction::Resize,
+                    },
+                    _ => return Err("请求无效".into()),
+                },
                 source: source.clone(),
                 call,
                 reply,
@@ -160,7 +169,7 @@ async fn run(
             .await
             .map_err(|_| "审批界面已关闭")?;
         match rx.await {
-            Ok(Approval::Approve { command, target })
+            Ok(Approval::Approve { command, target, run_in_background: false })
                 if command == summary && target == Target::Terminal => {}
             Ok(Approval::Deny { .. }) => return Err("用户拒绝了终端操作".into()),
             _ => return Err("审批取消或输入已变化".into()),
@@ -270,6 +279,7 @@ mod tests {
                 if change {
                     alive.store(false, Ordering::Release);
                     let _ = reply.send(Approval::Approve {
+                        run_in_background: false,
                         command: call.command,
                         target: Target::Terminal,
                     });
@@ -307,6 +317,7 @@ mod tests {
             loop {
                 match rx.recv().await.unwrap() {
                     Ui::TuiApproval {
+                        action: crate::ai::host::TerminalAction::Start,
                         source,
                         call,
                         reply,
@@ -314,6 +325,7 @@ mod tests {
                         assert_eq!(source.unwrap().id, child_source.id);
                         reply
                             .send(Approval::Approve {
+                                run_in_background: false,
                                 command: call.command,
                                 target: Target::Terminal,
                             })

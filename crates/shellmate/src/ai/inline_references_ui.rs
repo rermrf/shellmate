@@ -286,7 +286,7 @@ impl Drawer {
                                             .text_size(px(12.))
                                             .text_color(p.tx3)
                                             .cursor_pointer()
-                                            .child("×")
+                                            .child(crate::ui::close_icon(13.))
                                             .tooltip(|w, cx| {
                                                 Tooltip::new("移除执行引用").build(w, cx)
                                             })

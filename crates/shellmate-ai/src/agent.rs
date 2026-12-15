@@ -74,6 +74,26 @@ impl Capabilities {
         }
     }
 }
+/// Provenance of the normalized run_command parameters. Only passed to the
+/// presentation layer, never added to the model transcript or tool schema.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutionOptions {
+    pub explicit_target: bool,
+    pub explicit_wait: bool,
+    pub requested_secs: Option<u64>,
+}
+impl ExecutionOptions {
+    fn from_args(args: &serde_json::Map<String, serde_json::Value>) -> Self {
+        Self {
+            explicit_target: args.get("target").is_some_and(|v| v.is_string()),
+            explicit_wait: args.get("run_in_background").is_some_and(|v| v.is_boolean()),
+            requested_secs: args.get("timeout_secs").and_then(|v| {
+                v.as_u64().or_else(|| v.as_str()?.trim().parse().ok())
+            }),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ToolCall {
     pub service: Option<ServiceOptions>,
@@ -318,6 +338,15 @@ pub trait ToolHost: Send + Sync {
         _source: Option<crate::SubagentRef>,
     ) -> BoxFuture<'_, ToolOutcome> {
         self.run(call)
+    }
+    /// Hosts without an approval UI can continue to implement just run/run_from.
+    fn run_with_options(
+        &self,
+        call: ToolCall,
+        source: Option<crate::SubagentRef>,
+        _options: Option<ExecutionOptions>,
+    ) -> BoxFuture<'_, ToolOutcome> {
+        self.run_from(call, source)
     }
     /// Called once when a child finishes or its runner is dropped; M2 cancels its own tasks/approvals here.
     fn finish_subagent(&self, _source: &crate::SubagentRef) {}
@@ -1056,7 +1085,8 @@ fn stream<'a>(
             }
             if let Some((raw, call)) = s.active.take() {
                 s.phase(crate::interaction::Phase::Executing);
-                let outcome = s.host.run(call.clone()).await.cap_stored();
+                let options = ExecutionOptions::from_args(&raw.function.arguments);
+                let outcome = s.host.run_with_options(call.clone(), None, Some(options)).await.cap_stored();
                 let resolved = s.host.resolved_call(&call);
                 let output_id = match &outcome {
                     ToolOutcome::Completed(out) => out.output_id.clone(),
@@ -1078,6 +1108,7 @@ fn stream<'a>(
                 {
                     wire.push_str(&format!("\n输出 id {id} · 用 read_output 查看输出"));
                 }
+                let wait_changed = resolved.run_in_background != call.run_in_background;
                 let call = resolved;
                 let turn = s.turn.as_mut().unwrap();
                 turn.steps += 1;
@@ -1091,6 +1122,9 @@ fn stream<'a>(
                         name: raw.function.name.to_string(),
                         args_json: {
                             let mut args = serde_json::Value::Object(raw.function.arguments);
+                            if wait_changed {
+                                args["run_in_background"] = call.run_in_background.into();
+                            }
                             if let Some(d) = &call.destination {
                                 args["resolved_target"] = serde_json::to_value(d).unwrap();
                             }
@@ -1808,7 +1842,6 @@ fn parse_call(
         command: Option<String>,
         purpose: Option<String>,
         target: Option<String>,
-        timeout_secs: Option<serde_json::Value>,
         #[serde(default)]
         run_in_background: bool,
     }
@@ -1854,13 +1887,10 @@ fn parse_call(
                     .join("、")
             )
         })?;
-    if let Some(cwd)=&a.cwd && (!capabilities.sessions || target!=Target::Background || !cwd.starts_with('/') || cwd.contains('\0') || cwd.len()>8192) {
+    if let Some(cwd)=&a.cwd && (!capabilities.sessions || target!=Target::Background || !crate::session_tools::absolute_directory(cwd) || cwd.contains('\0') || cwd.len()>8192) {
         return Err("cwd 仅用于多终端独立通道命令，必须为绝对目录".into());
     }
-    let timeout = a
-        .timeout_secs
-        .as_ref()
-        .and_then(|v| v.as_u64().or_else(|| v.as_str()?.trim().parse().ok()));
+    let timeout = ExecutionOptions::from_args(&raw.function.arguments).requested_secs;
     if let Some(service) = &a.service
         && (!(1..=60).contains(&service.startup_timeout_secs)
             || service.ready_pattern.as_ref().is_some_and(|p| p.trim().is_empty() || p.len() > 512)) {

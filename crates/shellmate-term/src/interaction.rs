@@ -86,6 +86,7 @@ pub struct ObservationWatch {
 #[derive(Default)]
 pub(crate) struct State {
     pub owner: Option<Arc<Controller>>,
+    manual: bool,
     pub epoch: u64,
     pub observations: VecDeque<Observation>,
     watchers: Vec<async_channel::Sender<()>>,
@@ -93,6 +94,26 @@ pub(crate) struct State {
 impl State {
     pub fn owner(&self) -> Option<&Arc<Controller>> {
         self.owner.as_ref().filter(|o| o.active())
+    }
+    pub fn manual(&self) -> bool { self.manual }
+    // Explicit takeover is scoped to this terminal. Other terminals may share
+    // the controller, so relinquish local ownership without cancelling it.
+    pub fn take_over(&mut self, expected: &str) -> bool {
+        if !self.owner().is_some_and(|o| o.id == expected) { return false; }
+        self.manual = true;
+        self.human_input();
+        true
+    }
+    pub fn allow_input(&mut self) {
+        self.manual = false;
+        self.invalidate();
+    }
+    pub fn check_input(&self) -> Result<(), InteractionError> {
+        if self.manual {
+            return Err(InteractionError::new(ErrorCode::UserTakeover,
+                "用户已接管此终端，程序仍在运行。请等待用户允许 AI 输入后重新读屏"));
+        }
+        Ok(())
     }
     pub fn signal(&mut self) {
         self.watchers.retain(|tx| !tx.is_closed());
@@ -166,6 +187,7 @@ impl State {
         current: &Frame,
         guards: &[Guard],
     ) -> Result<(), InteractionError> {
+        self.check_input()?;
         if !owner.active() {
             return Err(InteractionError::new(
                 ErrorCode::Stopped,
@@ -662,6 +684,21 @@ mod tests {
         let mut fresh=frame.screen(None).unwrap();state.record(&mut fresh,frame.clone());
         assert!(state.validate(&fresh.screen_id,&owner,&frame,&[]).is_ok());
         assert!(state.owner().is_none());
+        state.owner = Some(owner.clone());
+        assert!(!state.take_over("expired"));
+        let watch = state.watch();
+        assert!(state.take_over(&owner.id));
+        assert!(watch.try_recv().is_ok());
+        assert!(owner.active());
+        assert!(state.owner().is_none());
+        assert_eq!(state.validate(&fresh.screen_id, &owner, &frame, &[]).unwrap_err().code, ErrorCode::UserTakeover);
+        state.human_input();
+        state.record(&mut fresh, frame.clone());
+        assert!(state.manual());
+        state.allow_input();
+        assert_eq!(state.validate(&fresh.screen_id, &owner, &frame, &[]).unwrap_err().code, ErrorCode::InvalidReference);
+        state.record(&mut fresh, frame.clone());
+        assert!(state.validate(&fresh.screen_id, &owner, &frame, &[]).is_ok());
         state.owner=Some(owner.clone());
         let other = Controller::new("Other".into());
         assert_eq!(

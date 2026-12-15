@@ -431,7 +431,7 @@ impl Render for Picker {
                     .text_size(px(if history {11.}else{11.5}))
                     .text_color(p.tx2)
                     .child(if history {
-                        if cfg!(windows) { "↑↓ 或 Ctrl+R 切换" } else { "↑↓ 或 ⌃R 切换" }
+                        if crate::theme::windows_chrome() { "↑↓ 或 Ctrl+R 切换" } else { "↑↓ 或 ⌃R 切换" }
                     } else {
                         "↑↓ 选择"
                     })
@@ -582,6 +582,7 @@ impl Render for Drawer {
             }
             body = body.child(section);
         }
+        let enabled = self.broadcast.state.enabled;
         let mut broadcast = div()
             .flex_none()
             .flex()
@@ -613,11 +614,15 @@ impl Render for Drawer {
                                     .text_size(px(12.))
                                     .line_height(px(17.))
                                     .text_color(p.tx2)
-                                    .child("同一条命令同时发往勾选的会话"),
+                                    .child(if enabled {
+                                        format!("将发送到 {} 个已连接会话", self.broadcast.state.targets(&self.broadcast.sessions).len())
+                                    } else {
+                                        "仅发送到当前终端".to_owned()
+                                    }),
                             ),
                     )
                     .child(
-                        crate::ui::Toggle::new("broadcast-enabled")
+                        crate::ui::Toggle::new("broadcast-enabled").accessibility_label("广播输入")
                             .checked(self.broadcast.state.enabled)
                             .color(p.ok)
                             .on_click(
@@ -630,45 +635,20 @@ impl Render for Drawer {
             let id = row.id;
             let checked = self.broadcast.state.checked.contains(&id);
             sessions = sessions.child(
-                div()
-                    .id(("broadcast-check", id))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(8.))
-                    .h(px(38.))
-                    .rounded(px(10.))
-                    .when(!row.connected(), |d| d.opacity(0.5))
-                    .when(row.connected(), |d| d.cursor_pointer().hover(|d| d.bg(p.card2)))
+                crate::ui::Checkbox::new(("broadcast-check", id))
+                    .accessibility_label(format!("{} · {}", row.title, row.subtitle()))
+                    .checked(checked)
+                    .disabled(!row.connected())
                     .on_click(cx.listener(move |_, _, _, cx| cx.emit(Event::CheckSession(id))))
-                    .child(
-                        div()
-                            .size(px(18.))
-                            .flex_none()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .border_1()
-                            .border_color(if checked { p.acc } else { p.tx3 })
-                            .when(checked, |d| d.bg(p.acc))
-                            .text_color(gpui::white())
-                            .text_size(px(12.))
-                            .child(if checked { "✓" } else { "" }),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(13.))
-                            .child(row.title.clone()),
-                    )
-                    .child(div().text_size(px(11.5)).text_color(p.tx2).child(row.subtitle())),
+                    .row(div().flex_1().min_w_0().flex().items_center().gap(px(8.))
+                        .child(div().flex_1().min_w_0().truncate().child(row.title.clone()))
+                        .child(div().flex_none().text_size(px(11.5)).text_color(p.tx2).child(row.subtitle()))),
             );
         }
-        broadcast = broadcast.child(crate::ui::scroll::scroll_body("broadcast-session-list", sessions)
-            .flex_none().max_h(px(240.)).surface(p.card).bottom_padding(px(0.)));
+        if enabled {
+            broadcast = broadcast.child(crate::ui::scroll::scroll_body("broadcast-session-list", sessions)
+                .flex_none().max_h(px(200.)).surface(p.card).bottom_padding(px(0.)));
+        }
         let body = frame.child(crate::ui::scroll::scroll_body("command-groups", body)
             .track_scroll(&self.scroll).surface(p.card).bottom_padding(px(0.)));
         div()
@@ -872,7 +852,11 @@ impl Render for Confirmation {
                                 )
                             })
                             .when(!connected, |d| d.child("离线 · 将跳过"))
-                    })),
+                    }))
+                    .when(!self.request.skipped.is_empty(), |d| d.child(
+                        div().text_size(px(12.)).text_color(p.tx2)
+                            .child(format!("已跳过离线会话  {}", self.request.skipped.join("、"))),
+                    )),
             )
             .when(risky, |d| {
                 d.child(dialogs::notice(

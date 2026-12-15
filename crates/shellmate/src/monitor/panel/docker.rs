@@ -162,38 +162,20 @@ impl MonitorPanel {
         p: &Palette,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (bg, fg) = match (spec.tone, spec.open) {
-            (_, true) => (p.accs, p.acc),
-            (Tone::Err, _) => (p.errs, p.err),
-            (Tone::Plain, _) => (p.accs, p.acc),
-            _ => (p.card2, p.tx),
+        use crate::ui::{ActionTone, ButtonSize};
+        let tone = match (spec.tone, spec.open) {
+            (_, true) | (Tone::Plain, _) => ActionTone::Light,
+            (Tone::Err, _) => ActionTone::Destructive,
+            _ => ActionTone::Plain,
         };
-        let tooltip = format!("{}{}", if spec.label == "×" { "删除" } else { spec.label }, if spec.id.starts_with("group-") { "项目容器" } else { "容器" });
-        let mut element = div()
-            .id((spec.id, ix))
+        let project = spec.id.starts_with("group-");
+        let tooltip = format!("{}{}", spec.label, if project { "项目中的容器" } else { "此容器" });
+        let label = if project { format!("批量{}", spec.label) } else { spec.label.to_owned() };
+        crate::ui::action((spec.id, ix), label, ButtonSize::Small, tone, spec.enabled, p)
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .w(px(if spec.label == "×" { 28. } else { 44. }))
-            .h(px(28.))
-            .px(px(10.))
-            .flex()
-            .flex_none()
-            .items_center()
-            .rounded(px(8.))
-            .bg(bg)
-            .text_color(fg)
-            .text_size(px(12.))
-            .line_height(px(15.))
-            .font_weight(FontWeight::SEMIBOLD)
-            .child(spec.label);
-        element = if spec.enabled {
-            element
-                .cursor_pointer()
-                .hover(|d| d.opacity(0.85))
-                .on_click(cx.listener(move |this, _, _, cx| press(this, cx)))
-        } else {
-            element.opacity(0.4).cursor_not_allowed()
-        };
-        element.into_any_element()
+            .w(px(if project { 68. } else { 40. })).px_0()
+            .when(spec.enabled, |d| d.on_click(cx.listener(move |this, _, _, cx| press(this, cx))))
+            .into_any_element()
     }
 
     fn container_row(
@@ -253,7 +235,7 @@ impl MonitorPanel {
         for (id, label, action, enabled, tone) in [
             ("container-toggle", run_label, run_action, mutable && can_toggle, Tone::Off),
             ("container-restart", "重启", ContainerAction::Restart, row.can_exec && mutable, Tone::Off),
-            ("container-remove", "×", ContainerAction::Remove, mutable && self.container(&name).is_some_and(|c| !matches!(c.state, shellmate_monitor::docker::ContainerState::Other(_))), Tone::Err),
+            ("container-remove", "删除", ContainerAction::Remove, mutable && self.container(&name).is_some_and(|c| !matches!(c.state, shellmate_monitor::docker::ContainerState::Other(_))), Tone::Err),
         ] {
             let name = name.clone();
             buttons = buttons.child(self.row_button(spec(id, label, enabled, tone, false), ix,
@@ -451,7 +433,10 @@ impl MonitorPanel {
                     .px(px(20.))
                     .py(px(6.))
                     .child(
-                        div().id(("container-group", index)).truncate().child(group.name.clone())
+                        div().id(("container-group", index)).truncate()
+                            .child(if group.subtitle.is_empty() { group.name.clone() } else {
+                                format!("项目 · {} 个容器   {}", group.rows.len(), group.name)
+                            })
                             .flex_1().min_w_0()
                             .when(!group.subtitle.is_empty(), |d| d.tooltip(move |window, cx| Tooltip::new(details.clone()).max_w(px(600.)).build(window, cx)))
                             .font_weight(FontWeight::BOLD)

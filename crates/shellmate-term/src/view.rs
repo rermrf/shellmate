@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 mod replay;
+mod control;
 pub(crate) mod mouse;
 use mouse::ButtonEvent;
 
@@ -681,6 +682,7 @@ impl Render for TerminalView {
             .when(self.terminal.read(cx).is_replay(), |d| d.rounded_bl(self.top_radius).rounded_br(self.top_radius))
             .bg(to_hsla(self.style.palette.background))
             .child(content)
+            .children(self.control_badge(cx))
             .children(search)
     }
 }

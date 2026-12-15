@@ -175,19 +175,32 @@ fn open_log_folder(dir: &std::path::Path, open: impl FnOnce(&std::path::Path)) {
     }
 }
 
+// GPUI does not implement application hiding on Windows.
+fn appkit_only(action: &dyn Action) -> bool {
+    [HideApp.name(), HideOthers.name(), ShowAll.name()].contains(&action.name())
+}
+
 pub(crate) fn global_bindings() -> Vec<KeyBinding> {
-    vec![
+    let mut bindings = vec![
         KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-z"), EditUndo, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-shift-z"), EditRedo, None),
         KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-x"), EditCut, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-c"), EditCopy, None),
         KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-v"), EditPaste, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-a"), EditSelectAll, None),
         KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-h"), HideApp, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("alt-cmd-h"), HideOthers, None),
         KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-m"), Minimize, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("ctrl-cmd-f"), Fullscreen, None),
         KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-q"), Quit, None), KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-shift-w"), CloseWindow, None),
-    ]
+    ];
+    if cfg!(windows) {
+        bindings.retain(|binding| !appkit_only(binding.action()));
+    }
+    bindings
 }
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys(global_bindings());
+    #[cfg(not(windows))]
+    cx.on_action(|_: &HideApp, cx| cx.hide())
+        .on_action(|_: &HideOthers, cx| cx.hide_other_apps())
+        .on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
     cx.on_action(|_: &EditUndo, cx| forward_edit(cx, &input::Undo, None))
         .on_action(|_: &EditRedo, cx| forward_edit(cx, &input::Redo, None))
         .on_action(|_: &EditCut, cx| forward_edit(cx, &input::Cut, None))
@@ -199,9 +212,7 @@ pub(crate) fn init(cx: &mut App) {
         .on_action(|_: &ShowShortcuts, cx| Hub::with_restored_window(cx, crate::dialogs::shortcuts::open))
         .on_action(|_: &OpenLogFolder, cx| open_log_folder(&Hub::log_root(cx), |dir| cx.open_with_system(dir)))
         .on_action(|_: &OpenHomepage, cx| cx.open_url(HOMEPAGE))
-        .on_action(|_: &HideApp, cx| cx.hide())
-        .on_action(|_: &HideOthers, cx| cx.hide_other_apps())
-        .on_action(|_: &ShowAll, cx| cx.unhide_other_apps())
+
         .on_action(|_: &Minimize, cx| Hub::with_restored_window(cx, |window, _| window.minimize_window()))
         .on_action(|_: &Zoom, cx| Hub::with_restored_window(cx, |window, _| window.zoom_window()))
         .on_action(|_: &Fullscreen, cx| Hub::with_restored_window(cx, |window, _| window.toggle_fullscreen()))

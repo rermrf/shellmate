@@ -93,15 +93,12 @@ impl MemoryManager {
                 modal_body.update(cx, |s, cx| s.focus(w, cx));
             }
             let close = modal_body.clone();
-            let height = px(dialogs::shell_height(
-                f32::from(w.viewport_size().height),
-                640.,
-                30.,
-            ));
+            let (height, top) = dialogs::desktop_shell(f32::from(w.viewport_size().height), 640., 30., crate::theme::windows_chrome());
+            let height = px(height);
             dialog
                 .w(px(660.).min(w.viewport_size().width - px(40.)))
                 .h(height)
-                .margin_top(((w.viewport_size().height - height) / 2.).max(px(30.)))
+                .margin_top(px(top))
                 .rounded(px(26.))
                 .p_0()
                 .gap_0()
@@ -632,7 +629,7 @@ impl Render for MemoryManager {
             .ai_settings()
             .unwrap_or_default()
             .auto_memory;
-        let header = dialogs::header(
+        let header = dialogs::header(cx,
             "memory-close",
             div()
                 .flex()

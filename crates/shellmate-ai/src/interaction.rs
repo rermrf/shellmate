@@ -103,6 +103,47 @@ pub struct Control {
     pub(crate) state: Arc<Mutex<State>>,
     changed: watch::Sender<u64>,
 }
+/// The composer owns this reservation, never the unsent replacement. Dropping
+/// the editor (including closing its view) makes the original claimable again.
+pub struct QueueEdit {
+    control: Control,
+    original: Input,
+    finished: bool,
+}
+impl QueueEdit {
+    pub fn original(&self) -> &Input {
+        &self.original
+    }
+    pub fn update(&mut self, text: String, attachments: Vec<crate::Attachment>, context: ContextSnapshot) -> bool {
+        if self.finished || (text.trim().is_empty() && attachments.is_empty()) {
+            return false;
+        }
+        self.finish(Some((text, attachments, context)))
+    }
+    fn finish(&mut self, replacement: Option<(String, Vec<crate::Attachment>, ContextSnapshot)>) -> bool {
+        let mut state = self.control.state.lock().unwrap();
+        let Some(input) = state.saved.inputs.iter_mut().find(|i| **i == self.original) else {
+            return false;
+        };
+        if let Some((text, attachments, context)) = replacement {
+            input.text = text;
+            input.attachments = attachments;
+            input.context = context;
+        }
+        input.editing = false;
+        self.finished = true;
+        drop(state);
+        self.control.notify();
+        true
+    }
+}
+impl Drop for QueueEdit {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.finish(None);
+        }
+    }
+}
 impl Default for Control {
     fn default() -> Self {
         Self {
@@ -194,13 +235,21 @@ impl Control {
         self.notify();
         Ok(true)
     }
+    pub fn begin_edit(&self, id: &str) -> Option<QueueEdit> {
+        let mut state = self.state.lock().unwrap();
+        let input = state.saved.inputs.iter_mut().find(|i| {
+            i.id == id && !i.claimed && !i.editing && i.question_id.is_none()
+        })?;
+        input.editing = true;
+        Some(QueueEdit { control: self.clone(), original: input.clone(), finished: false })
+    }
     pub fn withdraw(&self, id: &str) -> Option<Input> {
         let mut state = self.state.lock().unwrap();
         let index = state
             .saved
             .inputs
             .iter()
-            .position(|i| i.id == id && !i.claimed && i.question_id.is_none())?;
+            .position(|i| i.id == id && !i.claimed && !i.editing && i.question_id.is_none())?;
         let input = state.saved.inputs.remove(index);
         drop(state);
         self.notify();
@@ -281,6 +330,23 @@ impl Control {
             i.claimed = false;
         }
         self.notify();
+    }
+    /// Validate the FIFO head under the same lock that signals the worker.
+    /// A stale click must not interrupt a new reply after the queue was consumed.
+    pub fn process_queue(&self, interrupt: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        let Some(input) = state.saved.inputs.iter().find(|i| !i.claimed) else {
+            return false;
+        };
+        if input.editing || input.question_id.is_some() || state.sealed {
+            return false;
+        }
+        state.saved.held = false;
+        state.saved.auto_continue = true;
+        state.intent = if interrupt { Intent::SendNow } else { Intent::None };
+        drop(state);
+        self.notify();
+        true
     }
     pub fn resume(&self) {
         let mut state = self.state.lock().unwrap();
@@ -381,6 +447,10 @@ impl Control {
     }
     pub fn request(&self, intent: Intent) {
         let mut state = self.state.lock().unwrap();
+        // A late detach or delivery cannot release a stop before an explicit resume.
+        if state.intent == Intent::StopReply && intent != Intent::StopReply {
+            return;
+        }
         if intent == Intent::StopReply {
             state.saved.held = true;
             state.saved.auto_continue = false;
@@ -388,10 +458,7 @@ impl Control {
             state.saved.held = false;
             state.saved.auto_continue = true;
         }
-        // Explicit stop wins over late delivery until the user resumes the conversation.
-        if state.intent != Intent::StopReply || intent == Intent::StopReply {
-            state.intent = intent;
-        }
+        state.intent = intent;
         drop(state);
         self.notify();
     }
@@ -476,6 +543,57 @@ mod tests {
         assert!(c.claim().is_empty());
         assert!(c.enqueue("a".into(), "retry".into(), Default::default()));
         assert_eq!(c.claim()[0].text, "retry");
+    }
+    #[test]
+    fn stale_queue_actions_do_not_interrupt_or_resume_a_stopped_reply() {
+        let c = Control::default();
+        c.enqueue("a".into(), "first".into(), Default::default());
+        let edit = c.begin_edit("a").unwrap();
+        c.request(Intent::StopReply);
+        c.request(Intent::Detach);
+        assert!(!c.process_queue(true));
+        assert_eq!(c.intent(), Intent::StopReply);
+        assert!(c.snapshot().held);
+        drop(edit);
+        assert!(c.process_queue(true));
+        assert_eq!(c.take_intent(), Intent::SendNow);
+        assert_eq!(c.claim().len(), 1);
+        assert!(!c.process_queue(true));
+        assert_eq!(c.intent(), Intent::None);
+    }
+    #[test]
+    fn cancelling_an_edit_releases_the_original_after_an_earlier_ack() {
+        let c = Control::default();
+        c.resume();
+        for id in ["a", "b", "c"] {
+            c.enqueue(id.into(), id.into(), Default::default());
+        }
+        let original = c.snapshot().inputs[1].clone();
+        let edit = c.begin_edit("b").unwrap();
+        assert!(c.begin_edit("b").is_none());
+        assert!(c.withdraw("b").is_none());
+        assert_eq!(c.claim().len(), 1);
+        assert!(c.begin_edit("a").is_none());
+        c.acknowledge(&["a".into()]);
+        assert!(!c.pending());
+        drop(edit);
+        assert_eq!(c.snapshot().inputs[0], original);
+        assert_eq!(c.claim().len(), 2);
+    }
+    #[test]
+    fn editing_never_resumes_a_stopped_queue_or_reorders_messages() {
+        let c = Control::default();
+        c.enqueue("a".into(), "first".into(), Default::default());
+        c.enqueue("b".into(), "second".into(), Default::default());
+        let mut edit = c.begin_edit("a").unwrap();
+        c.request(Intent::StopReply);
+        assert!(!edit.update(" ".into(), vec![], Default::default()));
+        assert!(edit.update("edited".into(), vec![], Default::default()));
+        drop(edit);
+        assert_eq!(c.intent(), Intent::StopReply);
+        assert!(c.claim().is_empty());
+        c.resume();
+        assert_eq!(c.claim().iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["edited", "second"]);
     }
     #[test]
     fn editing_reserves_fifo_position_and_ack_snapshot_does_not_mutate_live_queue() {

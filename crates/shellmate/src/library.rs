@@ -89,6 +89,8 @@ pub struct ImportSummary {
     pub jump_hosts: usize,
     /// Selected rows that already existed.
     pub skipped_existing: usize,
+    /// Saved hosts whose ProxyCommand route changed.
+    pub updated: usize,
     /// Port forwarding rules created from the `LocalForward` / `RemoteForward` / `DynamicForward` lines.
     pub forwards: usize,
     /// Forwardings that could not be taken over (Unix-domain sockets, remote SOCKS, unreadable lines).
@@ -98,7 +100,14 @@ pub struct ImportSummary {
 impl ImportSummary {
     /// `已导入 3 台主机（另创建 1 台跳板机）`
     pub fn message(&self) -> String {
-        let mut text = format!("已导入 {} 台主机", self.imported);
+        let mut text = if self.imported == 0 && self.updated > 0 {
+            format!("已更新 {} 台主机的连接方式", self.updated)
+        } else {
+            format!("已导入 {} 台主机", self.imported)
+        };
+        if self.updated > 0 && self.imported > 0 {
+            text.push_str(&format!("，更新 {} 台主机的连接方式", self.updated));
+        }
         if self.jump_hosts > 0 {
             text.push_str(&format!("（另创建 {} 台跳板机）", self.jump_hosts));
         }
@@ -128,12 +137,20 @@ pub fn import_hosts(
 ) -> Result<ImportSummary, String> {
     let existing = store.hosts().map_err(|e| e.to_string())?;
     let group_name = group_name.trim();
-    let group = if group_name.is_empty() { None } else { Some(group_named(store, group_name)?) };
-    let plan = plan_import(selected, all, &existing, group.as_ref().map(|g| &g.id));
+    let mut plan = plan_import(selected, all, &existing, None);
+    if !group_name.is_empty() && plan.hosts.len() > plan.updated {
+        let group = group_named(store, group_name)?;
+        for host in &mut plan.hosts {
+            if !existing.iter().any(|saved| saved.id == host.id) {
+                host.group = Some(group.id.clone());
+            }
+        }
+    }
     let (rules, unreadable) = forward_rules_of(&plan);
     store.apply_import_with_forwards(&plan, &rules).map_err(|e| e.to_string())?;
     Ok(ImportSummary {
-        imported: plan.hosts.len() - plan.jump_hosts,
+        imported: plan.hosts.len() - plan.jump_hosts - plan.updated,
+        updated: plan.updated,
         jump_hosts: plan.jump_hosts,
         skipped_existing: plan.skipped_existing,
         forwards: rules.len(),
@@ -222,7 +239,12 @@ pub fn build_draft(fields: &EditorFields, original: Option<&Host>, home: Option<
     }};
 
     let mut host = original.cloned().unwrap_or_else(|| Host::new(name, addr));
-    if fields.protocol==shellmate_core::Protocol::Ssh {fields.proxy.validate()?;}
+    if fields.protocol == shellmate_core::Protocol::Ssh {
+        fields.proxy.validate()?;
+        if fields.proxy.command().is_some() && !fields.jumps.is_empty() {
+            return Err("同一主机只能选择 ProxyCommand 或 ProxyJump".into());
+        }
+    }
     host.proxy = fields.proxy.clone();
     host.name = name.to_string();
     host.addr = addr.to_string();
@@ -545,7 +567,7 @@ mod tests {
         let summary = import_hosts(&mut store, &rows, &rows, "导入自 ssh config").unwrap();
         assert_eq!(
             summary,
-            ImportSummary { imported: 2, jump_hosts: 1, skipped_existing: 0, forwards: 0, skipped_forwards: 0 }
+            ImportSummary { imported: 2, updated: 0, jump_hosts: 1, skipped_existing: 0, forwards: 0, skipped_forwards: 0 }
         );
         assert_eq!(summary.message(), "已导入 2 台主机（另创建 1 台跳板机）");
 
@@ -561,7 +583,7 @@ mod tests {
         let again = import_hosts(&mut store, &rows, &rows, "导入自 ssh config").unwrap();
         assert_eq!(
             again,
-            ImportSummary { imported: 0, jump_hosts: 0, skipped_existing: 2, forwards: 0, skipped_forwards: 0 }
+            ImportSummary { imported: 0, updated: 0, jump_hosts: 0, skipped_existing: 2, forwards: 0, skipped_forwards: 0 }
         );
         assert_eq!(again.message(), "已导入 0 台主机，跳过 2 台已存在的主机");
         assert_eq!(store.hosts().unwrap().len(), 3);
@@ -581,6 +603,27 @@ mod tests {
             hosts.iter().all(|h| h.group.is_none()) && store.groups().unwrap().is_empty(),
             "an empty group name means no group"
         );
+    }
+
+    #[test]
+    fn reimport_updates_only_the_transport_and_is_idempotent() {
+        let mut store = store();
+        let mut saved = Host::new("home-cf", "ssh.example.test");
+        saved.favorite = true;
+        saved.auth = AuthMethod::Password;
+        store.save_host(&saved).unwrap();
+        let parsed = parse_ssh_config("Host home-cf\nHostName ssh.example.test\nProxyCommand cloudflared access ssh --hostname %h\nLocalForward 8080 db:80", None);
+        let rows = shellmate_core::candidates(&parsed, &store.hosts().unwrap());
+        assert!(rows[0].update_transport && rows[0].selectable());
+        let summary = import_hosts(&mut store, &rows, &rows, "导入自 ssh config").unwrap();
+        assert_eq!((summary.imported, summary.updated, summary.forwards), (0, 1, 0));
+        assert_eq!(summary.message(), "已更新 1 台主机的连接方式");
+        assert!(store.groups().unwrap().is_empty());
+        saved.proxy = shellmate_core::ProxyConfig::Command { command: "cloudflared access ssh --hostname %h".into() };
+        assert_eq!(store.hosts().unwrap(), [saved]);
+        // A second dialog could already have been open when the first one submitted.
+        assert_eq!(import_hosts(&mut store, &rows, &rows, "").unwrap().updated, 0);
+        assert!(!shellmate_core::candidates(&parsed, &store.hosts().unwrap())[0].selectable());
     }
 
     #[test]

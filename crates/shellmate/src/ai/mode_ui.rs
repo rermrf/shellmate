@@ -41,7 +41,7 @@ impl Drawer {
                         .items_center()
                         .gap(px(6.))
                         .h(px(26.))
-                        .px(px(10.))
+                        .px(px(if self.layout.compact { 4. } else { 8. }))
                         .rounded(px(9.))
                         .bg(if full { p.errs } else { p.card2 })
                         .border_1()
@@ -56,12 +56,12 @@ impl Drawer {
                         .cursor_pointer()
                         .hover(|d| d.bg(if full { p.err.opacity(0.2) } else { p.card3 }))
                         .child(crate::icons::AppIcon::Shield.icon())
-                        .child(if multiple {format!("默认：{}", current.label())} else {current.label().into()})
+                        .child(if multiple && !self.layout.compact {format!("默认：{}", current.label())} else {current.label().into()})
                         .child(
                             div()
                                 .text_size(px(10.))
                                 .text_color(if full { p.err } else { p.tx3 })
-                                .child("▾"),
+                                .child(crate::ui::chevron()),
                         )
                         .on_click(cx.listener(|s, _, w, cx| {
                             s.dismiss_mentions();s.chooser=false;
@@ -88,13 +88,8 @@ impl Drawer {
                 .bottom(relative(1.))
                 .left_0()
                 .mb(px(6.))
-                .w(px(310.))
-                .p(px(6.))
-                .rounded(px(16.))
-                .bg(p.card)
-                .border_1()
-                .border_color(p.line)
-                .shadow(crate::ui::card_shadow(&p))
+                .w(px((self.layout.width - 2. * self.layout.inset).min(310.)))
+                .map(|d| crate::ui::menu::surface(d, &p))
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -147,7 +142,7 @@ impl Drawer {
                                             .text_size(px(12.))
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(p.acc)
-                                            .child("✓"),
+                                            .child(crate::ui::check_icon()),
                                     )
                                 }),
                         )

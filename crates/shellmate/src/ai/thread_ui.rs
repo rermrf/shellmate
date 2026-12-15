@@ -217,7 +217,7 @@ impl Drawer {
         self.scroll = scroll;
         self.state.follow_bottom = follow;
         self.input.update(cx, |i, cx| {
-            i.set_placeholder("给这个子任务补充要求…", w, cx)
+            i.set_placeholder("给子任务补充要求", w, cx)
         });
         self.state.message_target = Some(id.into());
         if let Some(view) = self.state.subagents.get_mut(id) {
@@ -246,7 +246,7 @@ impl Drawer {
             return;
         };
         self.input.update(cx, |i, cx| {
-            i.set_placeholder("描述要做的事，例如：找出最占内存的 5 个进程", w, cx)
+            i.set_placeholder("描述任务，@ 引用终端", w, cx)
         });
         self.scroll = scroll;
         self.state.follow_bottom = follow;
@@ -426,47 +426,19 @@ impl Drawer {
             view.steps,
             crate::ai::tool_model::elapsed(secs * 1000)
         );
+        let description = view.description.clone();
         let mut header = div()
-            .flex_none()
-            .px(px(16.))
-            .pt(px(14.))
-            .pb(px(12.))
-            .border_b_1()
-            .border_color(p.line)
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        agent_ui::pill_action(
-                            "child-back",
-                            "← 主对话",
-                            agent_ui::ActionTone::Surface,
-                            cx,
-                        )
-                        .on_click(cx.listener(|s, _, w, cx| s.back_to_main(w, cx))),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(80.))
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.tx)
-                            .child(view.description.clone()),
-                    )
-                    .child(agent_ui::status_badge(
-                        child_status.label(),
-                        badge_fg,
-                        badge_bg,
-                        child_status.has_dot(),
-                    )),
-            )
+            .flex_none().px(px(self.layout.inset)).py(px(if self.layout.compact {8.} else {12.}))
+            .border_b_1().border_color(p.line).flex().flex_col().gap(px(4.))
+            .child(div().flex().items_center().gap(px(6.))
+                .child(agent_ui::pill_action("child-back", "← 主对话", agent_ui::ActionTone::Quiet, cx)
+                    .px(px(4.)).text_color(p.acc)
+                    .on_click(cx.listener(|s, _, w, cx| s.back_to_main(w, cx))))
+                .child(div().flex_1())
+                .child(agent_ui::status_badge(child_status.label(),badge_fg,badge_bg,child_status.has_dot())))
+            .child(div().id("child-title").min_w_0().truncate().text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD).text_color(p.tx).child(description.clone())
+                .tooltip(move |w,cx|Tooltip::new(description.clone()).build(w,cx)))
             .child(div().text_size(px(11.5)).text_color(p.tx3).child(status))
             .child(
                 div()
@@ -575,8 +547,8 @@ impl Drawer {
             .min_h_0()
             .overflow_y_scroll()
             .restrict_scroll_to_axis()
-            .px(px(14.))
-            .pb(px(12.))
+            .px(px(self.layout.inset))
+            .pb(px(8.))
             .flex()
             .flex_col()
             .gap(px(12.))
@@ -679,31 +651,13 @@ impl Drawer {
             ));
         }
         for call in &view.active_tools {
-            let approval = self
-                .state
-                .active_steps
-                .iter()
-                .find(|(_, s)| {
-                    s.source.as_ref().is_some_and(|source| source.id == view.id)
-                        && s.call.id == call.id
-                })
-                .map(|(key, _)| key.to_owned());
-            body = body.child(if let Some(key) = approval {
-                self.active_card(&key, cx)
-            } else {
-                self.tool_card(&scope, call, None, None, w, cx)
-            });
-        }
-        for (key, step) in self
-            .state
-            .active_steps
-            .iter()
-            .filter(|(_, s)| s.source.as_ref().is_some_and(|source| source.id == view.id))
-        {
-            if !view.active_tools.iter().any(|c| c.id == step.call.id) {
-                body = body.child(self.active_card(key, cx));
+            if !self.state.active_steps.iter().any(|(_, s)| {
+                s.source.as_ref().is_some_and(|source| source.id == view.id) && s.call.id == call.id
+            }) {
+                body = body.child(self.tool_card(&scope, call, None, None, w, cx));
             }
         }
+        body = body.children(self.active_cards(Some(&view.id), w, cx));
         if view.saving {
             body = body.child(
                 div()
@@ -739,24 +693,26 @@ impl Drawer {
         let mut footer = div()
             .on_drop(cx.listener(|s,paths: &ExternalPaths,_,cx|s.drop_images(paths,cx)))
             .flex_none()
-            .pt(px(10.))
-            .px(px(16.))
-            .pb(px(14.))
+            .py(px(if self.layout.compact {8.} else {12.}))
+            .px(px(self.layout.inset))
             .border_t_1()
             .border_color(p.line)
             .flex()
             .flex_col()
             .gap(px(8.));
+        let mut notes = div().id("child-notes").flex_none().flex().flex_col().gap(px(4.))
+            .max_h(px(if self.layout.compact {72.} else {112.})).overflow_y_scroll().restrict_scroll_to_axis();
         let other_approvals = self
             .state
             .active_steps
             .iter()
-            .filter(|(_, s)| s.source.as_ref().is_none_or(|source| source.id != view.id))
+            .filter(|(_, s)| s.started.is_none() && s.source.as_ref().is_none_or(|source| source.id != view.id))
             .count();
+        let has_notes = other_approvals > 0 || error.is_some() || !unsent.is_empty();
         if other_approvals > 0 {
-            footer = footer.child(
-                div()
-                    .p(px(10.))
+            notes = notes.child(
+                div().flex_none()
+                    .p(px(8.))
                     .rounded(px(12.))
                     .bg(p.warns)
                     .border_1()
@@ -785,9 +741,9 @@ impl Drawer {
             );
         }
         if let Some(error) = error {
-            footer = footer.child(
-                div()
-                    .p(px(10.))
+            notes = notes.child(
+                div().flex_none()
+                    .p(px(8.))
                     .rounded(px(12.))
                     .bg(p.errs)
                     .border_1()
@@ -801,9 +757,9 @@ impl Drawer {
         }
         for (index, text) in unsent.into_iter().enumerate() {
             let target = id.clone();
-            footer = footer.child(
-                div()
-                    .px(px(10.))
+            notes = notes.child(
+                div().flex_none()
+                    .px(px(8.))
                     .py(px(8.))
                     .rounded(px(12.))
                     .bg(p.card2)
@@ -833,13 +789,12 @@ impl Drawer {
                             cx,
                         )
                         .on_click(cx.listener(move |s, _, w, cx| {
+                            if s.state.child_page.selected.as_ref() != Some(&target) || s.media_loading()
+                                || s.input_composing(w, cx) || !s.state.child_page.pages.get(&target).is_some_and(|page| index < page.unsent.len()) { return; }
                             let draft = s.input.read(cx).value().to_string();
                             let draft_images=s.take_images();
                             let draft_context=s.message_context(Default::default(),cx);
                             let page = s.state.child_page.pages.entry(target.clone()).or_default();
-                            if index >= page.unsent.len() {
-                                return;
-                            }
                             let text = page.unsent.remove(index);
                             if !draft.is_empty() || !draft_images.is_empty() {
                                 page.unsent.push(UserTurn::new(&draft,draft_context).with_attachments(draft_images));
@@ -852,6 +807,7 @@ impl Drawer {
                     ),
             );
         }
+        if has_notes { footer = footer.child(notes); }
         if unseen {
             footer = footer.child(
                 agent_ui::pill_action(
@@ -866,80 +822,44 @@ impl Drawer {
                 })),
             );
         }
-        if !queued.is_empty() {
+        let pending_count = queued.iter().filter(|i| !i.claimed && i.question_id.is_none()).count();
+        if pending_count > 0 {
             footer = footer.child(
                 div()
                     .text_size(px(11.5))
                     .text_color(p.tx3)
-                    .child(format!("{} 条消息待处理", queued.len())),
+                    .child(format!("{pending_count} 条消息待处理")),
             );
         }
-        footer = footer.child(
-            div()
-                .text_size(px(11.5))
-                .text_color(p.tx2)
-                .child(format!("发送给：{}", view.description)),
-        );
-        let mut actions = agent_ui::step_actions();
-        let has_content = self.composer_has_content(cx);
-        let show_stop = running && !has_content;
-        if running && (has_content || !queued.is_empty()) {
-            actions = actions
-                .child(
-                    agent_ui::pill_action(
-                        "child-now",
-                        "立即处理",
-                        agent_ui::ActionTone::Accent,
-                        cx,
-                    )
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        let text = s.input.read(cx).value().to_string();
-                        s.send_to_child(text, true, w, cx);
-                    })),
-                );
+        if !self.layout.compact {
+            footer = footer.child(crate::ui::ellipsis("child-destination",format!("发送给：{}", view.description))
+                .text_size(px(11.5)).text_color(p.tx2).min_w_0());
         }
-        let stop = view.id.clone();
-        let focused = self.input.focus_handle(cx).is_focused(w);
-        footer = footer.children(self.reference_error(cx)).children(self.composer_execution_cards(cx)).children(self.media_composer(cx)).child(actions).child(
-            div()
-                .relative()
-                .children(self.mention_popover(w,cx))
-                .flex()
-                .items_end()
-                .gap(px(8.))
-                .p(px(4.))
-                .rounded(px(14.))
-                .bg(p.card2)
-                .border_1()
-                .border_color(if focused { p.acc } else { p.line })
-                .child(self.image_picker(cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .max_h(px(120.))
-                        .overflow_hidden()
-                        .child(
-                            self.media_textarea(cx)
-                                .xsmall()
-                                .appearance(false)
-                                .text_size(px(13.)),
-                        ),
-                )
-                .child(
-                    crate::dialogs::button(
-                        if show_stop {"child-stop"}else{"child-send"},
-                        if show_stop {"停止"}else if running { "发送" } else { "继续执行" },
-                        if show_stop {crate::dialogs::Tone::Danger}else{crate::dialogs::Tone::Primary},
-                        true,
-                    )
-                    .px(px(14.))
-                    .rounded(px(10.))
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if show_stop{if let Some(t)=&s.tasks{t.stop(&stop);}cx.notify();}else{s.send_input(w,cx)}
-                    })),
-                ),
-        );
+        let has_content = self.composer_has_content(cx) && !self.media_loading();
+        let has_queue = queued.iter().any(|i| !i.claimed && !i.editing && i.question_id.is_none());
+        let mut actions = agent_ui::step_actions().flex_wrap();
+        if running && has_queue {
+            let id = view.id.clone();
+            actions = actions.child(agent_ui::pill_action("child-queue", "处理队列", agent_ui::ActionTone::Quiet, cx)
+                .on_click(cx.listener(move |s, _, _, cx| s.process_child_queue(&id, cx))));
+        }
+        if running && has_content {
+            actions = actions.child(agent_ui::pill_action("child-now", "立即发送", agent_ui::ActionTone::Accent, cx)
+                .on_click(cx.listener(|s, _, w, cx| {
+                    let text = s.input.read(cx).value().to_string();
+                    s.send_to_child(text, true, w, cx);
+                })));
+        }
+        let stop = running.then(|| {
+            let id = view.id.clone();
+            self.stop_button("child-stop", "停止子任务", cx)
+                .on_click(cx.listener(move |s, _, _, cx| s.stop_scoped_task("main", &id, cx)))
+        });
+        let button = crate::dialogs::button("child-send", if running { "排队发送" } else { "继续执行" },
+            crate::dialogs::Tone::Primary, has_content)
+            .on_click(cx.listener(|s, _, w, cx| s.send_input(w, cx)));
+        footer = footer.children(self.composer_extras(w,cx)).when(running && (has_content || has_queue), |d| d.child(actions))
+            .child(self.composer_box(button, stop, w, cx));
         div()
             .key_context("AiChildThread")
             .capture_action(cx.listener(Self::send_now_action))

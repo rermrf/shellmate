@@ -13,7 +13,7 @@ mod services;
 
 use std::ops::Range;
 
-use gpui::component::input::{Input, InputEvent, InputState};
+use gpui::component::input::{InputEvent, InputState};
 use gpui::component::tooltip::Tooltip;
 use gpui::prelude::*;
 use gpui::{
@@ -33,7 +33,7 @@ use super::process::{
 use super::services::{ServiceFilter, ServiceRow};
 use crate::theme::{ActivePalette, CARD_RADIUS, MONO_FONT, Palette};
 use crate::motion::{Clock, blocks::{Blocks, measure}};
-use crate::ui::{ellipsis, SegmentItem, card_shadow, item_shadow, segmented};
+use crate::ui::{ellipsis, SegmentItem, card_shadow};
 
 /// What the panel asks of the workspace.
 pub enum MonitorPanelEvent {
@@ -354,14 +354,8 @@ impl MonitorPanel {
 
     fn chip(&self, index: usize, chip: &Chip, p: &Palette) -> AnyElement {
         let (bg, fg) = tone_colors(p, chip.tone);
-        ellipsis(("monitor-chip", index), chip.text.clone())
-            .px(px(8.))
-            .py(px(2.))
-            .rounded(px(7.))
-            .bg(bg)
-            .text_color(fg)
-            .text_size(px(11.5)).max_w_full()
-            .font_weight(FontWeight::SEMIBOLD)
+        crate::ui::badge(ellipsis(("monitor-chip", index), chip.text.clone()), bg, fg)
+            .max_w_full()
             .into_any_element()
     }
 
@@ -371,61 +365,25 @@ impl MonitorPanel {
         let facts=div().id("monitor-facts").w_full().min_w_0().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(p.tx2)
             .tooltip(move|w,cx|Tooltip::new(facts_tip.clone()).max_w(px(680.)).build(w,cx))
             .child(gpui::StyledText::new(facts).with_highlights([(0..header.os.len(),gpui::HighlightStyle{font_weight:Some(FontWeight::BOLD),color:Some(p.tx),..Default::default()})]));
-        let tabs = header.tabs.iter().map(|tab| {
-            let page = tab.page;
-            let mut button = div()
-                .id(("monitor-page", page as usize))
-                .h(px(32.))
-                .pl(px(12.))
-                .pr(px(if tab.badge.is_some() { 8. } else { 12. }))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .rounded(px(9.))
-                .text_size(px(13.))
-                .font_weight(if tab.active { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                .text_color(if tab.active { p.tx } else { p.tx2 })
-                .cursor_pointer()
-                .when(tab.active, |d| d.bg(p.card).shadow(item_shadow(p)))
-                .when(!tab.active, |d| d.hover(|d| d.text_color(p.tx)))
-                .child(page.label())
-                .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)));
+        let pages: Vec<_> = header.tabs.iter().map(|tab| tab.page).collect();
+        let items = header.tabs.iter().map(|tab| {
+            let mut item = SegmentItem::new(tab.page.label(), tab.active);
             if let Some((text, tone)) = &tab.badge {
-                let (bg, fg) = tone_colors(p, *tone);
-                button = button.child(
-                    div()
-                        .min_w(px(20.))
-                        .h(px(18.))
-                        .px(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(9.))
-                        .bg(bg)
-                        .text_color(fg)
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::BOLD)
-                        .child(text.clone()),
-                );
+                item.badge = Some(text.clone().into());
+                item.badge_colors = Some(tone_colors(p, *tone));
             }
-            button
-        });
+            item
+        }).collect();
+        let owner = cx.weak_entity();
+        let tabs = crate::ui::Segments::Monitor.render("monitor-pages", items, move |i, _, cx| {
+            let _ = owner.update(cx, |panel, cx| panel.set_page(pages[i], cx));
+        }, cx);
         let info = div()
             .flex_1().min_w_0().when(stacked, |d| d.w_full().flex_none())
             .flex().flex_col().gap(px(5.)).child(facts)
             .child(div().flex().flex_wrap().gap(px(6.)).children(header.chips.iter().enumerate().map(|(index, chip)| self.chip(index, chip, p))))
             .into_any_element();
-        [info,
-                div()
-                    .id("monitor-pages")
-                    .flex().max_w_full()
-                    .flex_none()
-                    .p(px(3.))
-                    .gap(px(2.))
-                    .rounded(px(12.))
-                    .bg(p.card3)
-                    .children(tabs).into_any_element(),
-        ]
+        [info, tabs.max_w_full().flex_none().into_any_element()]
     }
 
     fn frozen_reflow(&self) -> bool {
@@ -702,6 +660,31 @@ impl MonitorPanel {
             .children(cards.into_iter().map(|card|div().w(px(cell_width)).h(px(157.)).flex_none().min_w_0().flex().child(card))))
     }
 
+    fn open_attention(&mut self, action: &AttentionAction, window: &mut Window, cx: &mut Context<Self>) {
+        match action {
+            AttentionAction::AnalyzeDisk(mount) => cx.emit(MonitorPanelEvent::AnalyzeDisk(mount.clone())),
+            AttentionAction::ShowProcess(pid) => self.show_process(*pid, window, cx),
+            AttentionAction::ShowService(name) => self.show_service(name, window, cx),
+            AttentionAction::ShowContainer(name) => self.show_container(name, cx),
+        }
+    }
+
+    fn attention_summary(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let items = model::attention(&self.data);
+        let first = items.iter().find(|item| item.tone == Tone::Err).or_else(|| items.first())?;
+        let action = first.action.clone();
+        let (bg, fg) = tone_colors(p, first.tone);
+        let title = if first.detail.is_empty() { first.title.clone() } else { format!("{} · {}", first.title, first.detail) };
+        Some(div().id("monitor-first-alert").flex_none().min_w_0().flex().items_center().gap(px(10.))
+            .px(px(14.)).h(px(36.)).rounded(px(12.)).bg(bg).text_color(fg).text_size(px(12.5))
+            .cursor_pointer().hover(|d| d.opacity(0.85))
+            .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(format!("需关注 {}", items.len())))
+            .child(ellipsis("monitor-first-alert-text", title).flex_1())
+            .child(div().flex_none().child(format!("{} →", first.action_label)))
+            .on_click(cx.listener(move |s, _, w, cx| s.open_attention(&action, w, cx)))
+            .into_any_element())
+    }
+
     fn render_attention(&self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let items = model::attention(&self.data);
         #[cfg(debug_assertions)] let items=if crate::proto::requested() && !self.data.local(){items.into_iter().map(|mut item|{if item.tag=="磁盘"{item.detail="按近 7 天增速约 11 天后写满 · 最大目录 /data/backups".into();}item}).collect::<Vec<_>>()}else{items};
@@ -763,12 +746,7 @@ impl MonitorPanel {
                         .text_color(p.acc)
                         .child(format!("{} →", item.action_label)),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| match &action {
-                    AttentionAction::AnalyzeDisk(mount) => cx.emit(MonitorPanelEvent::AnalyzeDisk(mount.clone())),
-                    AttentionAction::ShowProcess(pid) => this.show_process(*pid, window, cx),
-                    AttentionAction::ShowService(name) => this.show_service(name, window, cx),
-                    AttentionAction::ShowContainer(name) => this.show_container(name, cx),
-                }))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_attention(&action, window, cx)))
         });
         let list: Vec<_> = list.collect();
         self.card(p)
@@ -924,6 +902,7 @@ impl MonitorPanel {
             .child(crate::ui::scroll::page_scroll("overview-fades", div().id("monitor-overview-scroll").w_full().flex_1().min_h_0().min_w_0()
                 .overflow_y_scroll().track_scroll(&self.overview_scroll).flex().flex_col().gap(px(10.))
                 .when(stale,|d|d.opacity(0.5))
+                .when(!stale, |d| d.children(self.attention_summary(p, cx)))
                 .child(self.render_cards(&cards,clock,p,window,cx))
                 .child(self.render_lower(clock,p,window,cx)), &self.overview_scroll, p.win, 0.))
             .into_any_element()
@@ -1019,34 +998,17 @@ impl MonitorPanel {
     }
 
     fn action_button(&self, button: &ActionButton, key: ProcKey, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let (bg, fg, weight) = match button.tone {
-            ButtonTone::Plain => (p.card2, p.tx, FontWeight::SEMIBOLD),
-            ButtonTone::Accent => (p.accs, p.acc, FontWeight::SEMIBOLD),
-            ButtonTone::Danger => (p.errs, p.err, FontWeight::BOLD),
+        use crate::ui::{ActionTone, ButtonSize};
+        let tone = match button.tone {
+            ButtonTone::Plain => ActionTone::Plain,
+            ButtonTone::Accent => ActionTone::Light,
+            ButtonTone::Danger => ActionTone::Destructive,
         };
         let action = button.action;
         let tooltip = button.tooltip.clone();
-        let mut element = div()
-            .id(("process-action", action as usize))
-            .h(px(32.))
-            .px(px(12.))
-            .flex()
-            .flex_none()
-            .items_center()
-            .rounded(px(10.))
-            .bg(bg)
-            .text_color(fg)
-            .text_size(px(12.5))
-            .font_weight(weight)
-            .child(button.label.clone());
-        element = if button.enabled {
-            element
-                .cursor_pointer()
-                .hover(|d| d.opacity(0.85))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(MonitorPanelEvent::Process(action, key))))
-        } else {
-            element.opacity(0.4).cursor_not_allowed()
-        };
+        let mut element = crate::ui::action(("process-action", action as usize), button.label.clone(),
+            ButtonSize::Small, tone, button.enabled, p)
+            .when(button.enabled, |d| d.on_click(cx.listener(move |_, _, _, cx| cx.emit(MonitorPanelEvent::Process(action, key)))));
         if let Some(text) = tooltip {
             let text: SharedString = text.into();
             element = element.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx));
@@ -1078,18 +1040,9 @@ impl MonitorPanel {
             .child(
                 div()
                     .w(px(if layout.process_user{284.}else{190.})).min_w_0()
-                    .h(px(34.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(11.))
-                    .bg(p.card2)
-                    .text_size(px(13.))
-                    .child(crate::icons::AppIcon::Search.at(14.).text_color(p.tx3))
-                    .child(div().flex_1().min_w_0().child(Input::new(&self.query).appearance(false).bordered(false).p_0().h(px(18.)).text_size(px(13.)).relative().left(px(2.5)))),
+                    .child(crate::ui::search_input(&self.query, crate::ui::Surface::Card)),
             )
-            .child(segmented("process-sort", sorts, on_pick, cx).flex_none())
+            .child(crate::ui::Segments::Compact.render("process-sort", sorts, on_pick, cx).flex_none())
             .child(
                 div()
                     .id("process-tree")

@@ -146,6 +146,7 @@ impl Preference {
             Self::RightPaste => "右键粘贴",
             Self::BracketedPaste => "括号粘贴模式",
             Self::History => "记录命令历史",
+            Self::HistoryShortcut if cfg!(windows) => "Ctrl+R 打开 Shellmate 历史",
             Self::HistoryShortcut => "⌃R 打开 Shellmate 历史",
             Self::SessionLog => "保存会话日志",
             Self::AutoRecord => "自动录制所有会话",
@@ -168,10 +169,12 @@ impl Preference {
     }
     pub fn description(self) -> &'static str {
         match self {
+            Self::GhostSuggestions if cfg!(windows) => "优先显示同主机历史，无匹配时补全当前环境的文件路径。→ 接受但不执行，Ctrl+Alt+Shift+Space 暂停当前终端续写。",
             Self::GhostSuggestions => "优先显示同主机历史，无匹配时补全当前环境的文件路径；→ 接受但不执行，⌘⇧空格暂停当前终端",
             Self::AiGhostSuggestions => "历史和路径无匹配时，将当前输入、目录和终端类型发送到当前 AI 服务商，可能产生费用；更换服务地址后需重新开启",
             Self::BracketedPaste => "多行粘贴不会被逐行执行",
             Self::History => "历史保存在本机，可随时清空",
+            Self::HistoryShortcut if cfg!(windows) => "关闭后 Ctrl+R 交给 shell 的反向搜索",
             Self::HistoryShortcut => "关闭后 ⌃R 交给 shell 的反向搜索",
             Self::SessionLog => "纯文本，按主机与日期归档；包含屏幕上的输出，可能含敏感信息",
             Self::AutoRecord => "对新会话生效",

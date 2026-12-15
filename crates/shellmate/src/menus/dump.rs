@@ -2,7 +2,7 @@ use std::{fmt::Write as _, path::PathBuf};
 use gpui::{Action, App, AsKeystroke as _, KeyContext, Keymap, OperatingSystem, OwnedMenu, OwnedMenuItem, Window};
 
 pub(super) fn shortcut(keymap: &Keymap, action: &dyn Action) -> String {
-    let mut context = KeyContext::new_with_defaults(OperatingSystem::Mac);
+    let mut context = KeyContext::new_with_defaults(if cfg!(windows) { OperatingSystem::Windows } else { OperatingSystem::Mac });
     for name in ["Workspace", "Pane", "Editor"] { context.add(name); }
     let mut bindings = keymap.bindings_for_action(action);
     let first = bindings.next();
@@ -32,6 +32,7 @@ pub(super) fn audit_keymap(keymap: &Keymap) -> Result<(), String> {
         let contexts = path.split('/').map(|name| KeyContext::parse(name).unwrap()).collect::<Vec<_>>();
         for (key, input, terminal) in edits {
             let expected = if path.ends_with("Terminal") { terminal } else { input };
+            let key = if path.ends_with("Terminal") { shellmate_core::platform::terminal_shortcut(key) } else { shellmate_core::platform::shortcut(key) };
             let (matches, _) = keymap.bindings_for_input(&[Keystroke::parse(key).unwrap()], &contexts);
             if matches.first().is_none_or(|binding| !binding.action().partial_eq(expected)) {
                 return Err(format!("{path} {key}: expected {}, got {:?}", expected.name(), matches.first().map(|b| b.action().name())));

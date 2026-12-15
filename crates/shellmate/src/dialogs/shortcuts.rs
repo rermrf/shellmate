@@ -12,7 +12,7 @@ const CHROME: f32 = 24. * 2. + 34. + 14. + 6. + 34. + 14.;
 
 pub(crate) fn open(window: &mut Window, cx: &mut App) {
     let body = cx.new(|_| ShortcutSheet);
-    let width = WIDTH.min(f32::from(window.viewport_size().width) - 40.);
+    let width = (if crate::theme::windows_chrome() { 904. } else { WIDTH }).min(f32::from(window.viewport_size().width) - 40.);
     super::open(window, cx, "键盘快捷键", width, body);
 }
 
@@ -80,7 +80,9 @@ fn group(section: &Section, keymap: &gpui::Keymap, p: &Palette) -> gpui::Div {
                                 .child(row.label),
                         )
                         .child(
-                            div().flex_none().flex().items_center().gap(px(6.)).children(
+                            div().flex_none().flex().items_center().gap(px(6.))
+                                .when(crate::theme::windows_chrome(), |d| d.max_w(px(200.)).flex_wrap().justify_end())
+                                .children(
                                 shortcuts::chips(&row.keys, keymap).into_iter().map(|key| {
                                     div()
                                         .h(px(22.))

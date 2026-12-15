@@ -5,6 +5,11 @@ use shellmate_ai::{UserTurn, agent};
 use shellmate_store::{HostStore, ai::SavedConversation};
 use std::collections::HashSet;
 
+pub(super) struct QueueEditor {
+    pub reservation: shellmate_ai::interaction::QueueEdit,
+    pub draft: super::composer_history::Draft,
+}
+
 // Resume is opaque. Keeping its ownership generic lets tests use a drop-tracked marker.
 pub(super) struct ConversationState<R = Box<agent::Resume>> {
     pub(super) mentions:super::terminal_mentions::Popup,
@@ -30,8 +35,11 @@ pub(super) struct ConversationState<R = Box<agent::Resume>> {
     pub(super) interaction_scope: Option<serde_json::Value>,
     pub(super) btw: super::btw_ui::SideQuestion,
     pub(super) message_target: Option<String>,
-    pub(super) editing_message: Option<String>,
+    pub(super) editing_message: Option<QueueEditor>,
+    pub(super) withdrawn: Vec<shellmate_ai::interaction::Input>,
     pub(super) queue_expanded: bool,
+    pub(super) approval_selection: Option<String>,
+    pub(super) task_center: super::task_center_ui::Center,
     pub(super) follow_bottom: bool,
     pub(super) active_steps: crate::ai::approvals::Queue<ActiveStep>,
     pub(super) subagents: std::collections::BTreeMap<String, crate::ai::subagent_view::View>,
@@ -81,7 +89,10 @@ impl<R> Default for ConversationState<R> {
             btw: Default::default(),
             message_target: None,
             editing_message: None,
+            withdrawn: Vec::new(),
             queue_expanded: false,
+            approval_selection: None,
+            task_center: Default::default(),
             follow_bottom: true,
             active_steps: Default::default(),
             subagents: Default::default(),
@@ -106,6 +117,10 @@ impl<R> Default for ConversationState<R> {
     }
 }
 impl<R> ConversationState<R> {
+    pub(super) fn close_activity(&mut self) {
+        self.queue_expanded = false;
+        self.task_center.close();
+    }
     pub fn toggle_summary(&mut self, key: (usize, usize)) {
         if !self.expanded_summaries.remove(&key) {
             self.expanded_summaries.insert(key);
@@ -183,6 +198,16 @@ impl<R> ConversationState<R> {
             Err(_) => self.save_error = Some("对话未能保存到本机，请检查主机库".into()),
         }
     }
+    pub(super) fn protect_composer(&self, text: &str, has_tokens: bool) -> bool {
+        !text.is_empty()
+            || has_tokens
+            || self.editing_message.is_some()
+            || !self.withdrawn.is_empty()
+            || self.child_page.selected.is_some()
+            || self.message_target.is_some()
+            || self.media.values().any(|d| !d.images.is_empty() || d.loading)
+    }
+
     pub fn new_conversation_action(&self, history_open: bool) -> NewConversation {
         let has_content = self.media.values().any(|d|!d.images.is_empty()||d.loading) || !self.model.conversation.turns().is_empty()
             || !self.control.snapshot().inputs.is_empty()
@@ -267,6 +292,39 @@ mod tests {
             exec_limits: shellmate_ai::agent::ExecLimits::default(),
             class: Class::ReadOnly,
         })
+    }
+
+    #[test]
+    fn quick_question_protects_text_references_and_an_empty_queue_edit() {
+        let mut state = ConversationState::<()>::default();
+        assert!(!state.protect_composer("", false));
+        assert!(state.protect_composer("草稿\n第二行", false));
+        assert!(state.protect_composer("  ", false));
+        assert!(state.protect_composer("", true));
+        state.control.enqueue("queued".into(), "original".into(), Default::default());
+        state.editing_message = Some(QueueEditor {
+            reservation: state.control.begin_edit("queued").unwrap(),
+            draft: super::super::composer_history::Draft { text: "unsent".into(), ..Default::default() },
+        });
+        assert!(state.protect_composer("", false));
+        assert!(state.control.claim().is_empty());
+        assert_eq!(state.editing_message.take().unwrap().draft.text, "unsent");
+        assert_eq!(state.control.claim()[0].text, "original");
+    }
+
+    #[test]
+    fn importing_and_ready_attachments_protect_the_original_composer() {
+        let mut state = ConversationState::<()>::default();
+        state.media.entry(String::new()).or_default().loading = true;
+        assert!(state.protect_composer("", false));
+        let media = state.media.get_mut("").unwrap();
+        media.loading = false;
+        media.images.push(shellmate_ai::Attachment {
+            conversation: state.id.clone(), id: "image".into(), name: "draft.png".into(),
+            mime: "image/png".into(), width: 1, height: 1, bytes: 1,
+        });
+        assert!(state.protect_composer("", false));
+        assert_eq!(state.media[""].images[0].conversation, state.id);
     }
 
     #[test]

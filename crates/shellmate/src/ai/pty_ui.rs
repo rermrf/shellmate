@@ -65,6 +65,9 @@ pub fn manage(
         if !owner.active() || !Arc::ptr_eq(lease, &e.lease) {
             return Err("任务或终端身份已变化".into());
         }
+        if entry.terminal.read(cx).manual_control() {
+            return Err("用户已接管独立终端，请等待用户交还控制权".into());
+        }
         match spec.action {
             shellmate_ai::session_tools::ManageAction::Stop => r.stop(e.binding.session, false, cx),
             shellmate_ai::session_tools::ManageAction::Close => r.stop(e.binding.session, true, cx),

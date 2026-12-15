@@ -285,12 +285,20 @@ impl ToolHost for ChildHost<'_> {
     fn control(&self) -> Option<crate::interaction::Control> {
         self.inner.control()
     }
-    fn run(&self, mut call: ToolCall) -> BoxFuture<'_, ToolOutcome> {
+    fn run(&self, call: ToolCall) -> BoxFuture<'_, ToolOutcome> {
+        self.run_with_options(call, None, None)
+    }
+    fn run_with_options(
+        &self,
+        mut call: ToolCall,
+        _source: Option<SubagentRef>,
+        options: Option<agent::ExecutionOptions>,
+    ) -> BoxFuture<'_, ToolOutcome> {
         Box::pin(async move {
             call.class = policy::classify(&call.command);
             let out = self
                 .inner
-                .run_from(call.clone(), Some(self.source.clone()))
+                .run_with_options(call.clone(), Some(self.source.clone()), options)
                 .await;
             if let ToolOutcome::Completed(output) = &out {
                 if let Some(id) = &output.output_id {

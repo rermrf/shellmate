@@ -51,6 +51,8 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Platform tests
         run: cargo test -p shellmate-core -p shellmate-store -p shellmate-term -p shellmate-ai -p shellmate-sftp -p shellmate-monitor --lib --locked --no-fail-fast
+      - name: Windows SSH proxy resolution
+        run: "cargo test -p shellmate-ssh --lib --locked proxy::"
       - name: Windows Docker transport lifecycle
         run: cargo test -p shellmate-monitor --test windows-docker --locked
       - name: Native Windows service lifecycle
@@ -61,11 +63,18 @@ jobs:
         run: cargo test -p shellmate --test windows-maintenance --locked
       - name: Windows updater lifecycle
         run: cargo test -p shellmate --test windows-update --locked
-      - name: Windows process and filesystem tests
+      - name: Windows UI, process and filesystem tests
         if: ${{ !cancelled() }}
         run: |
           $failed = $false
-          foreach ($suite in @('local_process::tests', 'local_path::tests', 'files::local::tests', 'menus::shortcuts::tests', 'monitor::', 'workspace::status_item::', 'workspace::lifecycle::', 'startup_windows::', 'update::')) {
+          $suites = @(
+            'workspace::caption::', 'workspace::window_controls::', 'tabs::', 'persistent::', 'platform_search_matches_available_settings',
+            'local_process::tests', 'local_path::tests', 'files::local::tests', 'menus::shortcuts::tests',
+            'ui::modifier_tests::', 'workspace::drawer_resize::', 'workspace::tab_drag::tests',
+            'the_panels_shortcuts_are_valid_keystrokes_in_its_own_context', 'desktop_shell_clears_caption_and_retains_footer',
+            'monitor::', 'workspace::status_item::', 'workspace::lifecycle::', 'startup_windows::', 'update::'
+          )
+          foreach ($suite in $suites) {
             cargo test -p shellmate --bin shellmate --locked $suite
             if ($LASTEXITCODE -ne 0) { $failed = $true }
           }

@@ -1,4 +1,37 @@
-//! M1 composer geometry, extended by the number of wrapped textarea rows.
+//! Composer text geometry and labels, shared by the drawer views.
+pub(super) fn action_label(
+    editing: bool,
+    busy: bool,
+    text: &str,
+    images: bool,
+) -> &'static str {
+    use crate::ai::commands::{self, Dispatch};
+    if editing {
+        return "更新";
+    }
+    if !images && text.starts_with('/') {
+        match commands::dispatch(text, busy, commands::COMMANDS) {
+            Dispatch::Question(_) => {}
+            Dispatch::QueueCompact(_) => return "排队发送",
+            _ => return "发送",
+        }
+    }
+    if !busy {
+        return "发送";
+    }
+    "排队发送"
+}
+
+/// Low windows reserve space for the transcript and the fixed action row.
+/// Text beyond the visible lines scrolls within the textarea.
+pub(super) fn row_limit(window_height: f32, crowded: bool) -> usize {
+    match (window_height < 720., crowded) {
+        (true, true) => 3,
+        (true, false) | (false, true) => 5,
+        (false, false) => 8,
+    }
+}
+
 pub(super) const VERTICAL_PADDING: f32 = 4.;
 pub(super) const ACTION_HEIGHT: f32 = 30.;
 
@@ -23,6 +56,28 @@ pub(super) fn layout(rows: usize, rem: f32, line_height: f32) -> Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn main_action_distinguishes_queued_text_from_local_commands_and_edits() {
+        assert_eq!(action_label(true, true, "/help", false), "更新");
+        assert_eq!(action_label(false, false, "检查", false), "发送");
+        assert_eq!(action_label(false, true, "检查", false), "排队发送");
+        assert_eq!(action_label(true, true, "补充", false), "更新");
+        assert_eq!(action_label(false, true, "/help", false), "发送");
+        assert_eq!(
+            action_label(false, true, "/compact", false),
+            "排队发送"
+        );
+        assert_eq!(action_label(false, true, "/help", true), "排队发送");
+    }
+
+    #[test]
+    fn narrow_windows_keep_the_send_row_visible_with_attachments() {
+        assert_eq!(row_limit(620., true), 3);
+        assert_eq!(row_limit(620., false), 5);
+        assert_eq!(row_limit(800., true), 5);
+        assert_eq!(row_limit(800., false), 8);
+    }
 
     #[test]
     fn one_line_matches_m1_action_padding_and_text_baseline() {

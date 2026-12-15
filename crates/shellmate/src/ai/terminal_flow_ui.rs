@@ -115,37 +115,17 @@ impl Drawer {
         {
             detail = preview;
         }
-        for step in &steps {
-            if step.call.name != "run_command" {
-                continue;
+        let mut results = tool_model::FlowResults::default();
+        for (index, step) in steps.iter().enumerate() {
+            if step.call.name == "run_command" {
+                let task = self.tool_task(scope, &step.call.id, step.result.output_id.as_deref());
+                let outcome = tool_model::execution_status(task.as_ref(), step.display.as_ref(), Some(&step.result));
+                results.include(outcome);
+                if index + 1 == steps.len() { status = outcome; }
             }
-            if let Some(task) =
-                self.tool_task(scope, &step.call.id, step.result.output_id.as_deref())
-            {
-                match task.status {
-                    crate::ai::tasks::Status::Running => {
-                        status = Status::Running;
-                        detail = "命令仍在运行，可查看输出或停止任务".into();
-                        break;
-                    }
-                    crate::ai::tasks::Status::Stopped => {
-                        status = Status::Stopped;
-                        detail = "命令已停止".into();
-                    }
-                    crate::ai::tasks::Status::Exited(Some(0)) => {}
-                    _ => {
-                        status = Status::Failed;
-                        detail = "有命令未成功结束，请展开查看结果".into();
-                    }
-                }
-            } else if step
-                .display
-                .as_ref()
-                .is_some_and(|d| d.status == shellmate_ai::StepStatus::Background)
-            {
-                status = Status::Unknown;
-                detail = "历史异步任务，当前运行状态不可用".into();
-            }
+        }
+        if let Some(summary) = results.summary() {
+            (status, detail) = summary;
         }
         let card = tool_ui::Card {
             key: key.clone(),
@@ -163,6 +143,9 @@ impl Drawer {
         });
         let open = self.tool_open(&key, status)
             || (child_open && !self.state.tool_collapsed.contains(&key));
+        if !open && status == Status::Completed {
+            return self.completed_row(&card, cx).into_any_element();
+        }
         let mut surface = self.tool_shell_open(&card, open, cx);
         if open {
             let mut body = div().flex().flex_col().gap(px(8.));

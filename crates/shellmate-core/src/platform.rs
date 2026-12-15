@@ -221,54 +221,52 @@ pub fn shortcut(key: &'static str) -> &'static str {
     }
 }
 pub fn terminal_shortcut(key: &'static str) -> &'static str {
-    #[cfg(windows)]
-    {
-        match key {
-            "alt-cmd-1" => "ctrl-alt-shift-1",
-            "alt-cmd-2" => "ctrl-alt-shift-2",
-            "alt-cmd-3" => "ctrl-alt-shift-3",
-            "alt-cmd-4" => "ctrl-alt-shift-4",
-            "alt-cmd-h" => "ctrl-alt-h",
-            "cmd-+" => "ctrl-shift-+",
-            "cmd-," => "ctrl-shift-,",
-            "cmd--" => "ctrl-shift--",
-            "cmd-/" => "ctrl-shift-/",
-            "cmd-0" => "ctrl-shift-0",
-            "cmd-=" => "ctrl-shift-=",
-            "cmd-a" => "ctrl-shift-a",
-            "cmd-c" => "ctrl-shift-c",
-            "cmd-ctrl-s" => "ctrl-shift-s",
-            "cmd-d" => "ctrl-shift-d",
-            "cmd-end" => "ctrl-shift-end",
-            "cmd-f" => "ctrl-shift-f",
-            "cmd-g" => "ctrl-shift-g",
-            "cmd-h" => "ctrl-shift-h",
-            "cmd-home" => "ctrl-shift-home",
-            "cmd-k" => "ctrl-shift-k",
-            "cmd-m" => "ctrl-shift-m",
-            "cmd-n" => "ctrl-shift-n",
-            "cmd-q" => "ctrl-shift-q",
-            "cmd-shift-[" => "ctrl-alt-shift-[",
-            "cmd-shift-]" => "ctrl-alt-shift-]",
-            "cmd-shift-g" => "ctrl-alt-shift-g",
-            "cmd-shift-n" => "ctrl-alt-n",
-            "cmd-shift-space" => "ctrl-alt-shift-space",
-            "cmd-shift-t" => "ctrl-alt-t",
-            "cmd-shift-w" => "alt-f4",
-            "cmd-shift-z" => "ctrl-alt-shift-z",
-            "cmd-t" => "ctrl-shift-t",
-            "cmd-v" => "ctrl-shift-v",
-            "cmd-w" => "ctrl-shift-w",
-            "cmd-x" => "ctrl-shift-x",
-            "cmd-y" => "ctrl-shift-y",
-            "cmd-z" => "ctrl-shift-z",
-            "ctrl-cmd-f" => "f11",
-            _ => key,
-        }
-    }
-    #[cfg(not(windows))]
-    {
-        key
+    if cfg!(windows) { windows_terminal_shortcut(key) } else { key }
+}
+
+/// Shared with the desktop preview so displayed chords follow the Windows bindings.
+pub fn windows_terminal_shortcut(key: &str) -> &str {
+    match key {
+        "alt-cmd-1" => "ctrl-alt-shift-1",
+        "alt-cmd-2" => "ctrl-alt-shift-2",
+        "alt-cmd-3" => "ctrl-alt-shift-3",
+        "alt-cmd-4" => "ctrl-alt-shift-4",
+        "alt-cmd-h" => "ctrl-alt-h",
+        "cmd-+" => "ctrl-shift-+",
+        "cmd-," => "ctrl-shift-,",
+        "cmd--" => "ctrl-shift--",
+        "cmd-/" => "ctrl-shift-/",
+        "cmd-0" => "ctrl-shift-0",
+        "cmd-=" => "ctrl-shift-=",
+        "cmd-a" => "ctrl-shift-a",
+        "cmd-c" => "ctrl-shift-c",
+        "cmd-ctrl-s" | "ctrl-cmd-s" => "ctrl-shift-s",
+        "cmd-d" => "ctrl-shift-d",
+        "cmd-end" => "ctrl-shift-end",
+        "cmd-f" => "ctrl-shift-f",
+        "cmd-g" => "ctrl-shift-g",
+        "cmd-h" => "ctrl-shift-h",
+        "cmd-home" => "ctrl-shift-home",
+        "cmd-k" => "ctrl-shift-k",
+        "cmd-m" => "ctrl-shift-m",
+        "cmd-n" => "ctrl-shift-n",
+        "cmd-q" => "ctrl-shift-q",
+        "cmd-shift-[" => "ctrl-alt-shift-[",
+        "cmd-shift-]" => "ctrl-alt-shift-]",
+        "cmd-shift-g" => "ctrl-alt-shift-g",
+        "cmd-shift-n" => "ctrl-alt-n",
+        "cmd-shift-space" => "ctrl-alt-shift-space",
+        "cmd-shift-t" => "ctrl-alt-t",
+        "cmd-shift-w" => "alt-f4",
+        "cmd-shift-z" => "ctrl-alt-shift-z",
+        "cmd-t" => "ctrl-shift-t",
+        "cmd-v" => "ctrl-shift-v",
+        "cmd-w" => "ctrl-shift-w",
+        "cmd-x" => "ctrl-shift-x",
+        "cmd-y" => "ctrl-shift-y",
+        "cmd-z" => "ctrl-shift-z",
+        "ctrl-cmd-f" => "f11",
+        _ => key,
     }
 }
 /// Whether a filename is an ordinary, portable Windows component (not a device or stream).

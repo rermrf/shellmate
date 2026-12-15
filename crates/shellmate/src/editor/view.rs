@@ -133,9 +133,11 @@ impl FileEditor {
                 editor.update(cx, |editor, cx| editor.focus(window, cx));
             }
             let on_cancel = editor.clone();
+            let windows = crate::theme::windows_chrome();
+            let viewport = window.viewport_size();
+            let (height, top) = crate::dialogs::desktop_shell(f32::from(viewport.height), 800., if windows { 20. } else { 50. }, windows);
             dialog
-                .centered()
-                .w(px(1200.))
+                .map(|d| if windows { d.margin_top(px(top)).w(px(1200.).min(viewport.width - px(40.))) } else { d.centered().w(px(1200.)) })
                 .rounded(px(24.))
                 .border_0()
                 .shadow(crate::dialogs::modal_shadow(None))
@@ -148,7 +150,7 @@ impl FileEditor {
                     on_cancel.update(cx, |editor, cx| editor.request_close(window, cx));
                     false
                 })
-                .map(|d| crate::dialogs::fixed_shell(d, editor.clone(), px(crate::dialogs::shell_height(f32::from(window.viewport_size().height), 800., 50.))))
+                .map(|d| crate::dialogs::fixed_shell(d, editor.clone(), px(height)))
         });
         body.update(cx, |body, _| body.modal = Some(modal));
     }
@@ -602,7 +604,10 @@ impl Render for FileEditor {
                             .on_click(cx.listener(|this, _, window, cx| this.request_close(window, cx))),
                     )
                     .child(
-                        button("editor-save", match (self.local, cfg!(windows)) { (true, true) => "保存 Ctrl+S", (false, true) => "保存并上传 Ctrl+S", (true, false) => "保存 ⌘S", (false, false) => "保存并上传 ⌘S" }, true)
+                        button("editor-save", match (self.local, crate::theme::windows_chrome()) {
+                            (true, true) => "保存", (false, true) => "保存并上传", (true, false) => "保存 ⌘S", (false, false) => "保存并上传 ⌘S",
+                        }, true)
+                            .when(crate::theme::windows_chrome(), |d| d.tooltip(|w, cx| gpui::component::tooltip::Tooltip::new("保存  Ctrl+S").build(w, cx)))
                             .when(saving, |d| d.opacity(0.5).cursor_not_allowed())
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     ),

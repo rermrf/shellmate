@@ -1,7 +1,7 @@
 //! Telnet and serial tabs share the terminal/productivity pipeline with SSH.
 use super::*;
 use gpui::component::button::Button;
-use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui::component::menu::DropdownMenu as _;
 use shellmate_core::{Host, Protocol};
 use shellmate_serial::{Command, Control, State};
 
@@ -283,14 +283,11 @@ impl Workspace {
                       active: bool,
                       command: Command,
                       cx: &mut Context<Self>| {
-            div()
-                .id((key, id))
-                .h(px(24.))
+            crate::ui::ButtonSize::Mini.apply(div().id((key, id)))
                 .flex_none()
                 .px(px(10.))
                 .flex()
                 .items_center()
-                .rounded(px(7.))
                 .bg(if active {
                     to_hsla(
                         tp.ansi[if key == "serial-dtr" || key == "serial-rts" {
@@ -307,15 +304,14 @@ impl Workspace {
                 } else {
                     fg
                 })
-                .text_size(px(11.5))
-                .line_height(px(14.))
-                .cursor_pointer()
+                .cursor_pointer().hover(|d| d.opacity(0.82))
                 .child(label)
                 .on_click(cx.listener(move |this, _, w, cx| {
                     this.serial_command(id, command.clone(), w, cx)
                 }))
         };
         let weak = cx.entity().downgrade();
+        let current_baud = state.settings.baud;
         let baud = Button::new(("serial-baud", id))
             .ghost()
             .compact()
@@ -325,11 +321,12 @@ impl Workspace {
             .bg(neutral)
             .text_color(fg)
             .text_size(px(11.5))
-            .label(format!("{} ▾", state.settings.label()))
-            .dropdown_menu(move |mut menu, _, _| {
+            .label(state.settings.label()).child(crate::ui::chevron())
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = crate::ui::menu::options(menu);
                 for baud in [9600, 115200, 460800, 921600] {
                     let weak = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(baud.to_string()).on_click(
+                    menu = menu.item(crate::ui::menu::option(baud.to_string()).checked(baud == current_baud).on_click(
                         move |_, w, cx| {
                             weak.update(cx, |this, cx| {
                                 this.serial_command(id, Command::Baud(baud), w, cx)
@@ -350,11 +347,11 @@ impl Workspace {
             .bg(neutral)
             .text_color(fg)
             .text_size(px(11.5))
-            .label("复位 EN")
+            .label("复位 EN").child(crate::ui::chevron())
             .tooltip("复位 EN / 下载模式")
             .dropdown_menu(move |menu, _, _| {
                 let reset = weak.clone();
-                let menu = menu.item(PopupMenuItem::new("复位 EN").on_click(move |_, w, cx| {
+                let menu = menu.item(crate::ui::menu::option("复位 EN").on_click(move |_, w, cx| {
                     reset
                         .update(cx, |this, cx| {
                             this.serial_command(id, Command::Reset, w, cx)
@@ -362,7 +359,7 @@ impl Workspace {
                         .ok();
                 }));
                 let weak = weak.clone();
-                menu.item(PopupMenuItem::new("下载模式").on_click(move |_, w, cx| {
+                menu.item(crate::ui::menu::option("下载模式").on_click(move |_, w, cx| {
                     weak.update(cx, |this, cx| {
                         this.serial_command(id, Command::Download, w, cx)
                     })
@@ -462,6 +459,12 @@ impl Workspace {
                     Command::Open(!state.open),
                     cx,
                 ))
+                // Wrap with the controls instead of positioning over a second row.
+                .when(self.focused_session().is_some_and(|s| s.id == id) && session.has_display_error(cx), |bar| {
+                    bar.child(crate::ui::icon_button(("serial-explain", id), AppIcon::Ai.at(15.), "AI 解释这个报错", 24.)
+                        .bg(p.accs).text_color(p.acc)
+                        .on_click(cx.listener(|ws, _, w, cx| ws.explain_ai(w, cx))))
+                })
                 .into_any_element(),
         )
     }

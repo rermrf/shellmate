@@ -11,7 +11,31 @@ pub const UI_FONT: &str = ".SystemUIFont";
 #[cfg(windows)]
 pub const UI_FONT: &str = "Segoe UI";
 pub const MONO_FONT: &str = "JetBrains Mono";
+#[cfg(not(windows))]
 pub const CJK_FALLBACK: &str = "PingFang SC";
+#[cfg(windows)]
+pub const CJK_FALLBACK: &str = "Microsoft YaHei UI";
+
+/// The debug-only preview is restricted to isolated prototype scenes.
+pub fn windows_chrome() -> bool {
+    #[cfg(all(not(windows), debug_assertions))]
+    {
+        static PREVIEW: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *PREVIEW.get_or_init(|| crate::prototype_fixture() && std::env::var("SHELLMATE_PREVIEW_WINDOWS").as_deref() == Ok("1"))
+    }
+    #[cfg(any(windows, not(debug_assertions)))]
+    { cfg!(windows) }
+}
+
+pub fn ui_font() -> gpui::Font {
+    let font = gpui::font(UI_FONT);
+    #[cfg(windows)]
+    let font = gpui::Font {
+        fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![CJK_FALLBACK.into(), "Microsoft YaHei".into(), "Segoe UI Symbol".into()])),
+        ..font
+    };
+    font
+}
 
 /// UI color tokens. Field names follow the prototype's CSS variables.
 #[allow(dead_code)] // the full token set is kept even where P0 doesn't use it yet
@@ -161,7 +185,10 @@ impl ActivePalette for App {
     fn terminal_style(&self) -> TerminalStyle {
         TerminalStyle {
             font_family: SharedString::new_static(MONO_FONT),
+            #[cfg(not(windows))]
             fallbacks: vec![CJK_FALLBACK.to_string(), "Menlo".to_string()],
+            #[cfg(windows)]
+            fallbacks: vec![CJK_FALLBACK.into(), "Microsoft YaHei".into(), "Consolas".into(), "Segoe UI Symbol".into()],
             font_size: px(DefaultFontSize::get(self)),
             line_height: LINE_HEIGHT,
             palette: self.global::<AppTheme>().terminal.clone(),
@@ -321,7 +348,15 @@ fn sync_component_colors(c: &mut ThemeColor, p: &Palette, dark: bool) {
 
 /// Installs the light or dark tokens and mirrors them into gpui-component.
 pub fn apply(dark: bool, cx: &mut App) {
-    let palette = if dark { Palette::dark() } else { Palette::light() };
+    let mut palette = if dark { Palette::dark() } else { Palette::light() };
+    if windows_chrome() {
+        // Smaller shadows separate tightly stacked cards on a scaled desktop without
+        // tinting the space between them. Keep the Flyme accent and surface colors.
+        palette.shadow_y = if dark { 4. } else { 3. };
+        palette.shadow_blur = if dark { 14. } else { 10. };
+        palette.line = if dark { rgba(0xffffff, 0.11) } else { rgba(0x12161e, 0.10) };
+        palette.tx3 = if dark { hex(0x959BA7) } else { hex(0x636B79) };
+    }
     let terminal = if dark { TerminalPalette::dark() } else { TerminalPalette::light() };
 
     Theme::change(if dark { ThemeMode::Dark } else { ThemeMode::Light }, None, cx);

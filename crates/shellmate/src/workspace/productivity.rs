@@ -182,8 +182,6 @@ impl Workspace {
                     .map_err(|error| format!("{}：{error}", session.title))?;
             }
         }
-        let mut failed = Vec::new();
-        let mut sent = 0;
         let results = crate::productivity::multi::fan_out(&ids, |id| {
             let Some(session) = self.sessions.iter().find(|s| s.id == id) else {
                 return Err("会话已关闭");
@@ -194,21 +192,19 @@ impl Workspace {
             }
             session.terminal.update(cx, |t, _| t.send_command(command))
         });
-        for (id, result) in results {
-            if result.is_ok() {
-                sent += 1;
-            } else if let Some(session) = self.sessions.iter().find(|s| s.id == id) {
-                failed.push(session.title.to_string());
-            }
+        // A failed return can follow a successful paste. Report it without offering a bulk retry.
+        let receipt = request.receipt(&results);
+        if request.broadcast {
+            let notice = if !receipt.unknown.is_empty() || !receipt.skipped.is_empty() {
+                Notification::warning(format!("{}\n请核对终端，未自动重发", receipt.details()))
+            } else {
+                Notification::success(receipt.details())
+            };
+            window.push_notification(notice.title(receipt.summary()), cx);
+        } else if !receipt.unknown.is_empty() {
+            window.push_notification(Notification::error("写入结果未知，请检查目标会话后再操作"), cx);
         }
-        // Do not offer to retry a partial fan-out: a failed return can follow a successful paste.
-        if !failed.is_empty() {
-            window.push_notification(
-                Notification::error(format!("发送失败：{}；请检查目标会话后再操作", failed.join("、"))),
-                cx,
-            );
-        }
-        if sent > 0 && request.clear_input {
+        if !receipt.written.is_empty() && request.clear_input {
             self.broadcast_bar.update(cx, |b, cx| b.clear(window, cx));
         }
         if !request.broadcast

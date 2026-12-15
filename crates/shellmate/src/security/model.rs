@@ -1,5 +1,8 @@
 //! Settings and dialog policy without gpui.
 use shellmate_store::{Backend, SecurityStatus};
+#[cfg(windows)]
+pub const RESET_WARNING: &str = "将永久删除凭据库中保存的全部主机密码、私钥口令和其他凭据。主机、分组、快捷命令和转发规则保留。没有恢复方式，此操作无法撤销。";
+#[cfg(not(windows))]
 pub const RESET_WARNING: &str = "将永久删除凭据库中保存的全部主机密码、私钥口令和其他凭据，以及 Touch ID 设备密钥。主机、分组、快捷命令和转发规则保留。没有恢复方式，此操作无法撤销。";
 pub const TOUCH_TRADEOFF: &str = "Touch ID 会在本机登录钥匙串中保存解锁密钥。读取前由 Shellmate 验证指纹；拥有钥匙串访问权限的其他程序可能读取该密钥。";
 pub struct SettingsModel {

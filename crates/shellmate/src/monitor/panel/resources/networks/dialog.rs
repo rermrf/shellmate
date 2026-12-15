@@ -1,6 +1,7 @@
+use crate::ui::Checkbox;
 use super::*;
 use crate::dialogs::{self, DialogBody, Notice, Tone};
-use gpui::{App, Render, component::checkbox::Checkbox};
+use gpui::{App, Render};
 use shellmate_monitor::docker::resources::NetworkCreate;
 
 type CreateSubmit = Box<dyn Fn(NetworkCreate, &mut App) -> Result<(), String>>;
@@ -234,7 +235,7 @@ impl Render for CreateNetwork {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = dialogs::palette(cx);
         dialogs::stack()
-            .child(dialogs::field("网络名称", &p, Input::new(&self.name)))
+            .child(dialogs::field("网络名称", &p, crate::ui::field_input(&self.name, crate::ui::Surface::Card, false)))
             .child(
                 div()
                     .flex()
@@ -259,8 +260,8 @@ impl Render for CreateNetwork {
                     ),
             )
             .when(self.advanced, |d| {
-                d.child(dialogs::field("IPv4 子网", &p, Input::new(&self.subnet)))
-                    .child(dialogs::field("网关", &p, Input::new(&self.gateway)))
+                d.child(dialogs::field("IPv4 子网", &p, crate::ui::field_input(&self.subnet, crate::ui::Surface::Card, true)))
+                    .child(dialogs::field("网关", &p, crate::ui::field_input(&self.gateway, crate::ui::Surface::Card, true)))
                     .child(
                         Checkbox::new("network-internal")
                             .label("仅内部通信")
@@ -324,7 +325,7 @@ impl Render for ConnectNetwork {
             .filter(|(id, name)| format!("{id} {name}").to_lowercase().contains(&query))
             .collect::<Vec<_>>();
         dialogs::stack()
-            .child(Input::new(&self.query))
+            .child(crate::ui::search_input(&self.query, crate::ui::Surface::Card))
             .child(
                 div()
                     .id("network-candidates")

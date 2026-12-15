@@ -8,6 +8,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 #[derive(Default)]
 pub(super) struct Draft {
     pub images: Vec<Attachment>,
+    expanded: bool,
     pub loading: bool,
     pub error: Option<String>,
 }
@@ -69,6 +70,7 @@ impl Drawer {
         let key = self.media_key();
         let draft = self.state.media.entry(key).or_default();
         draft.error = None;
+        draft.expanded = false;
         std::mem::take(&mut draft.images)
     }
     pub(super) fn validate_draft_images(&mut self, cx: &mut Context<Self>) -> bool {
@@ -112,7 +114,9 @@ impl Drawer {
     }
     pub(super) fn restore_images(&mut self, images: Vec<Attachment>) {
         let key = self.media_key();
-        self.state.media.entry(key).or_default().images = images;
+        let draft = self.state.media.entry(key).or_default();
+        draft.images = images;
+        draft.expanded = false;
     }
     fn import_images(&mut self, sources: Vec<Source>, cx: &mut Context<Self>) {
         if sources.is_empty() {
@@ -260,8 +264,26 @@ impl Drawer {
             return None;
         }
         let p = cx.palette().clone();
+        let fold = !draft.images.is_empty() && (draft.images.len() > 2 || !self.state.active_steps.is_empty()
+            || self.state.queue_expanded || self.state.task_center.open);
+        let expanded = !fold || draft.expanded;
+        let mut content = div().flex().flex_col().gap(px(4.));
+        if fold {
+            let scope = key.clone();
+            content = content.child(div().id("composer-images-toggle").flex().items_center().gap(px(5.))
+                .rounded(px(8.)).px(px(5.)).h(px(24.)).cursor_pointer().hover(|d|d.bg(p.card2))
+                .text_color(p.tx2).text_size(px(11.5)).child(crate::icons::group_chevron(expanded))
+                .child(format!("已添加 {} 张图片", draft.images.len()))
+                .child(div().flex_1()).child(div().text_color(p.acc).child(if expanded {"收起"} else {"查看"}))
+                .on_click(cx.listener(move |s,_,_,cx| {
+                    if let Some(draft) = s.state.media.get_mut(&scope) {
+                        draft.expanded = !draft.expanded;
+                        cx.notify();
+                    }
+                })));
+        }
         let mut row = div().flex().flex_wrap().gap(px(6.));
-        for (index, a) in draft.images.iter().enumerate() {
+        for (index, a) in draft.images.iter().enumerate().filter(|_|expanded) {
             let key = key.clone();
             let a = a.clone();
             row = row.child(
@@ -277,7 +299,7 @@ impl Drawer {
                     .child(
                         Button::new(SharedString::from(format!("remove-image-{index}")))
                             .ghost()
-                            .label("×")
+                            .icon(crate::ui::close_icon(13.)).accessibility_label("移除图片")
                             .size(px(20.))
                             .p_0()
                             .rounded(px(8.))
@@ -304,7 +326,7 @@ impl Drawer {
                     ),
             );
         }
-        let mut content = div().flex().flex_col().gap(px(4.)).child(row);
+        if expanded { content = content.child(row); }
         if draft.loading {
             content = content.child(
                 div()

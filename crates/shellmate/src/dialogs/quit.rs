@@ -1,7 +1,8 @@
+use crate::ui::Checkbox;
 use super::{DialogBody, Notice, Tone, actions, button, hint, notice, palette, stack};
 use crate::workspace::Workspace;
 use crate::workspace::close_guard::CloseImpact;
-use gpui::{App, Context, WeakEntity, Window, component::checkbox::Checkbox, prelude::*};
+use gpui::{App, Context, WeakEntity, Window, prelude::*};
 use shellmate_store::Preference;
 
 /// Said when quitting, and when an update restarts the app, while the next launch restores the session.

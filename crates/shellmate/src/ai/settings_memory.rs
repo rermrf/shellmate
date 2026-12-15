@@ -46,7 +46,7 @@ impl AiSettings {
                 cx,
             ))
             .child(settings_row(
-                "在 Finder 中打开",
+                if crate::theme::windows_chrome() { "在文件资源管理器中打开" } else { "在 Finder 中打开" },
                 "查看本机保存的记忆文件",
                 crate::dialogs::button("ai-memory-folder", "打开", crate::dialogs::Tone::Plain, true)
                     .on_click(cx.listener(|s, _, _, cx| {
@@ -72,12 +72,7 @@ impl AiSettings {
             .child(settings_row(
                 "清除所有记忆",
                 "删除所有全局、主机说明和记忆笔记，保留对话记录",
-                crate::dialogs::button(
-                    "ai-memory-clear",
-                    "清除所有记忆",
-                    crate::dialogs::Tone::Danger,
-                    true,
-                )
+                crate::dialogs::destructive("ai-memory-clear", "清除所有记忆", true, cx)
                 .on_click(cx.listener(|s, _, w, cx| s.clear_memory(w, cx))),
                 cx,
             ));

@@ -10,7 +10,7 @@ fn edit_target_prefers_inputs_and_never_dispatches_twice() {
 }
 
 #[test]
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(windows)))]
 fn menu_tree_order_separators_and_shortcuts() {
     let mut keymap = gpui::Keymap::new(global_bindings());
     keymap.add_bindings(workspace::bindings());
@@ -79,8 +79,8 @@ fn keymap_has_unique_globals_and_preserves_focused_shortcuts() {
     assert!(keymap.bindings_for_input(&[Keystroke::parse("ctrl-r").unwrap()], &contexts).0.is_empty());
     let mut wrong_order = Keymap::new(terminal::bindings());
     wrong_order.add_bindings(global_bindings());
-    assert!(wrong_order.bindings_for_input(&[Keystroke::parse("cmd-c").unwrap()], &contexts).0[0].action().partial_eq(&EditCopy));
-    keymap.add_bindings([KeyBinding::new(shellmate_core::platform::shortcut("cmd-h"), ShowAll, None)]);
+    assert!(wrong_order.bindings_for_input(&[Keystroke::parse(shellmate_core::platform::terminal_shortcut("cmd-c")).unwrap()], &contexts).0[0].action().partial_eq(&EditCopy));
+    keymap.add_bindings([KeyBinding::new(shellmate_core::platform::terminal_shortcut("cmd-m"), ShowAll, None)]);
     assert!(dump::audit_keymap(&keymap).unwrap_err().contains("duplicate global"));
 }
 

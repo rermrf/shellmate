@@ -10,9 +10,8 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use gpui::assets::IconName as Lucide;
-use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::input::{Input, InputState};
-use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui::component::input::InputState;
+use gpui::component::menu::DropdownMenu as _;
 use gpui::component::tooltip::Tooltip;
 use gpui::component::Icon;
 use gpui::prelude::*;
@@ -24,7 +23,7 @@ use shellmate_core::{Host, HostBook, HostFilter, HostId, HostSection, minutes_si
 
 use crate::theme::{ActivePalette, Palette};
 use crate::icons::AppIcon;
-use crate::ui::{card_shadow, dot, item_shadow, kbd, segmented, window_drag_area, SegmentItem};
+use crate::ui::{card_shadow, dot, item_shadow, kbd, window_drag_area, SegmentItem};
 
 pub const SIDEBAR_WIDTH: f32 = 284.;
 
@@ -74,6 +73,12 @@ pub enum Active {
 pub enum SidebarEvent {
     OpenLocal,
     Connect(HostId),
+    NewPersistent(HostId),
+    NamePersistent(HostId, crate::persistent::PersistentTerminal),
+    CheckPersistent(HostId, crate::persistent::PersistentTerminal),
+    ForgetPersistent(HostId, crate::persistent::PersistentTerminal),
+    ResumePersistent(HostId, crate::persistent::PersistentTerminal),
+    ReviewEndPersistent(HostId, crate::persistent::PersistentTerminal),
     /// A click on a host of the rail that has a tab: show it.
     ActivateHost(HostId),
     /// 搜索主机 on the rail: show the sidebar and put the cursor in its search field.
@@ -92,6 +97,7 @@ pub enum SidebarEvent {
 
 pub struct Sidebar {
     book: Rc<HostBook>,
+    store: shellmate_store::SharedStore,
     search: Entity<InputState>,
     filter: HostFilter,
     collapsed: HashSet<String>,
@@ -120,11 +126,12 @@ fn unix_now() -> i64 {
 }
 
 impl Sidebar {
-    pub fn new(book: Rc<HostBook>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(book: Rc<HostBook>, store: shellmate_store::SharedStore, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索名称、地址"));
         let subscriptions = vec![cx.observe(&search, |_, _, cx| cx.notify())];
         Self {
             book,
+            store,
             search,
             filter: HostFilter::All,
             collapsed: HashSet::new(),
@@ -215,23 +222,24 @@ impl Sidebar {
                 .child(icon.icon().text_color(p.tx2))
                 .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
         };
-        let top = window_drag_area(div().id("sidebar-drag"))
-            .h(px(54.))
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(px(4.))
-            .pr(px(5.))
-            .child(
-                icon_button("toggle-sidebar", AppIcon::Sidebar, if cfg!(windows) { "隐藏侧栏 Ctrl+Shift+S" } else { "隐藏侧栏 ⌃⌘S" })
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleSidebar))),
-            )
-            .child(
-                icon_button("new-host", AppIcon::Plus, "新建主机")
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewHost))),
-            );
-
+        let windows = crate::theme::windows_chrome();
         let host_count = self.book.hosts.len();
+        let summary = format!("{host_count} 台 · {} 个会话", self.session_count);
+        let top = div().id("sidebar-drag").map(|d| if windows { d } else { window_drag_area(d) })
+            .h(px(if windows { super::workspace::caption::HEIGHT } else { 54. }))
+            .flex().items_center().justify_end().gap(px(4.)).pr(px(5.))
+            .when(windows, |d| d.child(window_drag_area(div().id("host-heading"))
+                .h_full().flex_1().min_w_0().flex().items_center().pl(px(6.))
+                .text_size(px(23.)).line_height(px(30.)).font_weight(FontWeight::BOLD).text_color(p.tx).child("主机")))
+            .child(icon_button("toggle-sidebar", AppIcon::Sidebar, if windows { "隐藏侧栏 Ctrl+Shift+S" } else { "隐藏侧栏 ⌃⌘S" })
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ToggleSidebar))))
+            .child(icon_button("new-host", AppIcon::Plus, if windows { "新建主机 Ctrl+Shift+N" } else { "新建主机" })
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::NewHost))));
+        if windows {
+            return div().h(px(84.)).flex_none().child(top)
+                .child(window_drag_area(div().id("host-summary")).pl(px(6.)).text_color(p.tx2)
+                    .text_size(px(12.)).line_height(px(17.)).child(summary));
+        }
         div().h(px(124.)).flex_none()
             .child(top)
             .child(
@@ -245,26 +253,18 @@ impl Sidebar {
                             .mt(px(3.)).relative().left(px(-2.)).line_height(px(15.))
                             .text_size(px(12.))
                             .text_color(p.tx2)
-                            .child(format!("{host_count} 台 · {} 个会话", self.session_count)),
+                            .child(summary),
                     ),
             )
     }
 
     fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = cx.palette().clone();
-        div()
-            .flex()
-            .items_center()
-            .h(px(38.))
-            .px(px(12.))
-            .gap(px(8.))
-            .rounded(px(12.))
-            .bg(p.card)
-            .shadow(card_shadow(&p))
-            .child(AppIcon::Search.icon().text_color(p.tx3))
-            .child(div().flex_1().min_w_0().child(Input::new(&self.search).appearance(false).cleanable(true).p_0().h(px(18.)).text_size(px(13.)).line_height(px(18.)).relative().top(px(-1.)).left(px(2.5))))
-            .child(div().id("sidebar-palette").cursor_pointer().child(kbd(if cfg!(windows) { "Ctrl+Shift+K" } else { "⌘K" },cx)).on_click(cx.listener(|_,_,_,cx|cx.emit(SidebarEvent::SearchHosts))))
-
+        let shortcut = if crate::theme::windows_chrome() { "Ctrl+Shift+K" } else { "⌘K" };
+        crate::ui::search_input(&self.search, crate::ui::Surface::Window).primary(
+            div().id("sidebar-palette").flex_none().cursor_pointer().child(kbd(shortcut, cx))
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::SearchHosts))),
+        )
     }
 
     fn render_filter(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -273,7 +273,7 @@ impl Sidebar {
             .map(|f| SegmentItem::new(f.label(), *f == self.filter))
             .collect();
         let this = cx.entity().downgrade();
-        segmented(
+        crate::ui::Segments::Equal.render(
             "host-filter",
             items,
             move |i, _, cx| {
@@ -321,7 +321,7 @@ impl Sidebar {
                     .child(div().text_size(px(13.5)).line_height(px(19.)).font_weight(FontWeight::SEMIBOLD).text_color(p.tx).child("本机终端"))
                     .child(div().text_size(px(11.5)).line_height(px(13.)).mt(px(1.)).text_color(p.tx2).truncate().child(self.local_summary.clone())),
             )
-            .child(kbd(if cfg!(windows) { "Ctrl+Shift+T" } else { "⌘T" }, cx))
+            .child(kbd(if crate::theme::windows_chrome() { "Ctrl+Shift+T" } else { "⌘T" }, cx))
             .on_click(cx.listener(|this, _, _, cx| {
                 this.selected = Some("local".into());
                 cx.emit(SidebarEvent::OpenLocal);
@@ -385,12 +385,14 @@ impl Sidebar {
 
         let avatar = host_avatar(host, tone, live, Avatar { size: 32., radius: 10., dot: 12. }, p);
 
+        let room = 185. - if selected { if live.is_some() { 34. } else { 84. } } else { 0. }
+            - host.badge().map_or(0., |b| crate::tabs::chip_estimate(b) + 12.);
         let name_line = div().min_w_0()
             .flex()
             .items_center()
             .gap(px(5.))
             .child(
-                crate::ui::ellipsis(SharedString::from(format!("host-title-{}",host.id)),host.name.clone())
+                crate::ui::identity(SharedString::from(format!("host-title-{}",host.id)), &host.name, (room - if host.favorite { 16. } else { 0. }).max(48.), 13.5)
                     .text_size(px(13.5)).line_height(px(16.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(p.tx),
@@ -415,7 +417,7 @@ impl Sidebar {
                     .flex_1()
                     .min_w_0()
                     .child(name_line)
-                    .child(crate::ui::ellipsis(SharedString::from(format!("host-address-{}",host.id)),sub).mt(px(1.)).text_size(px(11.5)).line_height(px(13.)).text_color(p.tx2)),
+                    .child(crate::ui::identity(SharedString::from(format!("host-address-{}",host.id)), &sub, room.max(48.), 11.5).mt(px(1.)).text_size(px(11.5)).line_height(px(13.)).text_color(p.tx2)),
             )
             .children(host.badge().map(|b| {
                 div()
@@ -453,23 +455,46 @@ impl Sidebar {
             .children(selected.then(|| {
                 let sidebar = cx.entity().downgrade();
                 let host_id = host.id.clone();
-                Button::new(SharedString::from(format!("menu-{}", host.id)))
-                    .ghost()
-                    .compact().w(px(24.)).h(px(24.)).bg(p.card2).rounded(px(7.))
-                    .label("⋯").text_size(px(13.)).line_height(px(13.)).font_weight(FontWeight::NORMAL).text_color(p.tx2)
-                    .tooltip("更多")
-                    .dropdown_menu(move |menu, _, _| {
-                        let item = |label: &'static str, icon: Lucide, event: fn(HostId) -> SidebarEvent| {
+                let persistent_host = (crate::theme::windows_chrome() && host.protocol == shellmate_core::Protocol::Ssh).then(|| host.clone());
+                let store = self.store.clone();
+                crate::ui::more_button(SharedString::from(format!("menu-{}", host.id)))
+                    .bg(p.card2).text_color(p.tx2)
+                    .dropdown_menu(move |menu, window, cx| {
+                        let item = |label: &'static str, icon: Icon, event: fn(HostId) -> SidebarEvent| {
                             let (sidebar, host_id) = (sidebar.clone(), host_id.clone());
-                            PopupMenuItem::new(label).icon(Icon::new(icon)).on_click(move |_, _, cx| {
+                            crate::ui::menu::option(label).icon(icon).on_click(move |_, _, cx| {
                                 sidebar.update(cx, |_, cx| cx.emit(event(host_id.clone()))).ok();
                             })
                         };
-                        menu.item(item("连接", Lucide::Play, SidebarEvent::Connect))
-                            .item(item("编辑", Lucide::Pencil, SidebarEvent::EditHost))
-                            .item(item("复制为新主机", Lucide::Copy, SidebarEvent::DuplicateHost))
+                        let mut menu = crate::ui::menu::options(menu).item(item("连接", Icon::new(Lucide::Play), SidebarEvent::Connect));
+                        if let Some(host) = &persistent_host {
+                            menu = menu.item(item("打开持久终端", AppIcon::LocalTerminal.at(15.), SidebarEvent::NewPersistent));
+                            match crate::persistent::PersistentTerminal::list(&store.borrow(), host, &crate::connect::default_user()) {
+                                Ok(entries) => for entry in entries {
+                                    let sidebar = sidebar.clone();
+                                    let id = host_id.clone();
+                                    menu = menu.submenu(entry.label(), window, cx, move |menu,_,_| {
+                                        let action = |label: &'static str, event: fn(HostId, crate::persistent::PersistentTerminal) -> SidebarEvent| {
+                                            let (sidebar,id,entry) = (sidebar.clone(),id.clone(),entry.clone());
+                                            crate::ui::menu::option(label).on_click(move |_,_,cx| {
+                                                sidebar.update(cx, |_,cx|cx.emit(event(id.clone(),entry.clone()))).ok();
+                                            })
+                                        };
+                                        menu.item(crate::ui::menu::option(entry.last_seen()).disabled(true))
+                                            .item(action("继续终端", SidebarEvent::ResumePersistent))
+                                            .item(action("重命名…", SidebarEvent::NamePersistent))
+                                            .item(action("检查状态", SidebarEvent::CheckPersistent))
+                                            .item(action("移除本地记录…", SidebarEvent::ForgetPersistent))
+                                            .separator().item(action("接回并结束…", SidebarEvent::ReviewEndPersistent))
+                                    });
+                                },
+                                Err(error) => log::error!("读取持久终端列表失败：{error}"),
+                            }
+                        }
+                        menu.item(item("编辑", Icon::new(Lucide::Pencil), SidebarEvent::EditHost))
+                            .item(item("复制为新主机", Icon::new(Lucide::Copy), SidebarEvent::DuplicateHost))
                             .separator()
-                            .item(item("删除", Lucide::Trash, SidebarEvent::DeleteHost))
+                            .item(item("删除", Icon::new(Lucide::Trash), SidebarEvent::DeleteHost))
                     })
             }))
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
@@ -555,7 +580,7 @@ impl Sidebar {
             .rounded(px(14.))
             .when(!self.shared_footer(), |card| card.bg(p.card).shadow(card_shadow(&p)))
             .child(dot(if crate::prototype_fixture(){p.ok}else{p.tx3}, 8.))
-            .child(div().flex_1().text_size(px(12.)).line_height(px(15.)).font_weight(FontWeight::NORMAL).text_color(p.tx2).child(if crate::prototype_fixture(){"已同步 · WebDAV · 2 分钟前"}else{SYNC_STATUS}))
+            .child(div().flex_1().text_size(px(12.)).line_height(px(15.)).font_weight(FontWeight::NORMAL).text_color(p.tx2).child(SYNC_STATUS))
             .child(
                 div()
                     .id("settings")
@@ -567,7 +592,7 @@ impl Sidebar {
                     .cursor_pointer().hover(|d|d.bg(p.card2))
                     .on_click(cx.listener(|_,_,_,cx|cx.emit(SidebarEvent::Settings)))
                     .child(AppIcon::Settings.icon().text_color(p.tx2))
-                    .tooltip(|window, cx| Tooltip::new("设置").build(window, cx)),
+                    .tooltip(|window, cx| Tooltip::new(if crate::theme::windows_chrome() { "设置 Ctrl+Shift+," } else { "设置" }).build(window, cx)),
             )
     }
 }
@@ -653,7 +678,7 @@ impl Sidebar {
             .pl(px(12.))
             .pr(px(12.))
             .pb(px(12.))
-            .child(div().flex_1().min_h_0().flex().flex_col().relative().top(px(-1.))
+            .child(div().flex_1().min_h_0().flex().flex_col().relative().when(!crate::theme::windows_chrome(), |d| d.top(px(-1.)))
             .child(self.render_header(cx))
             .child(self.render_search(cx))
             .child(self.render_filter(cx))

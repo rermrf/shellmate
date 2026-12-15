@@ -52,12 +52,21 @@ impl CommandSnapshot{
     }
 }
 /// Tool schemas accept either OS syntax; the resolved target validates its own dialect.
-fn absolute_directory(path:&str)->bool {
+pub(crate) fn absolute_directory(path:&str)->bool {
     path.starts_with('/') || (path.as_bytes().get(1)==Some(&b':') && path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && matches!(path.as_bytes().get(2),Some(b'/'|b'\\'))) || path.starts_with(r"\\")
 }
 #[cfg(test)]
 mod command_snapshot_tests{
     use super::*;
+    #[test]
+    fn absolute_directory_accepts_posix_drive_and_unc_paths() {
+        for path in ["/srv", r"D:\work", "C:/work", r"\\server\share"] {
+            assert!(absolute_directory(path));
+        }
+        for path in ["", "./work", "C:work", r"\work", "9:/work"] {
+            assert!(!absolute_directory(path));
+        }
+    }
     #[test]
     fn snapshots_reach_wire_only_when_the_reference_still_matches_the_question(){
         let text="分析 @执行";

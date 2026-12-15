@@ -7,6 +7,8 @@ use shellmate_store::{CloseWindowWithSessions, Preference, Preferences};
 #[cfg(windows)]
 #[path = "lifecycle/windows_visibility.rs"]
 mod windows_visibility;
+#[cfg(windows)]
+pub(super) use windows_visibility::hwnd;
 
 #[cfg(target_os = "macos")]
 pub(crate) fn native_window(window: &Window) -> Option<objc2::rc::Retained<objc2_app_kit::NSWindow>> {

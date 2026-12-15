@@ -14,6 +14,8 @@ use shellmate_core::Secret;
 /// One SSH server and how to authenticate to it.
 #[derive(Clone, Debug)]
 pub struct SshHost {
+    /// Original host alias, used by the ProxyCommand `%n` token.
+    pub alias: String,
     /// Host name or IP address.
     pub host: String,
     /// TCP port.
@@ -38,8 +40,10 @@ pub struct SshHost {
 impl SshHost {
     /// A host authenticating with the single method `auth`.
     pub fn new(host: impl Into<String>, port: u16, user: impl Into<String>, auth: AuthMethod) -> Self {
+        let host = host.into();
         Self {
-            host: host.into(),
+            alias: host.clone(),
+            host,
             port,
             user: user.into(),
             auth: vec![auth],
@@ -97,6 +101,7 @@ impl SshHost {
             )));
         }
         Ok(Self {
+            alias: host.name.clone(),
             host: host.addr.clone(),
             port: host.port,
             user: host.user.clone().unwrap_or_else(|| default_user.to_string()),
@@ -157,7 +162,8 @@ impl Route {
         let (target, via) = hosts.split_last().ok_or_else(|| SshError::Unsupported("没有可连接的主机".into()))?;
         let mut convert = |host: &Host| SshHost::from_host(host, default_user, secrets(host));
         let via = via.iter().map(&mut convert).collect::<Result<Vec<_>, _>>()?;
-        Ok(Self { via, target: convert(target)?, proxy: if target.protocol == Protocol::Ssh {target.proxy.clone()} else {shellmate_core::ProxyConfig::Direct} })
+        let proxy = shellmate_core::ProxyConfig::for_route(hosts).map_err(SshError::Proxy)?;
+        Ok(Self { via, target: convert(target)?, proxy })
     }
 
     /// Goes through `jump` first (appended after earlier jump hosts).
@@ -202,9 +208,12 @@ pub struct ConnectOptions {
     pub ssh_dir: PathBuf,
     /// ssh-agent socket; `None` reads `SSH_AUTH_SOCK` when the agent is needed.
     pub agent_socket: Option<PathBuf>,
-    /// Limit for establishing each TCP connection (the handshake, which may
-    /// wait for the user, is not covered).
+    /// Limit for system proxy resolution and for each TCP route attempt,
+    /// including its proxy tunnel negotiation.
     pub connect_timeout: Duration,
+    /// Time for a local ProxyCommand to produce its first byte, including
+    /// external login (e.g. Cloudflare Access in the browser).
+    pub proxy_command_timeout: Duration,
     /// Budget for the non-interactive part of a whole attempt (TCP connect, handshake,
     /// authentication, every jump hop, opening the shell); waiting for the user does not count.
     pub connect_watchdog: Duration,
@@ -229,6 +238,7 @@ impl ConnectOptions {
             agent_socket: None,
             default_proxy: shellmate_core::ProxyConfig::Direct,
             connect_timeout: Duration::from_secs(15),
+            proxy_command_timeout: Duration::from_secs(120),
             connect_watchdog: Duration::from_secs(20),
             keepalive_interval: Duration::from_secs(30),
             keepalive_max: 3,

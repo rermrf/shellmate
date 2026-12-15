@@ -4,7 +4,7 @@
 //! passes the home directory for `~` expansion).
 //!
 //! Supported: `Host` blocks with several names (one entry per name), `HostName`,
-//! `User`, `Port`, `IdentityFile`, `ProxyJump` (comma list, `none`), `LocalForward`,
+//! `User`, `Port`, `IdentityFile`, `ProxyCommand`, `ProxyJump` (comma list, `none`), `LocalForward`,
 //! `RemoteForward` and `DynamicForward`; keywords are case-insensitive; `Key Value` and
 //! `Key=Value`; double-quoted values; comments.
 //!
@@ -27,6 +27,7 @@
 //!   are counted in [`SshConfigEntry::skipped_forwards`].
 
 use std::path::{Path, PathBuf};
+use crate::ProxyConfig;
 
 /// Which of the three kinds of forwarding a config line asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,6 +67,8 @@ pub struct SshConfigEntry {
     pub identity_file: Option<PathBuf>,
     /// `ProxyJump` entries in order (`user@host:port` specs or aliases); empty for none.
     pub proxy_jump: Vec<String>,
+    /// Inherit the default, use a raw ProxyCommand, or explicitly disable it with `none`.
+    pub proxy: ProxyConfig,
     /// Every `LocalForward` / `RemoteForward` / `DynamicForward` that applies, in file order.
     pub forwards: Vec<ConfigForward>,
     /// How many forwardings that apply could not be taken over (see the module docs).
@@ -83,7 +86,7 @@ pub struct ParsedConfig {
     pub skipped_patterns: Vec<String>,
     /// Number of `Match` blocks that were skipped.
     pub match_blocks: usize,
-    /// ProxyCommand directives not executed or imported (except `none`).
+    /// Number of aliases that use a ProxyCommand.
     pub proxy_commands: usize,
 }
 
@@ -94,7 +97,7 @@ struct Settings {
     user: Option<String>,
     port: Option<u16>,
     identity_file: Option<PathBuf>,
-    proxy_jump: Option<Vec<String>>,
+    proxies: Vec<ProxyDirective>,
     /// Forwardings add up instead of the first one winning.
     forwards: Vec<ConfigForward>,
     skipped_forwards: usize,
@@ -107,10 +110,38 @@ impl Settings {
         self.user = self.user.take().or_else(|| other.user.clone());
         self.port = self.port.or(other.port);
         self.identity_file = self.identity_file.take().or_else(|| other.identity_file.clone());
-        self.proxy_jump = self.proxy_jump.take().or_else(|| other.proxy_jump.clone());
+        self.proxies.extend_from_slice(&other.proxies);
         self.forwards.extend(other.forwards.iter().cloned());
         self.skipped_forwards += other.skipped_forwards;
     }
+}
+
+#[derive(Clone, Debug)]
+enum ProxyDirective {
+    Jump(Vec<String>),
+    Command(String),
+}
+
+/// The first transport wins. OpenSSH's `ProxyJump none` disables later jump
+/// lists but still permits a ProxyCommand. `ProxyCommand none` disables both.
+fn resolve_proxies(directives: Vec<ProxyDirective>) -> (Vec<String>, ProxyConfig) {
+    let mut jumps_disabled = false;
+    for directive in directives {
+        match directive {
+            ProxyDirective::Command(command) => {
+                let proxy = if command.eq_ignore_ascii_case("none") { ProxyConfig::Direct } else { ProxyConfig::Command { command } };
+                return (Vec::new(), proxy);
+            }
+            ProxyDirective::Jump(jumps) if !jumps_disabled => {
+                if !jumps.is_empty() {
+                    return (jumps, ProxyConfig::Inherit);
+                }
+                jumps_disabled = true;
+            }
+            _ => {}
+        }
+    }
+    (Vec::new(), ProxyConfig::Inherit)
 }
 
 /// A `Host` block (or the global section, whose single pattern is `*`).
@@ -152,7 +183,15 @@ pub fn parse_ssh_config(text: &str, home: Option<&Path>) -> ParsedConfig {
     let mut current = Current::Block(0);
 
     for raw in text.lines() {
-        let Some((keyword, args)) = split_line(raw) else { continue };
+        let Some((keyword, value)) = split_line(raw) else { continue };
+        // OpenSSH passes the remainder verbatim to the proxy process's shell.
+        if keyword.eq_ignore_ascii_case("proxycommand") {
+            if let Current::Block(index) = current && !value.is_empty() {
+                blocks[index].settings.proxies.push(ProxyDirective::Command(value.into()));
+            }
+            continue;
+        }
+        let args = tokenize(value);
         match keyword.to_ascii_lowercase().as_str() {
             "host" => {
                 for pattern in &args {
@@ -181,7 +220,6 @@ pub fn parse_ssh_config(text: &str, home: Option<&Path>) -> ParsedConfig {
                     }
                 }
             }
-            "proxycommand" if !args.first().is_some_and(|v| v.eq_ignore_ascii_case("none")) => { parsed.proxy_commands += 1; }
             key @ ("hostname" | "user" | "port" | "identityfile" | "proxyjump") => {
                 // A jump list may be written with spaces around the commas: take it whole.
                 let value = if key == "proxyjump" { Some(args.join(",")) } else { args.into_iter().next() };
@@ -201,18 +239,21 @@ pub fn parse_ssh_config(text: &str, home: Option<&Path>) -> ParsedConfig {
             for block in blocks.iter().filter(|b| b.applies_to(&alias)) {
                 resolved.fill_from(&block.settings);
             }
+            let (proxy_jump, proxy) = resolve_proxies(resolved.proxies);
             SshConfigEntry {
                 alias,
                 hostname: resolved.hostname,
                 user: resolved.user,
                 port: resolved.port,
                 identity_file: resolved.identity_file,
-                proxy_jump: resolved.proxy_jump.unwrap_or_default(),
+                proxy_jump,
+                proxy,
                 forwards: resolved.forwards,
                 skipped_forwards: resolved.skipped_forwards,
             }
         })
         .collect();
+    parsed.proxy_commands = parsed.entries.iter().filter(|entry| entry.proxy.command().is_some()).count();
     parsed
 }
 
@@ -280,12 +321,12 @@ fn apply_setting(target: &mut Settings, key: &str, value: &str, home: Option<&Pa
         "identityfile" if target.identity_file.is_none() && !value.eq_ignore_ascii_case("none") => {
             target.identity_file = Some(expand_tilde(value, home));
         }
-        "proxyjump" if target.proxy_jump.is_none() => {
-            target.proxy_jump = Some(if value.eq_ignore_ascii_case("none") {
+        "proxyjump" => {
+            target.proxies.push(ProxyDirective::Jump(if value.eq_ignore_ascii_case("none") {
                 Vec::new()
             } else {
                 value.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
-            });
+            }));
         }
         _ => {}
     }
@@ -300,7 +341,7 @@ fn expand_tilde(value: &str, home: Option<&Path>) -> PathBuf {
 }
 
 /// Splits a line into keyword and arguments. Returns `None` for blank lines and comments.
-fn split_line(raw: &str) -> Option<(String, Vec<String>)> {
+fn split_line(raw: &str) -> Option<(&str, &str)> {
     let line = raw.trim_start();
     if line.is_empty() || line.starts_with('#') {
         return None;
@@ -310,7 +351,7 @@ fn split_line(raw: &str) -> Option<(String, Vec<String>)> {
     let (keyword, rest) = line.split_at(end);
     let rest = rest.trim_start();
     let rest = rest.strip_prefix('=').unwrap_or(rest);
-    Some((keyword.to_string(), tokenize(rest)))
+    Some((keyword, rest.trim()))
 }
 
 /// Splits arguments on whitespace; double quotes group words (with `\"` and `\\`
@@ -370,6 +411,7 @@ mod tests {
                 port: Some(2222),
                 identity_file: Some(PathBuf::from("/Users/me/.ssh/web_ed25519")),
                 proxy_jump: vec!["bastion".into()],
+                proxy: ProxyConfig::Inherit,
                 forwards: Vec::new(),
                 skipped_forwards: 0,
             }]
@@ -579,7 +621,26 @@ mod tests {
         );
         assert_eq!(parsed.proxy_commands, 1);
         let a = entry(&parsed, "a");
+        assert_eq!(a.proxy.command(), Some("ssh -W %h:%p x"));
         assert_eq!((a.port, a.user.as_deref()), (Some(2222), Some("u")), "a bad Port does not block a later valid one");
+    }
+
+    #[test]
+    fn proxy_directives_follow_openssh_precedence_and_preserve_the_command_line() {
+        let cmd = r#""/path with spaces/cloudflared" access ssh --hostname '%h'"#;
+        let parsed = parse(&format!(
+            "Host command disabled jump override\nHost disabled\nProxyCommand none\nHost jump\nProxyJump gateway\n\
+             Host override\nProxyJump none\nHost *\nProxyJump other\nProxyCommand {cmd}\n"
+        ));
+        assert_eq!(entry(&parsed, "command").proxy_jump, ["other"]);
+        assert_eq!(entry(&parsed, "disabled").proxy, ProxyConfig::Direct);
+        assert!(entry(&parsed, "disabled").proxy_jump.is_empty());
+        assert_eq!(entry(&parsed, "jump").proxy_jump, ["gateway"]);
+        assert_eq!(entry(&parsed, "override").proxy.command(), Some(cmd));
+        assert_eq!(parsed.proxy_commands, 1);
+
+        let parsed = parse(&format!("Host cf cf2\npRoXyCoMmAnD = {cmd}\nProxyJump other\nMatch all\nProxyCommand ignored\n"));
+        assert!(parsed.entries.iter().all(|e| e.proxy_jump.is_empty() && e.proxy.command() == Some(cmd)));
     }
 
     #[test]

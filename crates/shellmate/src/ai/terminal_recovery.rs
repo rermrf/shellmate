@@ -141,6 +141,7 @@ async fn run(
         router
             .ui
             .send(Ui::TuiApproval {
+                action: super::host::TerminalAction::Open,
                 source,
                 call: ToolCall {
                     service: None,
@@ -161,7 +162,7 @@ async fn run(
             .await
             .map_err(|_| "审批界面已关闭")?;
         match rx.await {
-            Ok(Approval::Approve { command, target })
+            Ok(Approval::Approve { command, target, run_in_background: false })
                 if command == summary && target == Target::Terminal => {}
             Ok(Approval::Deny { .. }) => return Err("用户拒绝了打开终端".into()),
             _ => return Err("审批取消或请求已变化".into()),
@@ -272,6 +273,7 @@ mod tests {
             loop {
                 match rx.recv().await.unwrap() {
                     Ui::TuiApproval {
+                        action: crate::ai::host::TerminalAction::Open,
                         source,
                         call,
                         reply,
@@ -280,6 +282,7 @@ mod tests {
                         assert_eq!(call.cwd.as_deref(), Some(expected.as_str()));
                         reply
                             .send(Approval::Approve {
+                                run_in_background: false,
                                 command: call.command,
                                 target: Target::Terminal,
                             })

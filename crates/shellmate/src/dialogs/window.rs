@@ -1,5 +1,6 @@
+use crate::ui::Checkbox;
 use super::{DialogBody, Notice, Tone, actions, button, hint, notice, palette, stack};
-use gpui::{App, Context, Render, Window, component::checkbox::Checkbox, prelude::*};
+use gpui::{App, Context, Render, Window, prelude::*};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Choice {
@@ -80,7 +81,7 @@ impl Render for WindowCloseDialog {
                     .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
                 button("window-close-move", "移到其他窗口", Tone::Primary, true)
                     .on_click(cx.listener(|this, _, window, cx| this.submit(window, cx))),
-                button("window-close-disconnect", "断开并关闭", Tone::Danger, true).on_click(
+                super::destructive("window-close-disconnect", "断开并关闭", true, cx).on_click(
                     cx.listener(|this, _, window, cx| {
                         if this.choose(Choice::Disconnect, cx) { this.dismiss(window, cx); }
                     }),

@@ -139,13 +139,15 @@ impl Drawer {
                 agent_ui::pill_action(
                     SharedString::from(format!("{key}:open")),
                     "查看对话 →",
-                    agent_ui::ActionTone::Accent,
+                    agent_ui::ActionTone::Quiet,
                     cx,
                 )
+                .px(px(4.)).text_color(p.acc)
                 .on_click(cx.listener(move |s, _, w, cx| s.open_child(&target, w, cx))),
             )
             .child(
-                agent_ui::step_action(SharedString::from(format!("{key}:message")), "追加消息", cx)
+                agent_ui::pill_action(SharedString::from(format!("{key}:message")), "追加消息", agent_ui::ActionTone::Quiet, cx)
+                    .px(px(4.))
                     .on_click(cx.listener(move |s, _, w, cx| {
                         s.open_child(&message, w, cx);
                         s.input.focus_handle(cx).focus(w, cx);
@@ -169,15 +171,12 @@ impl Drawer {
             actions = actions.child(
                 agent_ui::pill_action(
                     SharedString::from(format!("{key}:stop")),
-                    "停止任务",
+                    "停止子任务",
                     agent_ui::ActionTone::Danger,
                     cx,
                 )
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        if let Some(t) = &s.tasks {
-                            t.stop(&id);
-                        }
-                        cx.notify();
+                        s.stop_scoped_task("main", &id, cx);
                     })),
             );
         }

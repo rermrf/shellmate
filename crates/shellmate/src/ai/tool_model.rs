@@ -227,6 +227,65 @@ pub fn command_status(display: Option<&StepDisplay>, result: Option<&LoggedResul
     }
 }
 /// Execution transport success is distinct from observing the requested result.
+/// One interpretation of a process result for the transcript and the task list.
+pub fn task_status(task: &super::tasks::TaskInfo) -> Status {
+    use super::tasks::{Kind, ServiceState, Status as Process};
+    match task.status {
+        Process::Running => Status::Running,
+        Process::Stopped if task.kind == Kind::Agent => Status::Cancelled,
+        Process::Stopped => Status::Stopped,
+        Process::StepLimit => Status::Paused,
+        Process::Exited(_) if task.service == Some(ServiceState::Failed) => Status::Failed,
+        Process::Exited(code) if shellmate_ai::output::successful(&task.command, code) => Status::Completed,
+        Process::Exited(_) | Process::Failed | Process::Disconnected | Process::Busy => Status::Failed,
+    }
+}
+
+pub fn execution_status(
+    task: Option<&super::tasks::TaskInfo>,
+    display: Option<&StepDisplay>,
+    result: Option<&LoggedResult>,
+) -> Status {
+    if let Some(task) = task {
+        return task_status(task);
+    }
+    match command_status(display, result) {
+        Status::Waiting => Status::Unknown,
+        status => status,
+    }
+}
+
+/// Aggregate all steps. Running work must not mask an earlier or later failure.
+#[derive(Default)]
+pub struct FlowResults {
+    failed: usize,
+    running: usize,
+    stopped: usize,
+    unknown: usize,
+}
+impl FlowResults {
+    pub fn include(&mut self, status: Status) {
+        match status {
+            Status::Running => self.running += 1,
+            Status::Failed => self.failed += 1,
+            Status::Stopped | Status::Cancelled => self.stopped += 1,
+            Status::Unknown => self.unknown += 1,
+            _ => {}
+        }
+    }
+    pub fn summary(&self) -> Option<(Status, String)> {
+        let counts = [
+            (Status::Failed, self.failed),
+            (Status::Running, self.running),
+            (Status::Stopped, self.stopped),
+            (Status::Unknown, self.unknown),
+        ];
+        let mut present = counts.into_iter().filter(|(_, n)| *n != 0).peekable();
+        let status = present.peek()?.0;
+        let detail = present.map(|(s, n)| format!("{n} 项{}", s.label())).collect::<Vec<_>>().join(" · ");
+        Some((status, detail))
+    }
+}
 pub fn terminal_status(call:&LoggedCall,result:Option<&LoggedResult>)->Option<(Status,String)>{
     if !matches!(call.name.as_str(),"open_terminal"|"read_terminal"|"terminal_input"|"wait_terminal"){return None;}
     let result = result?;

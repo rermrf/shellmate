@@ -4,10 +4,7 @@ use crate::{
     theme::ActivePalette,
     ui::{Surface, field_input},
 };
-use gpui::component::{
-    input::{InputEvent, InputState},
-    menu::{DropdownMenu as _, PopupMenuItem},
-};
+use gpui::component::input::{InputEvent, InputState};
 use gpui::{App, Context, Entity, EventEmitter, Subscription, Window, div, prelude::*, px};
 use shellmate_core::{ProxyConfig, ProxyEndpoint, ProxyKind};
 
@@ -20,9 +17,11 @@ pub struct ProxyEditor {
     kind: ProxyKind,
     host: Entity<InputState>,
     port: Entity<InputState>,
+    command: Entity<InputState>,
     db: Option<shellmate_store::SharedStore>,
     error: Option<String>,
     saved: bool,
+    baseline: Option<ProxyConfig>,
     _subscriptions: Vec<Subscription>,
 }
 impl EventEmitter<ProxyEvent> for ProxyEditor {}
@@ -33,11 +32,13 @@ impl ProxyEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let (mode, endpoint) = match config {
-            ProxyConfig::Inherit => (0, None),
-            ProxyConfig::Direct => (1, None),
-            ProxyConfig::System => (2, None),
-            ProxyConfig::Custom { endpoint } => (3, Some(endpoint)),
+        let baseline = db.is_some().then(|| config.clone());
+        let (mode, endpoint, command_text) = match config {
+            ProxyConfig::Inherit => (0, None, String::new()),
+            ProxyConfig::Direct => (1, None, String::new()),
+            ProxyConfig::System => (2, None, String::new()),
+            ProxyConfig::Custom { endpoint } => (3, Some(endpoint), String::new()),
+            ProxyConfig::Command { command } => (4, None, command),
         };
         let host = cx.new(|cx| {
             InputState::new(window, cx)
@@ -59,7 +60,10 @@ impl ProxyEditor {
                         .unwrap_or_default(),
                 )
         });
-        let subscriptions = [&host, &port]
+        let command = cx.new(|cx| InputState::new(window, cx)
+            .default_value(command_text)
+            .placeholder("cloudflared access ssh --hostname %h"));
+        let subscriptions = [&host, &port, &command]
             .into_iter()
             .map(|input| {
                 cx.subscribe(
@@ -83,9 +87,11 @@ impl ProxyEditor {
             kind: endpoint.map_or(ProxyKind::Socks5, |e| e.kind),
             host,
             port,
+            command,
             db,
             error: None,
             saved: false,
+            baseline,
             _subscriptions: subscriptions,
         }
     }
@@ -101,13 +107,14 @@ impl ProxyEditor {
         editor
     }
     pub fn inputs(&self) -> Vec<Entity<InputState>> {
-        vec![self.host.clone(), self.port.clone()]
+        vec![self.host.clone(), self.port.clone(), self.command.clone()]
     }
     pub fn value(&self, cx: &App) -> ProxyConfig {
         match self.mode {
             0 => ProxyConfig::Inherit,
             1 => ProxyConfig::Direct,
             2 => ProxyConfig::System,
+            4 => ProxyConfig::Command { command: self.command.read(cx).value().trim().to_string() },
             _ => ProxyConfig::Custom {
                 endpoint: ProxyEndpoint {
                     kind: self.kind,
@@ -136,6 +143,7 @@ impl ProxyEditor {
         };
         let result = db.borrow_mut().set_ssh_proxy(&self.value(cx));
         self.saved = result.is_ok();
+        if self.saved { self.baseline = Some(self.value(cx)); }
         self.error = result.err().map(|e| e.to_string());
         cx.notify();
     }
@@ -143,18 +151,18 @@ impl ProxyEditor {
 impl Render for ProxyEditor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
-        let labels = ["跟随应用设置", "直接连接", "使用系统代理", "指定代理"];
+        let labels = ["跟随应用设置", "直接连接", "使用系统代理", "指定代理", "ProxyCommand"];
         let owner = cx.weak_entity();
         let global = self.db.is_some();
-        let picker = button("proxy-mode", labels[self.mode as usize], Tone::Plain, true)
-            .dropdown_menu(move |mut menu, _, _| {
+        let mode = self.mode;
+        let picker = crate::ui::select("proxy-mode", labels[mode as usize], false, move |mut menu, _, _| {
                 for (index, label) in labels
                     .into_iter()
                     .enumerate()
                     .filter(|(i, _)| !global || *i != 0)
                 {
                     let owner = owner.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, _, cx| {
+                    menu = menu.item(crate::ui::menu::option(label).checked(index == mode as usize).on_click(move |_, _, cx| {
                         owner
                             .update(cx, |s, cx| {
                                 s.mode = index as u8;
@@ -166,11 +174,12 @@ impl Render for ProxyEditor {
                 menu
             });
         let owner = cx.weak_entity();
-        let kind = button("proxy-kind", self.kind.label(), Tone::Plain, true).dropdown_menu(
+        let selected = self.kind;
+        let kind = crate::ui::select("proxy-kind", selected.label(), false,
             move |mut menu, _, _| {
                 for kind in [ProxyKind::Socks5, ProxyKind::HttpConnect] {
                     let owner = owner.clone();
-                    menu = menu.item(PopupMenuItem::new(kind.label()).on_click(move |_, _, cx| {
+                    menu = menu.item(crate::ui::menu::option(kind.label()).checked(kind == selected).on_click(move |_, _, cx| {
                         owner
                             .update(cx, |s, cx| {
                                 s.kind = kind;
@@ -236,8 +245,13 @@ impl Render for ProxyEditor {
                         .text_size(px(12.))
                         .line_height(px(18.))
                         .text_color(p.tx2)
-                        .child("读取环境变量和系统手动代理，遵循绕过列表。PAC／自动发现暂不支持。"),
+                        .child("遵循代理环境变量和绕过列表。macOS 和 Windows 支持系统手动代理、PAC 脚本和自动发现（WPAD）。"),
                 )
+            })
+            .when(self.mode == 4, |d| {
+                d.child(field_input(&self.command, Surface::Card, true))
+                    .child(div().text_size(px(12.)).text_color(p.tx2)
+                        .child("在本机运行命令，通过标准输入和输出连接 SSH。可使用 %h、%p、%r、%n 和 %%。"))
             })
             .when(!global, |d| {
                 d.child(
@@ -259,12 +273,14 @@ impl Render for ProxyEditor {
                             div()
                                 .text_size(px(12.))
                                 .text_color(p.tx2)
-                                .child("保存后用于下一次连接，已连接的终端不受影响。"),
+                                .child(if self.baseline.as_ref().is_some_and(|saved| saved != &self.value(cx)) {
+                                    "有未保存的更改 · 保存后用于下一次连接"
+                                } else { "保存后用于下一次连接，已连接的终端不受影响。" }),
                         )
                         .child(
                             button(
                                 "save-proxy",
-                                if self.saved { "已保存" } else { "保存" },
+                                if self.saved { "代理已保存" } else { "保存代理" },
                                 Tone::Primary,
                                 !self.saved,
                             )
@@ -273,7 +289,7 @@ impl Render for ProxyEditor {
                 )
             })
             .when_some(self.error.clone(), |d, error| {
-                d.child(div().text_size(px(12.)).text_color(p.errs).child(error))
+                d.child(crate::dialogs::notice(crate::dialogs::Notice::Error, error, &p))
             })
     }
 }

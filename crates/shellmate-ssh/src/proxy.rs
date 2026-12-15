@@ -1,9 +1,10 @@
-//! TCP transport selection and proxy handshakes. No fallback after selecting a proxy.
+//! First-hop transport selection, including ordered routes returned by a system PAC.
 mod system;
-use crate::SshError;
+use crate::{ConnectEvent, ConnectOptions, SshError};
 use base64::Engine as _;
 use shellmate_core::{ProxyConfig, ProxyEndpoint, ProxyKind, Secret};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
+use std::time::Duration;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -68,26 +69,102 @@ impl ResolvedProxy {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum SocketRoute {
+    Direct,
+    Proxy(ResolvedProxy),
+}
+
+pub(crate) enum FirstHop {
+    Sockets(Vec<SocketRoute>),
+    Command(String),
+}
+
 pub(crate) async fn resolve(
     config: &ProxyConfig,
     host: &str,
     port: u16,
-) -> Result<Option<ResolvedProxy>, SshError> {
+    timeout: Duration,
+) -> Result<FirstHop, SshError> {
     match config {
-        ProxyConfig::Direct => Ok(None),
+        ProxyConfig::Direct => Ok(FirstHop::Sockets(vec![SocketRoute::Direct])),
+        ProxyConfig::Command { command } => Ok(FirstHop::Command(command.clone())),
         ProxyConfig::Custom { endpoint } => {
             endpoint.validate().map_err(SshError::Proxy)?;
-            Ok(Some(ResolvedProxy::plain(endpoint.clone())))
+            Ok(FirstHop::Sockets(vec![SocketRoute::Proxy(
+                ResolvedProxy::plain(endpoint.clone()),
+            )]))
         }
         ProxyConfig::Inherit => Err(SshError::Proxy("尚未解析默认代理".into())),
-        ProxyConfig::System => {
-            let host = host.to_string();
-            tokio::task::spawn_blocking(move || system::resolve(&host, port))
-                .await
-                .map_err(|_| SshError::Proxy("读取系统代理失败".into()))?
-                .map_err(SshError::Proxy)
-        }
+        ProxyConfig::System => tokio::time::timeout(timeout, system::resolve(host, port))
+            .await
+            .map_err(|_| SshError::ProxyUnavailable("查找系统代理超时".into()))?
+            .map(FirstHop::Sockets),
     }
+}
+
+/// Only transport failures advance to another PAC candidate. The caller begins
+/// SSH key verification and authentication after this function has finished.
+pub(crate) async fn open_socket(
+    routes: &[SocketRoute],
+    host: &str,
+    port: u16,
+    options: &ConnectOptions,
+) -> Result<(TcpStream, Option<SocketAddr>), SshError> {
+    let mut last_error = None;
+    for route in routes {
+        let description = match route {
+            SocketRoute::Proxy(proxy) => Some(proxy.endpoint.label()),
+            SocketRoute::Direct if routes.len() > 1 => Some("DIRECT（直接连接）".into()),
+            SocketRoute::Direct => None,
+        };
+        if let Some(description) = description {
+            options.emit(ConnectEvent::ProxySelected { description });
+        }
+        let attempt = async {
+            match route {
+                SocketRoute::Proxy(proxy) => connect(proxy, host, port).await,
+                SocketRoute::Direct => {
+                    TcpStream::connect((host, port))
+                        .await
+                        .map_err(|err| SshError::Connect {
+                            host: host.into(),
+                            port,
+                            reason: if err.kind() == std::io::ErrorKind::ConnectionRefused {
+                                "连接被拒绝（端口未开放或服务未运行）".into()
+                            } else {
+                                err.to_string()
+                            },
+                        })
+                }
+            }
+        };
+        let error = match tokio::time::timeout(options.connect_timeout, attempt).await {
+            Ok(Ok(stream)) => {
+                let peer = match route {
+                    SocketRoute::Direct => stream.peer_addr().ok(),
+                    SocketRoute::Proxy(_) => None,
+                };
+                let _ = stream.set_nodelay(true);
+                return Ok((stream, peer));
+            }
+            Ok(Err(error @ (SshError::ProxyUnavailable(_) | SshError::Connect { .. }))) => error,
+            Ok(Err(error)) => return Err(error),
+            Err(_) => match route {
+                SocketRoute::Proxy(proxy) => SshError::ProxyUnavailable(format!(
+                    "{}：连接或握手超时",
+                    proxy.endpoint.label()
+                )),
+                SocketRoute::Direct => SshError::ConnectTimeout {
+                    host: host.into(),
+                    port,
+                    secs: options.connect_timeout.as_secs(),
+                },
+            },
+        };
+        last_error = Some(error);
+    }
+    Err(last_error.unwrap_or_else(|| SshError::Proxy("系统没有返回可用的 SSH 代理路线".into())))
 }
 
 pub(crate) async fn connect(
@@ -310,6 +387,48 @@ mod tests {
             port: listener.local_addr().unwrap().port(),
         });
         (listener, proxy)
+    }
+
+    #[tokio::test]
+    async fn pac_tries_direct_only_if_listed_and_the_proxy_is_unavailable() {
+        let options = ConnectOptions::new(
+            std::sync::Arc::new(crate::NoInteraction),
+            std::sync::Arc::new(crate::NoInteraction),
+        );
+        for (status, lists_direct, connects) in
+            [(502, false, false), (407, true, false), (502, true, true)]
+        {
+            let target = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (listener, proxy) = listener(ProxyKind::HttpConnect).await;
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(socket.read_u8().await.unwrap());
+                }
+                socket
+                    .write_all(format!("HTTP/1.1 {status} Error\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
+            });
+            let mut routes = vec![SocketRoute::Proxy(proxy)];
+            if lists_direct {
+                routes.push(SocketRoute::Direct);
+            }
+            let address = target.local_addr().unwrap();
+            let result = open_socket(&routes, "127.0.0.1", address.port(), &options).await;
+            if connects {
+                assert_eq!(result.unwrap().1, Some(address));
+            } else {
+                assert!(result.is_err());
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(50), target.accept())
+                        .await
+                        .is_err()
+                );
+            }
+            server.await.unwrap();
+        }
     }
     #[tokio::test]
     async fn http_connect_preserves_coalesced_ssh_banner_and_formats_ipv6() {

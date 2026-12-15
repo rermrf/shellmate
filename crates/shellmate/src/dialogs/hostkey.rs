@@ -1,7 +1,6 @@
 //! Host key confirmation: first connection to a host, and a key that changed.
 
-use gpui::component::Sizable as _;
-use gpui::component::checkbox::Checkbox;
+use crate::ui::Checkbox;
 use gpui::prelude::*;
 use gpui::{App, Context, FontWeight, IntoElement, Render, Window, div, px};
 use shellmate_core::FingerprintState;
@@ -277,9 +276,9 @@ impl HostKeyDialog {
                             .child(format!("本次提供 · {}",self.request.key.algorithm)))
                         .child(div().text_size(px(12.5)).line_height(px(17.)).font_family(crate::theme::MONO_FONT)
                             .font_weight(FontWeight::BOLD).child(self.request.key.fingerprint.clone()))))
-                .child(div().h(px(18.)).flex_none().flex().items_center().child(
-                    Checkbox::new("hostkey-ack").large().label("我已与服务器管理员确认这次密钥变更")
-                        .text_size(px(13.)).line_height(px(18.)).checked(acknowledged)
+                .child(div().min_h(px(22.)).flex_none().flex().items_center().child(
+                    Checkbox::new("hostkey-ack").label("我已与服务器管理员确认这次密钥变更")
+                        .checked(acknowledged)
                         .on_click(cx.listener(|this,on:&bool,_,cx|{this.acknowledged = *on;cx.notify();}))))
                 .child(div().h(px(42.)).flex_none().flex().gap(px(10.))
                     .child(button("hostkey-replace","更新 known_hosts 并连接",if acknowledged{Tone::Danger}else{Tone::Plain},acknowledged)

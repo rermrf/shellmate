@@ -84,7 +84,13 @@ fn blocked_image() -> ImageSource {
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum CopyFixture { #[default] None, Hovered, Copied }
+pub(crate) enum CopyFixture {
+    #[default]
+    None,
+    #[cfg(debug_assertions)]
+    Hovered,
+    Copied,
+}
 
 pub(super) fn drawer_view(id: ElementId, text: SharedString, selection: gpui::Entity<super::selection_scroll::SelectionScroll>, fixture: CopyFixture, window: &Window, cx: &App) -> TextView {
     render_view(id, text, Some(selection), fixture, window, cx)

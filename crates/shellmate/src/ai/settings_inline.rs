@@ -2,8 +2,9 @@ use super::*;
 pub(super) struct Fields {
     provider: shellmate_ai::Provider,
     follow: bool,
-    model: Entity<InputState>,
-    result: Option<String>,
+    pub(super) model: Entity<InputState>,
+    saved: Option<String>,
+    pub(super) result: Option<String>,
 }
 impl Fields {
     pub fn new(
@@ -16,6 +17,7 @@ impl Fields {
         Self {
             provider: provider.clone(),
             follow: saved.is_none(),
+            saved: saved.clone(),
             model: cx.new(|cx| {
                 InputState::new(w, cx)
                     .default_value(saved.unwrap_or_default())
@@ -39,6 +41,7 @@ impl AiSettings {
             .flatten();
         self.inline.provider = provider;
         self.inline.follow = saved.is_none();
+        self.inline.saved = saved.clone();
         self.inline.result = None;
         self.inline
             .model
@@ -77,6 +80,8 @@ impl AiSettings {
         } else {
             "使用上方服务地址与 API Key，仅替换续写模型".into()
         };
+        let draft = (!self.inline.follow).then(|| self.inline.model.read(cx).value().trim().to_owned());
+        let unsaved = draft != self.inline.saved;
         let card = settings_card(cx)
             .child(settings_row("续写模型", model_hint, choices, cx))
             .when(!self.inline.follow, |d| {
@@ -120,6 +125,7 @@ impl AiSettings {
                         );
                         s.inline.result = Some(match result {
                             Ok(()) => {
+                                s.inline.saved = (!s.inline.follow).then(|| model.trim().to_owned());
                                 s.notify_configuration(cx);
                                 "续写模型已保存".into()
                             }
@@ -140,7 +146,8 @@ impl AiSettings {
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(section_title("终端 AI 续写", &p))
+            .child(div().flex().items_center().justify_between().child(section_title("终端 AI 续写", &p))
+                .when(unsaved, |d| d.child(div().text_size(px(12.)).text_color(p.warn).child("有未保存的更改"))))
             .child(card)
     }
 }

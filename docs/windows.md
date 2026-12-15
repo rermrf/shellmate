@@ -2,6 +2,20 @@
 
 目标是共用 Rust/GPUI 的视图和业务流程，保留 Flyme 12 的浅深主题、卡片、间距和圆角。Windows 使用 Segoe UI 与右侧窗口控制，终端继续使用随包字体。
 
+## Windows 工作区
+
+展开侧栏时，左上角直接显示「主机」、数量、侧栏开关和新建主机按钮。收起后从展开按钮开始排列，不显示应用图标或名称。底部保留设置齿轮，命令面板可用 Ctrl+Shift+K 打开。
+
+设置、会话记录、编辑器与连接表单在小窗口中为标题栏留出空间。终端与 AI 并排时，最小窗口仍保留 288 像素的助手宽度和 384 像素的终端宽度。Windows 本机文件支持 Ctrl 多选、Alt+↑ 返回上级和 Delete 移到回收站。本机详情可定位到文件资源管理器，通过文件属性管理访问权限。远端 SFTP 继续提供 Unix 权限编辑。
+
+最右侧为三个 46 × 52 逻辑像素的系统按钮。相邻的 26 像素分隔区可拖动。广播、AI、快捷命令、主题与可选的更新提示共用 Flyme 圆角工具栏。先为窗口控制和可见标签分配空间，剩余宽度按实测文字宽度展开工具名称。收起时仍可悬停查看名称和状态，AI 的待处理或未读状态以圆点提示。终端底栏的历史和搜索按钮在悬停时显示快捷键，窄窗口可从「更多」打开命令历史。
+
+调试构建中可在 macOS 上预览 Windows 布局。只在原型场景中启用，去掉 `SHELLMATE_PREVIEW_BUSY` 可查看常规状态。此预览使用当前系统字体和窗口后端，Windows 的实际命中、缩放及 Snap 仍需桌面验收。
+
+```sh
+SHELLMATE_PREVIEW_WINDOWS=1 SHELLMATE_PREVIEW_BUSY=1 SHELLMATE_DEMO=proto:stress-main@980x620 cargo run --locked -p shellmate
+```
+
 ## 平台边界
 
 | 能力 | Windows 实现 |
@@ -9,6 +23,7 @@
 | 窗口 | GPUI caption hitbox；系统拖动、最大化、Snap 与关闭事件，保留应用的任务关闭确认 |
 | 托盘 | Windows 原生通知区域图标；左键恢复窗口，右键打开共用会话菜单；Explorer 重启后重新注册 |
 | 启动与目录打开 | 同一用户、登录会话和配置库复用已有实例；`--cwd` 新建指定目录终端；资源管理器右键入口按用户开启 |
+| 持久 SSH | 从已保存的 SSH 主机菜单打开、接回、重命名或检查 tmux 终端。关闭标签保留远端，使用「结束远端…」并确认才会结束对应终端 |
 | 本机终端 | portable-pty 的 ConPTY；优先 PowerShell 7，回退 Windows PowerShell；不传 POSIX `-l`；规范化后的普通本机目录先转换为 Shell 兼容路径，保留特殊路径语义 |
 | Shell 集成 | 正常加载用户 profile，再挂接 prompt / PSReadLine，发送 OSC 7、133；不替换用户历史路径或上下键 |
 | 后台命令 | PowerShell / cmd / POSIX 分别生成参数；Windows suspended spawn → Job Object → resume，取消时结束整个任务树 |
@@ -81,7 +96,7 @@
 - Windows 托盘测试使用真实 Win32 接收窗口与菜单，模拟 Shell 注册失败、版本协商失败和 Explorer 重启，验证恢复消息、重试、鼠标/键盘回调、负坐标、菜单文字和资源释放；共享关闭策略测试覆盖托盘不可用时保留恢复入口。
 - Windows 原生 Docker CLI 替身测试覆盖中文/空格/单引号路径、参数完整性、列表/统计/日志/操作、故障恢复、context 隔离、后台无控制台窗口、进程树退出及 PowerShell 5.1/7 交互命令；真实 Docker Desktop 与容器交互仍需 Windows 实机验收。
 - 对 `x86_64-pc-windows-msvc` 运行全工作区、全部 target 的交叉类型检查和 Clippy。
-- 本地交叉类型检查没有链接 Windows 可执行程序，GPUI 的资源编译步骤需要 Windows SDK 资源编译器；真实资源、HLSL 着色器编译与最终链接由 Windows 工作流执行。
+- 交叉类型检查只检查编译。本地 x64 预览包使用嵌入的 HLSL 源码在运行时编译，便于脱离构建机使用。正式版本在 Windows 工作流中使用原版 GPUI、Windows SDK 和预编译着色器构建。两种构建的运行验证需分别记录。
 - Windows 工作流运行共享库测试，以及本机监控可见性与进程身份校验、真实 TCP/UDP 双栈端口采集、端口与服务页生命周期、临时 SCM 服务的启动／重启／停止及清理、ConPTY / PowerShell 目录与完成标记、后台输出退出码、取消与路径测试，生成带项目图标的便携包。
 - 使用真实 Windows 桌面完成最终视觉验收：浅/深主题，100%/150%/200% DPI，最大化/恢复/Snap，多窗口标签拖动，托盘隐藏/恢复与 Explorer 重启、退出确认，中文 IME，SSH 与本机并用，后台服务停止，重启恢复。交叉检查不能替代这部分验收。
 

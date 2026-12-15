@@ -96,6 +96,7 @@ async fn approval_all_permission_class_combinations() {
                             assert_eq!(redline, class == Class::RedLine);
                             reply
                                 .send(Approval::Approve {
+                                    run_in_background: false,
                                     command,
                                     target: Target::Background,
                                 })
@@ -130,6 +131,7 @@ async fn approval_edit_reclassifies_retargets_and_records_actual_call() {
             Ui::Approval { reply, .. } => {
                 reply
                     .send(Approval::Approve {
+                        run_in_background: true,
                         command: "systemctl reboot".into(),
                         target: Target::Terminal,
                     })
@@ -149,8 +151,38 @@ async fn approval_edit_reclassifies_retargets_and_records_actual_call() {
     let resolved = f.host.resolved_call(&c);
     assert_eq!(resolved.command, "systemctl reboot");
     assert_eq!(resolved.target, Target::Terminal);
+    assert!(resolved.run_in_background);
     assert_eq!(resolved.class, Class::RedLine);
     assert_eq!(*f.calls.lock().unwrap(), [resolved]);
+}
+#[tokio::test]
+async fn approved_wait_mode_is_independent_of_channel_and_services_stay_async() {
+    for target in [Target::Terminal, Target::Background] {
+        for (asynchronous, service) in [(false, false), (true, false), (false, true)] {
+            let f = fixture(PermissionMode::Ask, false);
+            let mut proposed = call(Class::ReadOnly);
+            proposed.run_in_background = !asynchronous;
+            if service {
+                proposed.service = Some(shellmate_ai::agent::ServiceOptions {
+                    ready_pattern: None, startup_timeout_secs: 3,
+                });
+            }
+            let ui = async {
+                let Ui::Approval { reply, call, .. } = f.ui.recv().await.unwrap() else { panic!("approval") };
+                reply.send(Approval::Approve {
+                    command: call.command, target, run_in_background: asynchronous,
+                }).ok().unwrap();
+                let Ui::Running { call, ready, .. } = f.ui.recv().await.unwrap() else { panic!("running") };
+                assert_eq!(call.target, target);
+                assert_eq!(call.run_in_background, asynchronous || service);
+                ready.send(()).unwrap();
+            };
+            let (_, ()) = tokio::join!(f.host.run(proposed.clone()), ui);
+            let resolved = f.host.resolved_call(&proposed);
+            assert_eq!(resolved.run_in_background, asynchronous || service);
+            assert_eq!(*f.calls.lock().unwrap(), [resolved]);
+        }
+    }
 }
 #[tokio::test]
 async fn approval_deny_reason_reaches_outcome_without_execution() {

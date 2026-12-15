@@ -2,6 +2,8 @@
 //! dropping the registry cancels every worker and its process/channel/PTY guard.
 #[path = "agent_tasks.rs"]
 mod agents;
+#[path = "task_overview.rs"]
+pub(super) mod overview;
 #[path = "task_events.rs"]
 mod events;
 use futures::future::BoxFuture;
@@ -66,6 +68,14 @@ pub struct TaskInfo {
     pub background: bool,
 }
 impl TaskInfo {
+    pub fn stop_label(&self) -> &'static str {
+        if self.kind == Kind::Agent { "停止子任务" }
+        else if self.id.starts_with("pty-") { "停止程序" }
+        else { "停止命令" }
+    }
+    pub fn occupies_terminal(&self) -> bool {
+        self.kind == Kind::Command && self.target == Target::Terminal && !self.id.starts_with("pty-")
+    }
     pub fn target_label(&self) -> &'static str {
         if self.id.starts_with("pty-"){return "独立终端";}
         if self.kind == Kind::Agent {
@@ -98,15 +108,13 @@ impl TaskInfo {
     }
 }
 struct Task {
+    wait_expired: bool,
+    purpose: String,
+    elapsed: Option<Duration>,
     info: TaskInfo,
     spool: Spool,
-    cancel: watch::Sender<Option<Stop>>,
+    cancel: watch::Sender<bool>,
     result: Option<watch::Receiver<Option<ToolOutcome>>>,
-}
-#[derive(Clone, Copy)]
-enum Stop {
-    User,
-    Timeout,
 }
 struct State {
     services: BTreeMap<String, Tasks>,
@@ -147,7 +155,7 @@ impl Drop for Inner {
             task.cancel.cancel();
         }
         for task in self.state.get_mut().unwrap().tasks.values() {
-            let _ = task.cancel.send(Some(Stop::User));
+            let _ = task.cancel.send(true);
         }
     }
 }
@@ -177,7 +185,7 @@ impl Tasks {
         self.release_interaction();
         for task in self.0.state.lock().unwrap().tasks.values() {
             if task.info.service.is_none() && task.info.status == Status::Running {
-                let _ = task.cancel.send(Some(Stop::User));
+                let _ = task.cancel.send(true);
             }
         }
     }
@@ -612,7 +620,7 @@ impl Tasks {
         }
         for task in self.0.state.lock().unwrap().tasks.values() {
             if task.info.status == Status::Running {
-                let _ = task.cancel.send(Some(Stop::User));
+                let _ = task.cancel.send(true);
             }
         }
     }
@@ -650,7 +658,7 @@ impl Tasks {
         let Some(task) = id.parse::<u64>().ok().and_then(|n| state.tasks.get(&n)) else {
             return false;
         };
-        task.info.status == Status::Running && task.cancel.send(Some(Stop::User)).is_ok()
+        task.info.status == Status::Running && task.cancel.send(true).is_ok()
     }
     pub async fn local_tool(&self, tool: LocalTool, limits: ExecLimits) -> LocalResult {
         let tool=match tool{LocalTool::StopTask{id}=>LocalTool::StopTask{id:self.canonical_task_id(&id)},other=>other};
@@ -745,7 +753,7 @@ impl Tasks {
                 };
                 let running = result.is_some();
                 if let Some(mut result) = result {
-                    let _ = cancel.send(Some(Stop::User));
+                    let _ = cancel.send(true);
                     wait_result(&mut result).await;
                 }
                 LocalResult {
@@ -860,7 +868,7 @@ impl Tasks {
                 Some(Err(e)) => return ToolOutcome::Failed(format!("无法保存输出：{e}")),
                 None => return ToolOutcome::Disconnected,
             };
-        let (cancel, mut cancelled) = watch::channel(None);
+        let (cancel, mut cancelled) = watch::channel(false);
         let (result_tx, mut result) = watch::channel(None);
         let started = Instant::now();
         let number = {
@@ -873,6 +881,9 @@ impl Tasks {
             state.tasks.insert(
                 number,
                 Task {
+                    wait_expired: false,
+                    purpose: call.purpose.clone(),
+                    elapsed: None,
                     info: TaskInfo {
                         service: call.service.as_ref().map(|_| ServiceState::Starting),
                         destination: call.destination.clone(),
@@ -904,17 +915,17 @@ impl Tasks {
         let worker_oid = oid.clone();
         let service_spool = spool.clone();
         tokio::spawn(async move {
-            let (raw, stopped) = tokio::select! {
+            let raw = tokio::select! {
                 biased;
-                _ = cancelled.changed() => (None, Some(cancelled.borrow().unwrap_or(Stop::User))),
-                out = future => (Some(out), None),
+                _ = cancelled.changed() => None,
+                out = future => Some(out),
             };
-            let status = match (&raw, stopped) {
-                (_, Some(_)) => Status::Stopped,
-                (Some(ToolOutcome::Disconnected), _) => Status::Disconnected,
-                (Some(ToolOutcome::Busy), _) => Status::Busy,
-                (Some(ToolOutcome::Failed(_)), _) => Status::Failed,
-                (Some(ToolOutcome::Completed(out)), _) => Status::Exited(out.exit_code),
+            let status = match &raw {
+                None => Status::Stopped,
+                Some(ToolOutcome::Disconnected) => Status::Disconnected,
+                Some(ToolOutcome::Busy) => Status::Busy,
+                Some(ToolOutcome::Failed(_)) => Status::Failed,
+                Some(ToolOutcome::Completed(out)) => Status::Exited(out.exit_code),
                 _ => Status::Exited(None),
             };
             let finish = spool.finish();
@@ -947,9 +958,6 @@ impl Tasks {
                     "会话已断开 · 输出 id {worker_oid}\n{}",
                     out.stdout()
                 ));
-            }
-            if let Some(Stop::Timeout) = stopped {
-                out.timed_out = true;
             }
             let error = match &raw {
                 Some(ToolOutcome::Failed(e)) => Some(e.clone()),
@@ -989,39 +997,30 @@ impl Tasks {
             }
             return background(&call, &oid, number, false);
         }
-        tokio::select! {
-            out = wait_result(&mut result) => { guard.detached = true; out }
-            () = self.0.control.urgent() => {
-                let mut state=self.0.state.lock().unwrap();
-                let task=state.tasks.get_mut(&number).unwrap();task.info.background=true;
-                if task.info.status!=Status::Running {
-                    let text=notice(&task.info);
-                    self.0.publish(format!("output:{}",task.info.output_id),task.info.id.clone(),text.clone());
-                    state.notices.push(text);
-                }
-                guard.detached=true;
-                if let Some(out)=result.borrow().clone(){out}else{background(&call,&oid,number,false)}
+        // A wait deadline is independent of the command and the execution channel.
+        // Promotion and completion share a lock so only one side publishes the result.
+        let elapsed = tokio::select! {
+            biased;
+            out = wait_result(&mut result) => { guard.detached = true; return out; }
+            () = self.0.control.urgent() => false,
+            () = tokio::time::sleep(call.timeout) => true,
+        };
+        guard.detached = true;
+        let promoted = {
+            let mut state = self.0.state.lock().unwrap();
+            let task = state.tasks.get_mut(&number).unwrap();
+            if task.info.status == Status::Running {
+                task.info.background = true;
+                task.wait_expired = elapsed;
+                true
+            } else {
+                false
             }
-            () = tokio::time::sleep(call.timeout) => {
-                if shellmate_ai::policy::command_words(&call.command).first().is_some_and(|w| w == "sleep") {
-                    let _ = guard.cancel.send(Some(Stop::Timeout));
-                    let out = wait_result(&mut result).await;
-                    guard.detached = true;
-                    out
-                } else {
-                    // Finish and promotion share the same lock, preventing lost notices.
-                    let mut state = self.0.state.lock().unwrap();
-                    let task = state.tasks.get_mut(&number).unwrap();
-                    task.info.background = true;
-                    if task.info.status != Status::Running {
-                        let notice = notice(&task.info);
-                        self.0.publish(format!("output:{}",task.info.output_id),task.info.id.clone(),notice.clone());
-                        state.notices.push(notice);
-                    }
-                    guard.detached = true;
-                    background(&call, &oid, number, true)
-                }
-            }
+        };
+        if promoted {
+            background(&call, &oid, number, elapsed)
+        } else {
+            wait_result(&mut result).await
         }
     }
 }
@@ -1087,6 +1086,7 @@ fn finish_task(weak: &Weak<Inner>, number: u64, status: Status, _: &ToolOutcome)
         let mut state = inner.state.lock().unwrap();
         let mut service_notice = None;
         if let Some(task) = state.tasks.get_mut(&number) {
+            task.elapsed = Some(task.info.started.elapsed());
             task.info.status = status;
             if task.info.service == Some(ServiceState::Starting) {
                 task.info.service = Some(ServiceState::Failed);
@@ -1120,13 +1120,13 @@ fn finish_task(weak: &Weak<Inner>, number: u64, status: Status, _: &ToolOutcome)
     }
 }
 struct Foreground {
-    cancel: watch::Sender<Option<Stop>>,
+    cancel: watch::Sender<bool>,
     detached: bool,
 }
 impl Drop for Foreground {
     fn drop(&mut self) {
         if !self.detached {
-            let _ = self.cancel.send(Some(Stop::User));
+            let _ = self.cancel.send(true);
         }
     }
 }

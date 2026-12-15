@@ -80,6 +80,7 @@ pub const ZSH_SNIPPET: &str = r#"precmd() { printf '\e]7;file://%s%s\a' "$HOST" 
 /// The right-click menu of a row, as it was opened.
 #[derive(Clone, Debug)]
 pub struct RowMenu {
+    pub cursor: Option<MenuAction>,
     pub name: String,
     pub path: String,
     /// A directory (or a link to one): 打开 enters it.
@@ -122,7 +123,14 @@ struct Demo {
     drag: bool,
 }
 
+pub(super) struct Locator {
+    pub input: Entity<InputState>,
+    pub path: bool,
+    _subscription: Subscription,
+}
+
 pub struct FilesPanel {
+    pub(super) locator: Option<Locator>,
     owner: gpui::AnyWindowHandle,
     pub(super) width: f32,
     pub(super) details_open: bool,
@@ -140,6 +148,7 @@ pub struct FilesPanel {
     pub(super) scroll: UniformListScrollHandle,
     /// The scroll position of the queue card's list.
     pub(super) queue_scroll: ScrollHandle,
+    pub(super) queue_collapsed: bool,
     pub(super) detail_scroll: ScrollHandle,
     pub(super) hint_open: bool,
     /// The connection's transfer queue and what it has in it (shared by all its tabs).
@@ -191,7 +200,7 @@ impl FilesPanel {
         });
         Self {
             owner: window.window_handle(),
-            width:1144., details_open:false,
+            width:1144., details_open:false, locator: None,
             model,
             session: None,
             terminal: terminal.clone(), local_visible: false, cwd_timer: None, copying: false, copy_status: None,
@@ -200,6 +209,7 @@ impl FilesPanel {
             perm_focus: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             queue_scroll: ScrollHandle::new(),
+            queue_collapsed: false,
             detail_scroll: ScrollHandle::new(),
             hint_open: false,
             queue: None,
@@ -355,9 +365,10 @@ impl FilesPanel {
         if let Some(previous) = self.listing_abort.take() {
             previous.abort();
         }
-        if let Some(cached) = session.cached(&request.dir) {
+        if request.cause != super::model::Cause::Typed && let Some(cached) = session.cached(&request.dir) {
             let changed_dir = cached.dir.as_deref() != Some(self.model.cwd());
             self.model.show_cached(&request, (*cached).clone());
+            if changed_dir { self.locator = None; }
             if changed_dir {
                 self.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
             }
@@ -426,7 +437,8 @@ impl FilesPanel {
                         this.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
                     }
                 }
-                if this.model.cwd() != before {
+                if this.model.cwd() != before || (this.model.filter().is_empty() && this.locator.as_ref().is_some_and(|l| !l.path && !l.input.read(cx).value().is_empty())) {
+                    this.locator = None;
                     this.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
                 }
                 if let Some(index) = this.model.take_reveal() {
@@ -526,6 +538,60 @@ impl FilesPanel {
         }
     }
 
+    pub(super) fn locate(&mut self, path: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.model.edit().is_some() { return; }
+        self.menu = None;
+        let initial = if path { self.model.cwd() } else { self.model.filter() }.to_owned();
+        let placeholder = if path { "输入目录路径，跳转后暂停跟随" } else { "按名称筛选当前目录" };
+        let input = cx.new(|cx| InputState::new(w, cx).default_value(initial).placeholder(placeholder));
+        let subscription = cx.subscribe_in(&input, w, move |s, input, event: &InputEvent, w, cx| {
+            match event {
+                InputEvent::Change if !path => {
+                    s.menu = None;
+                    s.model.set_filter(&input.read(cx).value());
+                    s.scroll.scroll_to_item_strict(0, ScrollStrategy::Top);
+                    cx.notify();
+                }
+                InputEvent::PressEnter { .. } => s.accept_locator(w, cx),
+                _ => {}
+            }
+        });
+        input.update(cx, |state, cx| { state.focus(w, cx); state.select_all(w, cx); });
+        self.locator = Some(Locator { input, path, _subscription: subscription });
+        cx.notify();
+    }
+
+    pub(super) fn accept_locator(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(locator) = &self.locator else { return };
+        if locator.path {
+            let value = locator.input.read(cx).value();
+            if self.session.is_none() {
+                self.model.set_banner("目录连接尚未就绪");
+                cx.notify();
+                return;
+            }
+            match self.model.typed_path(&value) {
+                Ok(request) => {
+                    self.end_locator(w, cx);
+                    self.start(Some(request), cx);
+                }
+                Err(message) => { self.model.set_banner(message); cx.notify(); }
+            }
+        } else if self.model.visible_count() > 0 {
+            let first = usize::from(self.model.has_parent());
+            self.select_row(first, w, cx);
+            self.scroll.scroll_to_item(first, ScrollStrategy::Nearest);
+        }
+    }
+
+    pub(super) fn end_locator(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.locator = None;
+        self.model.set_filter("");
+        if let Some(index) = self.model.selected_index() { self.scroll.scroll_to_item(index, ScrollStrategy::Nearest); }
+        w.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     pub(super) fn go_to(&mut self, dir: &str, cx: &mut Context<Self>) {
         let request = self.model.go_to(dir);
         self.start(request, cx);
@@ -607,6 +673,9 @@ impl FilesPanel {
             self.model.cancel_edit();
             window.focus(&self.focus, cx);
             cx.notify();
+        } else if self.locator.is_some() {
+            self.end_locator(window, cx);
+            cx.stop_propagation();
         } else {
             cx.propagate();
         }
@@ -823,6 +892,12 @@ impl FilesPanel {
     pub(super) fn row_action(&mut self, id: ItemId, action: RowAction, cx: &mut Context<Self>) {
         let Some(queue) = self.queue.clone() else { return };
         match action {
+            RowAction::Retry => {
+                if queue.retry_failed(id).is_none() {
+                    self.model.set_banner("传输记录已变化，请检查队列");
+                    cx.notify();
+                }
+            }
             RowAction::Pause => queue.pause(id),
             RowAction::Resume => queue.resume(id),
             RowAction::Handle => cx.emit(FilesEvent::HandleClash(id)),
@@ -845,9 +920,9 @@ impl FilesPanel {
     }
 
     /// 清除已完成.
-    pub(super) fn clear_finished(&mut self) {
+    pub(super) fn clear_completed(&mut self) {
         if let Some(queue) = &self.queue {
-            queue.clear_finished();
+            queue.clear_completed();
         }
     }
 
@@ -857,6 +932,7 @@ impl FilesPanel {
     pub(super) fn open_menu(&mut self, index: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.menu = match self.model.row(index) {
             Some(Row::Entry(entry)) => Some(RowMenu {
+                cursor: None,
                 name: entry.name.clone(),
                 path: entry.path.clone(),
                 opens_dir: entry.opens_as_dir(),
@@ -874,6 +950,15 @@ impl FilesPanel {
         }
     }
 
+    fn step_menu(&mut self, next: bool, cx: &mut Context<Self>) -> bool {
+        let Some(menu) = self.menu.as_ref() else { return false; };
+        let enabled: Vec<_> = self.menu_entries(menu).into_iter().filter(|e| e.enabled).map(|e| e.action).collect();
+        let cursor = crate::ui::menu::navigate(&enabled, menu.cursor, next);
+        if let Some(menu) = &mut self.menu { menu.cursor = cursor; }
+        cx.notify();
+        true
+    }
+
     /// An item of the row menu.
     pub(super) fn menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else { return };
@@ -885,6 +970,7 @@ impl FilesPanel {
             MenuAction::Download => self.begin_download(cx),
             MenuAction::Finder | MenuAction::DefaultApp | MenuAction::CopyPath => self.path_action(action, &menu.path, window, cx),
             MenuAction::Rename => {
+                if self.locator.is_some() { self.end_locator(window, cx); }
                 self.model.start_rename();
             }
             MenuAction::Permissions => {self.details_open=true;window.focus(&self.perm_focus,cx);cx.notify();},
@@ -917,6 +1003,8 @@ impl FilesPanel {
     }
 
     pub fn rebind_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.locator = None;
+        self.model.set_filter("");
         self.owner = window.window_handle();
         self.focus = cx.focus_handle();
         self.perm_focus = cx.focus_handle();
@@ -952,7 +1040,7 @@ impl FilesPanel {
     // ---- actions -----------------------------------------------------------------------------------------
 
     pub(super) fn on_previous(&mut self, _: &FilesPrevious, _: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        if self.step_menu(false, cx) { return; }
         if let Some(index) = self.model.move_selection(-1) {
             self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         }
@@ -960,15 +1048,22 @@ impl FilesPanel {
     }
 
     pub(super) fn on_next(&mut self, _: &FilesNext, _: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+        if self.step_menu(true, cx) { return; }
         if let Some(index) = self.model.move_selection(1) {
             self.scroll.scroll_to_item(index, ScrollStrategy::Nearest);
         }
         cx.notify();
     }
 
-    pub(super) fn on_open(&mut self, _: &FilesOpen, _: &mut Window, cx: &mut Context<Self>) {
-        self.menu = None;
+    pub(super) fn on_open(&mut self, _: &FilesOpen, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.menu.as_ref() {
+            if let Some(action) = menu.cursor
+                && self.menu_entries(menu).iter().any(|e| e.action == action && e.enabled)
+            {
+                self.menu_action(action, window, cx);
+            }
+            return;
+        }
         if let Some(index) = self.model.selected_index() {
             return self.open_row(index, cx);
         }
@@ -983,13 +1078,18 @@ impl FilesPanel {
 
     /// ⌘⌫: the same confirmation as 删除.
     pub(super) fn on_delete(&mut self, _: &FilesDelete, window: &mut Window, cx: &mut Context<Self>) {
+        if self.locator.as_ref().is_some_and(|l| l.input.focus_handle(cx).is_focused(window)) {
+            return;
+        }
         self.ask_delete(window, cx);
     }
 
     /// Esc: closes the menu (a name being edited has its own Esc, [`Self::on_cancel_rename`]).
-    pub(super) fn on_escape(&mut self, _: &FilesEscape, _: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn on_escape(&mut self, _: &FilesEscape, w: &mut Window, cx: &mut Context<Self>) {
         if self.menu.is_some() {
             self.close_menu(cx);
+        } else if self.locator.is_some() {
+            self.end_locator(w, cx);
         } else if self.details_open {
             self.details_open=false;cx.notify();
         } else {
@@ -1178,7 +1278,11 @@ mod tests {
         for key in KEYS {
             assert!(Keystroke::parse(key).is_ok(), "{key}");
         }
-        assert_eq!(KEYS, ["up", "down", "enter", "cmd-up", "cmd-backspace", "escape"]);
+        if cfg!(windows) {
+            assert_eq!(KEYS, ["up", "down", "enter", "alt-up", "delete", "escape"]);
+        } else {
+            assert_eq!(KEYS, ["up", "down", "enter", "cmd-up", "cmd-backspace", "escape"]);
+        }
         assert_eq!(CONTEXT, "FilesPanel");
     }
 

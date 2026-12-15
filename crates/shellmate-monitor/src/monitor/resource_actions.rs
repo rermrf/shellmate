@@ -154,7 +154,6 @@ fn completion(status: Option<u32>, why: String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ContainerRuntime;
     #[test]
     fn disconnected_stream_cannot_claim_success() {
         assert!(!completion(None, String::new()).is_empty());

@@ -109,34 +109,13 @@ impl HostEditor {
     ) -> gpui::AnyElement {
         let weak = cx.entity().downgrade();
         let options = options.iter().map(|v| v.to_string()).collect::<Vec<_>>();
-        let button = Button::new(key)
-            .ghost()
-            .h(px(38.))
-            .w_full()
-            .justify_start()
-            .px(px(12.))
-            .rounded(px(11.))
-            .bg(p.card2)
-            .text_color(p.tx)
-            .text_size(px(13.))
-            .font_weight(FontWeight::NORMAL)
-            .accessibility_label(value.clone())
-            // Button's built-in label lives in a centered inner flex container.
-            // Fill that container so the value starts at the field's 12 px inset.
-            .child(
-                div()
-                    .w_full()
-                    .text_left()
-                    .text_size(px(13.))
-                    .line_height(px(16.))
-                    .child(value),
-            )
-            .dropdown_menu(move |mut menu, _, _| {
+        let selected = value.clone();
+        let button = crate::ui::select(key, value, true, move |mut menu, _, _| {
                 for value in &options {
                     let value = value.clone();
                     let weak = weak.clone();
                     menu =
-                        menu.item(PopupMenuItem::new(value.clone()).on_click(move |_, _, cx| {
+                        menu.item(crate::ui::menu::option(value.clone()).checked(value == selected).on_click(move |_, _, cx| {
                             weak.update(cx, |this, cx| {
                                 match key {
                                     "serial-bits" => {
@@ -190,6 +169,7 @@ impl HostEditor {
     ) -> gpui::AnyElement {
         let weak = cx.entity().downgrade();
         let devices = self.devices.clone();
+        let current = self.addr.read(cx).value().to_string();
         let selected = self
             .devices
             .iter()
@@ -198,7 +178,7 @@ impl HostEditor {
         let picker = Button::new("serial-devices")
             .ghost()
             .compact()
-            .label(format!("{selected}  ▾"))
+            .label(selected.to_owned()).child(crate::ui::chevron()).accessibility_label("选择串口设备")
             .text_size(px(12.))
             .text_color(p.tx2)
             .max_w(px(260.))
@@ -207,7 +187,7 @@ impl HostEditor {
                     let path = device.path.clone();
                     let weak = weak.clone();
                     menu = menu.item(
-                        PopupMenuItem::new(format!("{} · {}", device.path, device.description))
+                        crate::ui::menu::option(format!("{} · {}", device.path, device.description)).checked(device.path == current)
                             .on_click(move |_, w, cx| {
                                 weak.update(cx, |this, cx| {
                                     this.set_text(&this.addr, &path, w, cx);
@@ -219,7 +199,7 @@ impl HostEditor {
                 }
                 let weak = weak.clone();
                 menu.item(
-                    PopupMenuItem::new("刷新设备列表").on_click(move |_, w, cx| {
+                    crate::ui::menu::option("刷新设备列表").on_click(move |_, w, cx| {
                         weak.update(cx, |this, cx| this.scan_devices(w, cx)).ok();
                     }),
                 )
@@ -227,7 +207,7 @@ impl HostEditor {
         let weak = cx.entity().downgrade();
         let bauds = [9600, 115200, 460800, 921600];
         let current = self.baud.read(cx).value().parse::<u32>().unwrap_or(0);
-        let preset = segmented(
+        let preset = crate::ui::Segments::Panels.render(
             "serial-baud-presets",
             bauds
                 .iter()

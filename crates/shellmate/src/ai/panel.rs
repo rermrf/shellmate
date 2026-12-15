@@ -1,3 +1,9 @@
+#[path = "activity_ui.rs"]
+mod activity_ui;
+#[path = "task_center_ui.rs"]
+mod task_center_ui;
+#[path = "drawer_ui.rs"]
+mod drawer_ui;
 #[path = "questions_ui.rs"]
 mod questions_ui;
 #[path = "thinking_ui.rs"]
@@ -42,6 +48,8 @@ mod state;
 mod slash_ui;
 #[path = "context_ui.rs"]
 mod context_ui;
+#[path = "conversation_actions.rs"]
+mod conversation_actions;
 #[path="conversation_picker_ui.rs"]
 mod conversation_picker_ui;
 #[path="inline_references.rs"]
@@ -76,10 +84,10 @@ use gpui::{
 use shellmate_ai::agent::{self, AgentEvent, Capabilities};
 use shellmate_ai::policy::PermissionMode;
 use shellmate_ai::{
-    AiError, CommandCard, Event, ProviderClient, RigClient, Risk, Turn, UserTurn,
+    AiError, CommandCard, Event, ProviderClient, RigClient, Risk, UserTurn,
 };
 #[cfg(debug_assertions)]
-use shellmate_ai::ContextSnapshot;
+use shellmate_ai::{ContextSnapshot, Turn};
 use shellmate_store::{CredentialStore, SharedStore, ai::ConversationSummary};
 #[cfg(debug_assertions)]
 use shellmate_store::ai::SavedConversation;
@@ -103,6 +111,7 @@ pub struct SessionContext {
     pub binding: Option<super::exec::Binding>,
 }
 pub struct Drawer {
+    layout: drawer_ui::DrawerLayout,
     runtime:Option<Arc<conversation_runtime::Runtime>>,
     runtime_revision:u64,
     chooser:bool,
@@ -111,6 +120,7 @@ pub struct Drawer {
     context_bound:bool,
     state: state::ConversationState,
     popup: super::commands::Popup,
+    slash_scroll: ScrollHandle,
     context_focus: FocusHandle,
     compact_queue: Arc<Mutex<Option<Option<String>>>>,
     data_root: std::path::PathBuf,
@@ -127,6 +137,7 @@ pub struct Drawer {
     db: SharedStore,
     credentials: Arc<CredentialStore>,
     input: Entity<TextareaState>,
+    composer_row_limit: usize,
     terminal_search: Entity<InputState>,
     _terminal_search_subscription: Subscription,
     _subscription: Subscription,
@@ -141,6 +152,7 @@ pub struct Drawer {
     abort: Option<tokio::task::AbortHandle>,
     pub history: bool,
     history_rows: Vec<ConversationSummary>,
+    history_failed: bool,
     pub configured: bool,
     pub fixture: bool,
     scroll: ScrollHandle,
@@ -167,7 +179,7 @@ impl Drawer {
                 .auto_grow(1, 8)
                 .soft_wrap(true)
                 .submit_on_enter(true)
-                .placeholder("描述要做的事，例如：找出最占内存的 5 个进程")
+                .placeholder("描述任务，@ 引用终端")
         });
         let subscription = cx.subscribe_in(
             &input,
@@ -206,9 +218,9 @@ impl Drawer {
                 if this
                     .update_in(cx, |s, w, cx| {
                         if s.state.mentions.open()&&!s.input_composing(w,cx){s.refresh_mentions(cx);}
+                        for pane in s.state.output_panes.values(){pane.update(cx,|s,cx|s.tick(cx));}
                         if s.runtime.is_some(){s.sync_runtime(cx);cx.notify();return;}
                         s.checkpoint_timing();
-                        for pane in s.state.output_panes.values(){pane.update(cx,|s,cx|s.tick(cx));}
                         if let Some(tasks)=&s.tasks {
                             if let Some(runtime)=crate::runtime::get(cx){tasks.schedule_completion_retry(&runtime);}
                             for view in tasks.agent_views(){
@@ -239,9 +251,11 @@ impl Drawer {
         })
         .detach();
         Self {
+            layout: drawer_ui::DrawerLayout::new(340.),
             runtime:None,runtime_revision:0,chooser:false,multi_fixture:false,context_bound:false,
             conversation_picker:conversation_picker_ui::Picker::new(cx),
             popup: Default::default(),
+            slash_scroll: ScrollHandle::new(),
             context_focus: cx.focus_handle(),
             compact_queue: Default::default(),
             data_root,
@@ -259,6 +273,7 @@ impl Drawer {
             db,
             credentials,
             input,
+            composer_row_limit: 8,
             terminal_search,
             _terminal_search_subscription: terminal_search_subscription,
             _subscription: subscription,
@@ -273,6 +288,7 @@ impl Drawer {
             abort: None,
             history: false,
             history_rows: vec![],
+            history_failed: false,
             configured,
             fixture: false,
             scroll,
@@ -338,8 +354,9 @@ impl Drawer {
     fn input_changed(&mut self, cx: &mut Context<Self>) {
         self.refresh_mentions(cx);
         if self.state.mentions.open(){cx.notify();return;}
-        if self.state.child_page.selected.is_some(){self.popup.escape();cx.notify();return;}
+        if self.state.child_page.selected.is_some() || self.editing_queue(){self.popup.escape();cx.notify();return;}
         self.popup.changed(&self.input.read(cx).value());
+        if self.popup.open { self.slash_scroll.scroll_to_item(self.popup.selected); }
         if self.popup.open { super::mode_popover::show(super::mode_popover::Kind::Slash,&mut self.permission_menu,&mut self.state.context_popover,&mut self.popup); }
         cx.notify();
     }
@@ -360,6 +377,13 @@ impl Drawer {
     fn send_input(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.validate_draft_images(cx)||!self.validate_composer_targets(cx){return;}
         let text = self.input.read(cx).value().to_string();
+        if self.state.child_page.selected.is_none() && self.composer_has_content(cx) {
+            self.state.close_activity();
+        }
+        if self.editing_queue() {
+            self.update_queue_edit(text, w, cx);
+            return;
+        }
         if !text.trim().is_empty()||!self.draft_images().is_empty(){self.reset_input_history();}
         if let Some(id)=self.state.child_page.selected.clone(){self.state.message_target=Some(id);self.send_to_child(text,false,w,cx);return;}
         if self.state.message_target.is_some(){self.send_to_child(text,false,w,cx);return;}
@@ -370,7 +394,7 @@ impl Drawer {
         if self.state.child_page.selected.is_some(){self.back_to_main(w,cx);}
         if !self.validate_draft_images(cx)||!self.validate_composer_targets(cx){return;}
         if question.trim().is_empty() && self.draft_images().is_empty(){return;}
-        if self.state.editing_message.is_some(){self.queue_message(question,w,cx);return;}
+        if self.editing_queue() { return; }
         if self.runtime.is_none() && !self.fixture && let Some(runtime)=crate::workspace::hub::Hub::ai_services(cx).1.get(&self.state.id){self.attach_runtime(runtime,cx);}
         if let Some(runtime)=self.runtime.clone(){
             let context=self.message_context(runtime.router.context(),cx);runtime.submit_turn(UserTurn::new(&question,context).with_attachments(self.take_images()).sent_now());self.input.update(cx,|i,cx|i.set_value("",w,cx));
@@ -837,6 +861,7 @@ impl Drawer {
         self.popup.escape();
         self.permission_menu = false;
         self.history_rows.clear();
+        self.history_failed = false;
         self.history = false;
         self.release_context(cx);
         cx.notify();
@@ -874,8 +899,14 @@ impl Drawer {
     fn history(&mut self, cx: &mut Context<Self>) {
         self.chooser=false;
         self.history = !self.history;
-        if !self.fixture {
-            self.history_rows = self.db.borrow().ai_conversations().unwrap_or_default();
+        if self.history { self.refresh_history(cx); }
+        cx.notify();
+    }
+    fn refresh_history(&mut self, cx: &mut Context<Self>) {
+        if self.fixture { return; }
+        match self.db.borrow().ai_conversations() {
+            Ok(rows) => { self.history_rows = rows; self.history_failed = false; }
+            Err(e) => { self.history_failed = true; log::warn!("read AI history: {e}"); }
         }
         cx.notify();
     }
@@ -922,7 +953,7 @@ impl Drawer {
             }
         }
     }
-    fn delete(&mut self, id: &str, cx: &mut Context<Self>) {
+    fn delete(&mut self, id: &str, cx: &mut Context<Self>) -> Result<(), String> {
         crate::workspace::hub::Hub::ai_services(cx).1.remove(id);
         if self.runtime.as_ref().is_some_and(|r|r.id==id){self.runtime=None;}
         // Stop can persist the final partial answer; do it before deleting the row.
@@ -945,9 +976,10 @@ impl Drawer {
                     self.permission_menu = false;
                 }
             }
-            Err(_) => self.state.save_error = Some("无法删除对话".into()),
+            Err(_) => return Err("无法删除对话，请重试".into()),
         }
         cx.notify();
+        Ok(())
     }
     fn settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let ws = self.workspace.clone();
@@ -1021,6 +1053,9 @@ impl Drawer {
             self.label="prod-web-01".into();self.protocol="SSH".into();self.history=false;self.state.readonly=fixture.readonly;
             self.state.follow_bottom=false;self.fixture_tasks=fixture.tasks;
             if fixture.expanded&&let Some(step)=self.state.model.conversation.displayed_step(0,0){self.state.tool_expanded.insert(self.tool_key("main",&step.call.id,false));}
+            if self.fixture_tasks.len() == 1 && std::env::var_os("SHELLMATE_DEMO_TASKS").is_some() {
+                self.open_tasks(true, cx);
+            }
             if let Some(spool)=fixture.spool {
                 cx.spawn(async move |_,cx| {
                     for n in 0..20 {
@@ -1048,7 +1083,13 @@ impl Drawer {
                     let key=super::host::approval_key(Some(&source),&call.id);let mut step=agent_ui::ActiveStep::new(call);step.source=Some(source.clone());
                     self.state.active_steps.insert(key,Some(source.id),step);
                 }
-            } else if scene=="ai-tasks-subagents" {self.fixture_tasks=crate::proto::subagents::tasks();}
+            } else if scene=="ai-tasks-subagents" {
+                self.fixture_tasks=crate::proto::subagents::tasks();
+                for task in self.fixture_tasks.iter().filter(|t| t.kind == super::tasks::Kind::Agent) {
+                    self.state.subagents.entry(task.id.clone()).or_insert_with(|| crate::proto::subagents::view(&task.id, &task.command));
+                }
+                if std::env::var_os("SHELLMATE_DEMO_TASKS").is_some() { self.open_tasks(true, cx); }
+            }
         }
         if scene==crate::proto::mode::SCENE {
             self.label="prod-web-01".into();self.protocol="SSH".into();self.history=false;
@@ -1082,7 +1123,7 @@ impl Drawer {
                 self.state.model.meter = Some(super::model::ContextMeter { used:context.total,window:context.budget.window,trigger:context.budget.trigger });
             }
             if fixture.context_open { self.dispatch_input("/context",w,cx); }
-            if scene=="ai-slash-tasks" { self.local(slash_ui::LocalBody::Tasks,cx); }
+            if scene=="ai-slash-tasks" { self.open_tasks(false, cx); }
         }
         if let Some(fixture) = crate::proto::ai::execution_scene(scene) {
             self.state.model = fixture.model;
@@ -1265,164 +1306,548 @@ fn ago(time: i64) -> String {
         format!("{} 天前", n / 86400)
     }
 }
+// GPUI builders keep large temporaries in unoptimized builds. Keep the history,
+// transcript and composer on separate stack frames. In particular, opening an
+// empty drawer never needs to allocate the transcript builder's stack frame.
+impl Drawer {
+    fn history_body(&self, mut body: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = cx.palette().clone();
+        body = body.child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap(px(8.))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(p.tx)
+                                .child("历史对话"),
+                        )
+                        .child(agent_ui::status_badge(
+                            self.history_rows.len().to_string(),
+                            p.tx2,
+                            p.card2,
+                            false,
+                        )),
+                )
+                .child(
+                    agent_ui::pill_action("ai-history-back", "返回对话", agent_ui::ActionTone::Surface, cx)
+                        .h(px(24.))
+                        .px(px(8.))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.history = false;
+                            cx.notify();
+                        })),
+                ),
+        );
+        if self.history_failed {
+            body = body.child(
+                div().flex().flex_col().items_start().gap(px(6.)).text_size(px(12.)).text_color(p.warn)
+                    .child(if self.history_rows.is_empty() { "历史记录读取失败" } else { "刷新失败，显示上次的记录" })
+                    .child(agent_ui::pill_action("ai-history-retry", "重新加载", agent_ui::ActionTone::Surface, cx)
+                        .on_click(cx.listener(|s, _, _, cx| s.refresh_history(cx)))),
+            );
+        } else if self.history_rows.is_empty() {
+            body = body.child(
+                div()
+                    .p(px(16.))
+                    .rounded(px(14.))
+                    .bg(p.card2)
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.tx)
+                            .child("暂无历史对话"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(p.tx2)
+                            .child("对话会自动保存在本机，随时可在此回看。"),
+                    ),
+            );
+        }
+        for row in self.history_rows.clone() {
+            let id = row.id.clone();
+            let del = row.id;
+            body = body.child(
+                div()
+                    .flex_none()
+                    .p(px(12.))
+                    .rounded(px(14.))
+                    .bg(p.card2)
+                    .hover(|d| d.bg(p.card3.opacity(0.65)))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("conversation-{id}")))
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(p.tx)
+                                    .text_ellipsis()
+                                    .child(row.title),
+                            )
+                            .child(
+                                div()
+                                    .mt(px(4.))
+                                    .text_size(px(11.5))
+                                    .text_color(p.tx2)
+                                    .child(format!("{} · {}", row.label, ago(row.updated_at))),
+                            )
+                            .on_click(cx.listener(move |s, _, _, cx| s.load(&id, cx))),
+                    )
+                    .child(
+                        div().id(SharedString::from(format!("delete-{del}")))
+                            .h(px(28.)).px(px(6.)).rounded(px(8.)).flex_none().flex().items_center()
+                            .cursor_pointer().text_size(px(11.5)).text_color(p.tx3)
+                            .hover(|d|d.bg(p.errs).text_color(p.err)).child("删除")
+                        .on_click(cx.listener(move |s, _, w, cx| s.confirm_delete(&del, w, cx))),
+                    ),
+            );
+        }
+        body
+    }
+
+    fn setup_card(&self, cx: &mut Context<Self>) -> Div {
+        let p = cx.palette().clone();
+        div()
+            .p(px(16.))
+            .rounded(px(14.))
+            .bg(p.card2)
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(12.))
+            .child(
+                div()
+                    .size(px(40.))
+                    .rounded(px(12.))
+                    .bg(p.accs)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(crate::icons::AppIcon::Ai.at(20.).text_color(p.acc)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.tx)
+                            .child("尚未配置 AI 助手"),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .line_height(px(19.))
+                            .text_color(p.tx2)
+                            .child("设置服务商、模型和 API Key 后，即可分析终端报错、执行命令或协作排查。"),
+                    ),
+            )
+            .child(
+                crate::dialogs::button("ai-settings", "前往设置", crate::dialogs::Tone::Primary, true)
+                    .h(px(34.))
+                    .px(px(self.layout.inset))
+                    .rounded(px(11.))
+                    .on_click(cx.listener(|s, _, w, cx| s.settings(w, cx))),
+            )
+    }
+
+    fn transcript_body(
+        &mut self,
+        mut body: Stateful<Div>,
+        agent_items: &std::collections::BTreeMap<(usize, usize), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = cx.palette().clone();
+        let timing_now=timing::Moment::now();
+        let timing_records=self.state.timing.snapshot(timing_now);
+        for (index, turn) in self.state.model.conversation.turns().iter().enumerate() {
+            body = body.children(self.local_cards_at(index, cx));
+            let message_id = format!("{}:main:user:{index}", self.state.id);
+            let bubble = self.reference_message(
+                message_id.clone(), &turn.user.question, &turn.user.context, window, cx,
+            ).max_w_full().px(px(14.)).py(px(10.)).rounded(px(14.))
+                .bg(p.accs).border_1().border_color(p.acc.opacity(0.14))
+                .text_size(px(13.)).line_height(px(20.8)).whitespace_normal();
+            body = body.child(message_ui::message(
+                message_id.clone(), &turn.user.question, turn.user.sent_at_ms,
+                div().flex().flex_col().gap(px(6.)).when(!turn.user.context.terminal_references.is_empty(),|d|d.w_full()).children(self.message_images(&message_id,&turn.user.attachments,cx)).when(!turn.user.question.is_empty(),|d|d.child(bubble)), self.selection_scroll.clone(), window, cx,
+            ));
+            let reply_group = SharedString::from(format!("{}:reply:{index}", self.state.id));
+            let mut reply_surface = div().id(reply_group.clone()).group(reply_group.clone())
+                .flex_none().min_w_0().w_full().flex().flex_col().gap(px(12.));
+            if let Some(answer) = &turn.answer {
+                let commands: Vec<String> = answer
+                    .items
+                    .iter()
+                    .filter_map(|item| {
+                        if let shellmate_ai::AnswerItem::Command(card) = item {
+                            Some(card.command.trim().to_owned())
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                let mut reply = div()
+                    .flex_none()
+                    .min_w_0()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.));
+                let flow_pieces=answer.items.iter().enumerate().map(|(n,item)|match item{
+                    shellmate_ai::AnswerItem::Thinking(b)=>terminal_flow_ui::Piece::Thinking(b),
+                    _=>self.state.model.conversation.displayed_step(index,n).map(terminal_flow_ui::Piece::Step).unwrap_or(terminal_flow_ui::Piece::Break),
+                }).collect::<Vec<_>>();
+                let flow_ranges=terminal_flow_ui::ranges(&flow_pieces);let mut flow_until=0;
+                for (n, item) in answer.items.iter().enumerate() {
+                    if n<flow_until{continue;}
+                    if let Some(end)=flow_ranges.get(&n){reply=reply.child(self.terminal_flow("main",&flow_pieces[n..*end],window,cx));flow_until = *end;continue;}
+
+                    let card = match item {
+                        shellmate_ai::AnswerItem::Thinking(block) => {
+                            let live=self.state.model.busy && index+1==self.state.model.conversation.turns().len() && self.state.model.thinking && !block.complete && matches!(answer.items.last(),Some(shellmate_ai::AnswerItem::Thinking(last))if last.id==block.id);
+                            reply=reply.child(self.thinking_block("main",block,live,window,cx));continue;
+                        }
+                        shellmate_ai::AnswerItem::Subagent { .. } => {
+                            if let Some(view) = agent_items.get(&(index,n)).and_then(|id|self.state.subagents.get(id)) {
+                                reply = reply.child(self.subagent_card(view, window, cx));
+                            }
+                            continue;
+                        }
+                        shellmate_ai::AnswerItem::Compaction(c) => {
+                            let key = (index, n);
+                            let expanded = self.state.expanded_summaries.contains(&key);
+                            let mut divider = div().flex_none().flex().flex_col().gap(px(8.))
+                                .py(px(8.)).border_t_1().border_color(p.line).text_size(px(11.)).text_color(p.tx3)
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .child(agent_ui::status_badge(
+                                            super::model::compaction_label(c),
+                                            p.tx2,
+                                            p.card2,
+                                            false,
+                                        ))
+                                        .when(c.summary.is_some(), |d| {
+                                            d.child(
+                                                agent_ui::pill_action(
+                                                    ("ai-summary", index * 1000 + n),
+                                                    if expanded { "收起摘要" } else { "查看摘要" },
+                                                    agent_ui::ActionTone::Quiet,
+                                                    cx,
+                                                )
+                                                .on_click(cx.listener(move |s, _, _, cx| {
+                                                    s.state.toggle_summary(key);
+                                                    cx.notify();
+                                                })),
+                                            )
+                                        }),
+                                );
+                            if expanded && let Some(summary) = &c.summary {
+                                divider = divider.child(
+                                    agent_ui::step_surface(&p)
+                                        .text_size(px(12.))
+                                        .line_height(px(19.))
+                                        .text_color(p.tx2)
+                                        .whitespace_normal()
+                                        .child(summary.clone()),
+                                );
+                            }
+                            reply = reply.child(divider);
+                            continue;
+                        }
+                        shellmate_ai::AnswerItem::Notice(text) => {
+                            if let Some(step)=self.state.model.conversation.displayed_step(index,n){reply=reply.child(self.tool_card("main",&step.call,Some(&step.result),step.display.as_ref(),window,cx));continue;}
+                            let action = self.state.model.conversation.memory_action(index,n).cloned();
+                            let label = output_ui::notice_label(text, self.state.model.conversation.displayed_step(index,n));
+                            let line = div().min_w_0().w_full().whitespace_normal().text_size(px(11.)).text_color(p.tx3).child(label);
+                            reply = reply.child(if let Some(action)=action {
+                                line.flex().items_center().flex_wrap().gap(px(6.)).child(agent_ui::pill_action(("ai-memory-view",index*1000+n),"查看",agent_ui::ActionTone::Quiet,cx).on_click(cx.listener(move|s,_,w,cx|s.open_memory(Some(action.clone()),w,cx))))
+                            } else { line });
+                            continue;
+                        }
+                        shellmate_ai::AnswerItem::Step { .. } => {
+                            if let Some(step)=self.state.model.conversation.displayed_step(index,n){reply=reply.child(self.tool_card("main",&step.call,Some(&step.result),step.display.as_ref(),window,cx));}
+                            continue;
+                        }
+                        shellmate_ai::AnswerItem::Command(card) => card.clone(),
+                        shellmate_ai::AnswerItem::Text(text) => {
+                            let text = self.state.markdown.text(
+                                &self.state.id,
+                                (index, n),
+                                text,
+                                &commands,
+                            );
+                            reply = reply.child(markdown::drawer_view(
+                                markdown::element_id(&self.state.id, index, n),
+                                text,
+                                self.selection_scroll.clone(),
+                                self.fixture_copy,
+                                window,
+                                cx,
+                            ));
+                            continue;
+                        }
+                    };
+                    let copy = card.command.clone();
+                    let insert = card.clone();
+                    let risk = card.risk;
+                    reply = reply.child(
+                        div()
+                            .rounded(px(14.))
+                            .bg(p.card2)
+                            .border_1()
+                            .border_color(p.line)
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .px(px(12.))
+                                    .py(px(10.))
+                                    .border_b_1()
+                                    .border_color(p.line)
+                                    .bg(shellmate_term::colors::to_hsla(
+                                        cx.terminal_style().palette.background,
+                                    ))
+                                    .text_color(shellmate_term::colors::to_hsla(
+                                        cx.terminal_style().palette.foreground,
+                                    ))
+                                    .font_family(MONO_FONT)
+                                    .text_size(px(12.))
+                                    .line_height(px(18.))
+                                    .whitespace_normal()
+                                    .child(card.command),
+                            )
+                            .child(
+                                div()
+                                    .p(px(12.))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .text_size(px(12.5))
+                                            .line_height(px(18.))
+                                            .text_color(p.tx2)
+                                            .whitespace_normal()
+                                            .child(card.explanation),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_wrap()
+                                            .items_center()
+                                            .gap(px(6.))
+                                            .child(agent_ui::status_badge(
+                                                risk.label(),
+                                                if risk == Risk::High { p.err } else { p.warn },
+                                                if risk == Risk::High { p.errs } else { p.warns },
+                                                true,
+                                            ))
+                                            .child(div().flex_1())
+                                            .child(
+                                                agent_ui::step_action(
+                                                    ("ai-copy", index * 1000 + n),
+                                                    "复制",
+                                                    cx,
+                                                )
+                                                .on_click(move |_, _, cx| {
+                                                    cx.write_to_clipboard(
+                                                        ClipboardItem::new_string(copy.clone()),
+                                                    )
+                                                }),
+                                            )
+                                            .child(
+                                                agent_ui::pill_action(
+                                                    ("ai-insert", index * 1000 + n),
+                                                    "插入",
+                                                    agent_ui::ActionTone::Accent,
+                                                    cx,
+                                                )
+                                                .on_click(cx.listener(move |s, _, w, cx| {
+                                                    s.insert(insert.clone(), w, cx)
+                                                })),
+                                            ),
+                                    ),
+                            ),
+                    );
+                }
+                reply_surface = reply_surface.child(reply);
+            }
+            let reply_text = turn.answer.as_ref().map(|a| a.text()).unwrap_or_default();
+            let records = timing_records.iter().filter(|r| r.turn == index).collect::<Vec<_>>();
+            for (position, record) in records.iter().enumerate() {
+                let copy = (position + 1 == records.len() && !reply_text.is_empty()).then(|| {
+                    message_ui::reply_copy(&reply_group, &reply_text, &reply_group, self.selection_scroll.clone(), window, cx).into_any_element()
+                });
+                reply_surface=reply_surface.child(timing_ui::footer(record,timing_now,&self.state.control.phase(),&reply_group,copy,cx));
+            }
+            if records.is_empty() && !reply_text.is_empty() {
+                reply_surface = reply_surface.child(message_ui::reply_copy(
+                    &reply_group, &reply_text, &reply_group, self.selection_scroll.clone(), window, cx,
+                ));
+            }
+            if turn.answer.is_some() || timing_records.iter().any(|r| r.turn == index) {
+                body = body.child(reply_surface);
+            }
+        }
+        body
+    }
+
+    fn live_body(
+        &self,
+        mut body: Stateful<Div>,
+        agent_items: &std::collections::BTreeMap<(usize, usize), String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = cx.palette().clone();
+        // The awaited foreground call has not produced its Step yet. Keep its
+        // live card at that position, before pending approvals, without a duplicate.
+        for view in self.state.subagents.values().filter(|v| !v.history && !agent_items.values().any(|id|id==&v.id)) {
+            body = body.child(self.subagent_card(view,window,cx));
+        }
+        body=body.children(self.child_question_notices(cx));
+        for call in &self.state.active_tools{if matches!(call.name.as_str(),"terminal_input"|"create_terminal"|"manage_terminal")&&self.state.active_steps.iter().any(|(_,s)|s.interaction.is_some()&&s.call.id==call.id&&s.source.is_none()){continue;}body=body.child(self.tool_card("main",call,None,None,window,cx));}
+        body = body.children(self.local_cards_at(self.state.model.conversation.turns().len(), cx));
+        if let Some(runtime)=&self.runtime&&runtime.snapshot().paused {body=body.child(agent_ui::pill_action("runtime-resume","继续执行",agent_ui::ActionTone::Accent,cx).on_click(cx.listener(|s,_,_,cx|{if let Some(runtime)=&s.runtime{let snap=runtime.snapshot();if let Some(config)=snap.config{runtime.launch(config,snap.limits,snap.settings);}}cx.notify();})));}
+        if self.state.continuation.is_some() {
+            body = body.child(
+                crate::dialogs::button(
+                    "ai-continue",
+                    self.state.model.continuation_label(self.state.resume_steps),
+                    crate::dialogs::Tone::Primary,
+                    true,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.resume(w, cx))),
+            );
+        }
+        if self.state.model.compacting || self.state.pending
+            || (self.state.model.busy
+                && !matches!(self.state.control.phase(), shellmate_ai::interaction::Phase::Waiting(_) | shellmate_ai::interaction::Phase::UserInput)
+                && self.state.active_tools.is_empty()
+                && self.state.active_steps.is_empty()
+                && self
+                    .state
+                    .model
+                    .conversation
+                    .turns()
+                    .last()
+                    .and_then(|t| t.answer.as_ref())
+                    .is_none_or(|a| a.text().is_empty() && !a.items.iter().any(|i|matches!(i,shellmate_ai::AnswerItem::Thinking(_))))
+                    || self.state.model.busy && self.state.model.retrying.is_some())
+        {
+            body = body.child(div().text_size(px(12.5)).text_color(p.tx2).child(
+                self.state.model.status(self.state.pending).to_owned(),
+            ));
+        }
+        if let Some(error) = self.state.model.error {
+            body = body.child(
+                div()
+                    .flex_none()
+                    .p(px(12.))
+                    .rounded(px(14.))
+                    .bg(p.errs)
+                    .border_1()
+                    .border_color(p.err.opacity(0.25))
+                    .text_color(p.err)
+                    .text_size(px(12.5))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .whitespace_normal()
+                            .line_height(px(19.))
+                            .child(error.to_string()),
+                    )
+                    .when(self.state.continuation.is_none(), |d| d.child(
+                        agent_ui::pill_action("ai-retry", "重试", agent_ui::ActionTone::Card, cx)
+                            .flex_none()
+                            .h(px(30.))
+                            .px(px(12.))
+                            .rounded(px(10.))
+                            .on_click(cx.listener(|s, _, w, cx| s.begin(None, w, cx))),
+                    )),
+            );
+        }
+        body
+    }
+
+    fn drawer_footer(&self, activity: Option<Div>, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let p = cx.palette().clone();
+        let permission = self.permission_chip(cx);
+        let context = self.context_indicator(cx);
+        let composer_info = (permission.is_some() || context.is_some()).then(|| {
+            div().flex().items_center().justify_between().gap(px(4.))
+                .children(permission.map(|chip|div().flex_1().min_w_0().when(!self.capabilities.available(), |d|d.whitespace_nowrap().overflow_hidden()).child(chip)))
+                .children(context.map(|indicator|div().ml_auto().child(indicator)))
+        });
+        div()
+            .on_drop(cx.listener(|s,paths: &ExternalPaths,_,cx|s.drop_images(paths,cx)))
+            .relative()
+            .flex_none()
+            .pt(px(6.))
+            .px(px(self.layout.inset))
+            .pb(px(if self.layout.compact { 8. } else { 12. }))
+            .border_t_1()
+            .border_color(p.line)
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .children(activity)
+            .children(composer_info)
+            .children(self.slash_popup(cx))
+            .children(self.composer_extras(window,cx))
+            .child(self.main_composer(window, cx))
+    }
+}
+
 impl Render for Drawer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.state.mentions.anchor.set(None);
         if self.runtime.is_some(){self.sync_runtime(cx);}
         if let Some(runtime)=&self.runtime{runtime.seen.store(self.runtime_revision,std::sync::atomic::Ordering::Release);}
         let agent_items = self.prepare_subagent_cards();
-        self.prepare_output_views(cx);
+        let tasks = self.task_rows();
+        self.prepare_output_views(&tasks, cx);
+        if let Some(ws) = self.workspace.upgrade() {
+            self.layout = drawer_ui::DrawerLayout::new(ws.read(cx).drawer_width(window));
+        }
+        self.sync_composer_height(window, cx);
         if self.state.child_page.selected.is_some(){return self.render_child(window,cx);}
         let p = cx.palette().clone();
-        // Only the session label may shrink; the context prefix and line count
-        // keep their intrinsic widths below the title/actions row.
-        let context = div()
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .min_w_0()
-            .mt(px(4.))
-            .text_size(px(11.5))
-            .line_height(px(15.))
-            .text_color(p.tx2)
-            .child(crate::ui::dot(
-                if self.session.is_some() { p.ok } else { p.tx3 },
-                6.,
-            ))
-            .child(div().flex_none().child("上下文："))
-            .when(self.session.is_some(), |d| {
-                d.child(
-                    div()
-                        .min_w_0()
-                        .flex_shrink_1()
-                        .text_ellipsis()
-                        .text_color(p.tx)
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(self.label.clone()),
-                )
-                .child(div().flex_none().child(self.state.model.context_hint(true)))
-            })
-            .when(self.session.is_none(), |d| d.child(if self.runtime.is_some(){"对话记录".into()}else{self.state.model.context_hint(false).to_owned()}));
-        let new_disabled =
-            self.fixture && self.state.new_conversation_action(self.history) == NewConversation::Disabled;
-        let new_tip = new_conversation_tooltip(
-            self.save_conversations,
-            self.state.save_error.is_some(),
-        );
-        let header = div()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .px(px(16.))
-            .pt(px(16.))
-            .pb(px(12.))
-            .border_b_1()
-            .border_color(p.line)
-            .child(
-                div()
-                    .min_h(px(28.))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(84.))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .size(px(24.))
-                                    .flex_none()
-                                    .rounded(px(8.))
-                                    .bg(p.accs)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(crate::icons::AppIcon::Ai.at(14.).text_color(p.acc)),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_nowrap()
-                                    .text_size(px(15.))
-                                    .line_height(px(20.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(p.tx)
-                                    .child("AI 助手"),
-                            ),
-                    )
-                    .child(
-                        div().flex_none().flex().items_center().gap(px(6.)).ml_auto()
-                        .child(
-                            div()
-                                .id("ai-history")
-                                .size(px(28.))
-                                .rounded(px(9.))
-                                .bg(if self.history { p.accs } else { p.card2 })
-                                .text_color(if self.history { p.acc } else { p.tx2 })
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|d| d.bg(p.card3).text_color(p.tx))
-                                .child(crate::icons::AppIcon::History.at(14.))
-                                .tooltip(|window, cx| Tooltip::new("历史对话").build(window, cx))
-                                .on_click(cx.listener(|s, _, _, cx| s.history(cx))),
-                        )
-                        .child(
-                            div()
-                                .id("ai-new")
-                                .h(px(28.))
-                                .px(px(10.))
-                                .rounded(px(9.))
-                                .bg(if new_disabled { p.card2 } else { p.accs })
-                                .text_color(if new_disabled { p.tx3 } else { p.acc })
-                                .when(new_disabled, |d| d.opacity(0.5).cursor_not_allowed())
-                                .when(!new_disabled, |d| {
-                                    d.cursor_pointer().hover(|d| d.bg(p.acc.opacity(0.18)))
-                                })
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(crate::icons::AppIcon::Plus.at(13.))
-                                .child("新对话")
-                                .tooltip(move |window, cx| Tooltip::new(new_tip).build(window, cx))
-                                .on_click(cx.listener(move |s, _, w, cx| {
-                                    if !new_disabled {
-                                        s.new_conversation(w, cx);
-                                    }
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id("ai-close")
-                                .size(px(28.))
-                                .rounded(px(9.))
-                                .bg(p.card2)
-                                .text_color(p.tx2)
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .text_size(px(15.))
-                                .line_height(px(15.))
-                                .hover(|d| d.bg(p.card3).text_color(p.tx))
-                                .child("×")
-                                .tooltip(|window, cx| Tooltip::new("关闭 AI 助手").build(window, cx))
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    let ws = s.workspace.clone();
-                                    w.defer(cx, move |_, cx| {
-                                        ws.update(cx, |s, cx| s.close_ai(cx)).ok();
-                                    });
-                                })),
-                        ),
-                    ),
-            )
-            .child(context).children(self.conversation_controls(window,cx));
+        let header = self.drawer_header(window, cx);
         // GPUI applies this request during layout, using the new content height.
         if self.state.follow_bottom && !self.history {
             self.scroll.scroll_to_bottom();
@@ -1448,542 +1873,24 @@ impl Render for Drawer {
                         .ok();
                 });
             }))
-            .px(px(16.))
-            .pt(px(12.))
-            .pb(px(12.))
+            .px(px(self.layout.inset))
+            .py(px(if self.layout.compact { 8. } else { 12. }))
             .flex()
             .flex_col()
             .gap(px(12.));
         if self.history {
-            body = body.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .text_size(px(13.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.tx)
-                                    .child("历史对话"),
-                            )
-                            .child(agent_ui::status_badge(
-                                self.history_rows.len().to_string(),
-                                p.tx2,
-                                p.card2,
-                                false,
-                            )),
-                    )
-                    .child(
-                        agent_ui::pill_action("ai-history-back", "返回对话", agent_ui::ActionTone::Surface, cx)
-                            .h(px(24.))
-                            .px(px(8.))
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.history = false;
-                                cx.notify();
-                            })),
-                    ),
-            );
-            if self.history_rows.is_empty() {
-                body = body.child(
-                    div()
-                        .p(px(16.))
-                        .rounded(px(14.))
-                        .bg(p.card2)
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(p.tx)
-                                .child("暂无历史对话"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(p.tx2)
-                                .child("对话会自动保存在本机，随时可在此回看。"),
-                        ),
-                );
+            body = self.history_body(body, cx);
+        } else {
+            let empty = self.state.model.conversation.turns().is_empty();
+            if !self.configured {
+                body = body.child(self.setup_card(cx));
+            } else if empty {
+                body = body.child(self.quick_start(cx));
             }
-            for row in self.history_rows.clone() {
-                let id = row.id.clone();
-                let del = row.id;
-                body = body.child(
-                    div()
-                        .flex_none()
-                        .p(px(12.))
-                        .rounded(px(14.))
-                        .bg(p.card2)
-                        .hover(|d| d.bg(p.card3.opacity(0.65)))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("conversation-{id}")))
-                                .flex_1()
-                                .min_w_0()
-                                .cursor_pointer()
-                                .child(
-                                    div()
-                                        .text_size(px(13.))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(p.tx)
-                                        .text_ellipsis()
-                                        .child(row.title),
-                                )
-                                .child(
-                                    div()
-                                        .mt(px(4.))
-                                        .text_size(px(11.5))
-                                        .text_color(p.tx2)
-                                        .child(format!("{} · {}", row.label, ago(row.updated_at))),
-                                )
-                                .on_click(cx.listener(move |s, _, _, cx| s.load(&id, cx))),
-                        )
-                        .child(
-                            agent_ui::pill_action(
-                                SharedString::from(format!("delete-{del}")),
-                                "删除",
-                                agent_ui::ActionTone::Danger,
-                                cx,
-                            )
-                            .on_click(cx.listener(move |s, _, _, cx| s.delete(&del, cx))),
-                        ),
-                );
+            if !empty {
+                body = self.transcript_body(body, &agent_items, window, cx);
             }
-        } else if !self.configured {
-            body = body.child(
-                div()
-                    .p(px(16.))
-                    .rounded(px(14.))
-                    .bg(p.card2)
-                    .flex()
-                    .flex_col()
-                    .items_start()
-                    .gap(px(12.))
-                    .child(
-                        div()
-                            .size(px(40.))
-                            .rounded(px(12.))
-                            .bg(p.accs)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(crate::icons::AppIcon::Ai.at(20.).text_color(p.acc)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.))
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.tx)
-                                    .child("尚未配置 AI 助手"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.5))
-                                    .line_height(px(19.))
-                                    .text_color(p.tx2)
-                                    .child("设置服务商、模型和 API Key 后，即可分析终端报错、执行命令或协作排查。"),
-                            ),
-                    )
-                    .child(
-                        crate::dialogs::button("ai-settings", "前往设置", crate::dialogs::Tone::Primary, true)
-                            .h(px(34.))
-                            .px(px(16.))
-                            .rounded(px(11.))
-                            .on_click(cx.listener(|s, _, w, cx| s.settings(w, cx))),
-                    ),
-            );
-        } else if self.state.model.conversation.turns().is_empty() {
-            body = body.child(
-                div()
-                    .flex_none()
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .p(px(12.))
-                            .rounded(px(14.))
-                            .bg(p.card2)
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .child(
-                                div()
-                                    .size(px(32.))
-                                    .flex_none()
-                                    .rounded(px(10.))
-                                    .bg(p.accs)
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(crate::icons::AppIcon::Ai.at(16.).text_color(p.acc)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(12.5))
-                                    .line_height(px(18.))
-                                    .text_color(p.tx2)
-                                    .whitespace_normal()
-                                    .child("用自然语言描述想做的事，或让我解释终端里的报错。"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .pt(px(4.))
-                            .px(px(4.))
-                            .text_size(px(11.5))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(p.tx3)
-                            .child("快速开始"),
-                    )
-                    .children(SUGGESTIONS.into_iter().enumerate().map(|(i, label)| {
-                        div()
-                            .id(("ai-suggestion", i))
-                            .py(px(12.))
-                            .px(px(14.))
-                            .rounded(px(14.))
-                            .bg(p.card2)
-                            .cursor_pointer()
-                            .hover(|d| d.bg(p.card3))
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .text_size(px(13.))
-                            .line_height(px(18.))
-                            .text_color(p.tx)
-                            .child(div().flex_1().min_w_0().child(label))
-                            .child(crate::icons::group_chevron(false).text_color(p.tx3))
-                            .on_click(cx.listener(move |s, _, w, cx| s.ask(label.into(), w, cx)))
-                    })),
-            );
-        }
-        if !self.history {
-            let timing_now=timing::Moment::now();
-            let timing_records=self.state.timing.snapshot(timing_now);
-            for (index, turn) in self.state.model.conversation.turns().iter().enumerate() {
-                body = body.children(self.local_cards_at(index, cx));
-                let message_id = format!("{}:main:user:{index}", self.state.id);
-                let bubble = self.reference_message(
-                    message_id.clone(), &turn.user.question, &turn.user.context, window, cx,
-                ).max_w_full().px(px(14.)).py(px(10.)).rounded(px(14.))
-                    .bg(p.accs).border_1().border_color(p.acc.opacity(0.14))
-                    .text_size(px(13.)).line_height(px(20.8)).whitespace_normal();
-                body = body.child(message_ui::message(
-                    message_id.clone(), &turn.user.question, turn.user.sent_at_ms,
-                    div().flex().flex_col().gap(px(6.)).when(!turn.user.context.terminal_references.is_empty(),|d|d.w_full()).children(self.message_images(&message_id,&turn.user.attachments,cx)).when(!turn.user.question.is_empty(),|d|d.child(bubble)), self.selection_scroll.clone(), window, cx,
-                ));
-                let reply_group = SharedString::from(format!("{}:reply:{index}", self.state.id));
-                let mut reply_surface = div().id(reply_group.clone()).group(reply_group.clone())
-                    .flex_none().min_w_0().w_full().flex().flex_col().gap(px(12.));
-                if let Some(answer) = &turn.answer {
-                    let commands: Vec<String> = answer
-                        .items
-                        .iter()
-                        .filter_map(|item| {
-                            if let shellmate_ai::AnswerItem::Command(card) = item {
-                                Some(card.command.trim().to_owned())
-                            } else {
-                                None
-                            }
-                        })
-                        .collect();
-                    let mut reply = div()
-                        .flex_none()
-                        .min_w_0()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(8.));
-                    let flow_pieces=answer.items.iter().enumerate().map(|(n,item)|match item{
-                        shellmate_ai::AnswerItem::Thinking(b)=>terminal_flow_ui::Piece::Thinking(b),
-                        _=>self.state.model.conversation.displayed_step(index,n).map(terminal_flow_ui::Piece::Step).unwrap_or(terminal_flow_ui::Piece::Break),
-                    }).collect::<Vec<_>>();
-                    let flow_ranges=terminal_flow_ui::ranges(&flow_pieces);let mut flow_until=0;
-                    for (n, item) in answer.items.iter().enumerate() {
-                        if n<flow_until{continue;}
-                        if let Some(end)=flow_ranges.get(&n){reply=reply.child(self.terminal_flow("main",&flow_pieces[n..*end],window,cx));flow_until = *end;continue;}
-
-                        let card = match item {
-                            shellmate_ai::AnswerItem::Thinking(block) => {
-                                let live=self.state.model.busy && index+1==self.state.model.conversation.turns().len() && self.state.model.thinking && !block.complete && matches!(answer.items.last(),Some(shellmate_ai::AnswerItem::Thinking(last))if last.id==block.id);
-                                reply=reply.child(self.thinking_block("main",block,live,window,cx));continue;
-                            }
-                            shellmate_ai::AnswerItem::Subagent { .. } => {
-                                if let Some(view) = agent_items.get(&(index,n)).and_then(|id|self.state.subagents.get(id)) {
-                                    reply = reply.child(self.subagent_card(view, window, cx));
-                                }
-                                continue;
-                            }
-                            shellmate_ai::AnswerItem::Compaction(c) => {
-                                let key = (index, n);
-                                let expanded = self.state.expanded_summaries.contains(&key);
-                                let mut divider = div().flex_none().flex().flex_col().gap(px(8.))
-                                    .py(px(8.)).border_t_1().border_color(p.line).text_size(px(11.)).text_color(p.tx3)
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .flex_wrap()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .child(agent_ui::status_badge(
-                                                super::model::compaction_label(c),
-                                                p.tx2,
-                                                p.card2,
-                                                false,
-                                            ))
-                                            .when(c.summary.is_some(), |d| {
-                                                d.child(
-                                                    agent_ui::pill_action(
-                                                        ("ai-summary", index * 1000 + n),
-                                                        if expanded { "收起摘要" } else { "查看摘要" },
-                                                        agent_ui::ActionTone::Quiet,
-                                                        cx,
-                                                    )
-                                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                                        s.state.toggle_summary(key);
-                                                        cx.notify();
-                                                    })),
-                                                )
-                                            }),
-                                    );
-                                if expanded && let Some(summary) = &c.summary {
-                                    divider = divider.child(
-                                        agent_ui::step_surface(&p)
-                                            .text_size(px(12.))
-                                            .line_height(px(19.))
-                                            .text_color(p.tx2)
-                                            .whitespace_normal()
-                                            .child(summary.clone()),
-                                    );
-                                }
-                                reply = reply.child(divider);
-                                continue;
-                            }
-                            shellmate_ai::AnswerItem::Notice(text) => {
-                                if let Some(step)=self.state.model.conversation.displayed_step(index,n){reply=reply.child(self.tool_card("main",&step.call,Some(&step.result),step.display.as_ref(),window,cx));continue;}
-                                let action = self.state.model.conversation.memory_action(index,n).cloned();
-                                let label = output_ui::notice_label(text, self.state.model.conversation.displayed_step(index,n));
-                                let line = div().min_w_0().w_full().whitespace_normal().text_size(px(11.)).text_color(p.tx3).child(label);
-                                reply = reply.child(if let Some(action)=action {
-                                    line.flex().items_center().flex_wrap().gap(px(6.)).child(agent_ui::pill_action(("ai-memory-view",index*1000+n),"查看",agent_ui::ActionTone::Quiet,cx).on_click(cx.listener(move|s,_,w,cx|s.open_memory(Some(action.clone()),w,cx))))
-                                } else { line });
-                                continue;
-                            }
-                            shellmate_ai::AnswerItem::Step { .. } => {
-                                if let Some(step)=self.state.model.conversation.displayed_step(index,n){reply=reply.child(self.tool_card("main",&step.call,Some(&step.result),step.display.as_ref(),window,cx));}
-                                continue;
-                            }
-                            shellmate_ai::AnswerItem::Command(card) => card.clone(),
-                            shellmate_ai::AnswerItem::Text(text) => {
-                                let text = self.state.markdown.text(
-                                    &self.state.id,
-                                    (index, n),
-                                    text,
-                                    &commands,
-                                );
-                                reply = reply.child(markdown::drawer_view(
-                                    markdown::element_id(&self.state.id, index, n),
-                                    text,
-                                    self.selection_scroll.clone(),
-                                    self.fixture_copy,
-                                    window,
-                                    cx,
-                                ));
-                                continue;
-                            }
-                        };
-                        let copy = card.command.clone();
-                        let insert = card.clone();
-                        let risk = card.risk;
-                        reply = reply.child(
-                            div()
-                                .rounded(px(14.))
-                                .bg(p.card2)
-                                .border_1()
-                                .border_color(p.line)
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .px(px(12.))
-                                        .py(px(10.))
-                                        .border_b_1()
-                                        .border_color(p.line)
-                                        .bg(shellmate_term::colors::to_hsla(
-                                            cx.terminal_style().palette.background,
-                                        ))
-                                        .text_color(shellmate_term::colors::to_hsla(
-                                            cx.terminal_style().palette.foreground,
-                                        ))
-                                        .font_family(MONO_FONT)
-                                        .text_size(px(12.))
-                                        .line_height(px(18.))
-                                        .whitespace_normal()
-                                        .child(card.command),
-                                )
-                                .child(
-                                    div()
-                                        .p(px(12.))
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(8.))
-                                        .child(
-                                            div()
-                                                .w_full()
-                                                .text_size(px(12.5))
-                                                .line_height(px(18.))
-                                                .text_color(p.tx2)
-                                                .whitespace_normal()
-                                                .child(card.explanation),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex()
-                                                .flex_wrap()
-                                                .items_center()
-                                                .gap(px(6.))
-                                                .child(agent_ui::status_badge(
-                                                    risk.label(),
-                                                    if risk == Risk::High { p.err } else { p.warn },
-                                                    if risk == Risk::High { p.errs } else { p.warns },
-                                                    true,
-                                                ))
-                                                .child(div().flex_1())
-                                                .child(
-                                                    agent_ui::step_action(
-                                                        ("ai-copy", index * 1000 + n),
-                                                        "复制",
-                                                        cx,
-                                                    )
-                                                    .on_click(move |_, _, cx| {
-                                                        cx.write_to_clipboard(
-                                                            ClipboardItem::new_string(copy.clone()),
-                                                        )
-                                                    }),
-                                                )
-                                                .child(
-                                                    agent_ui::pill_action(
-                                                        ("ai-insert", index * 1000 + n),
-                                                        "插入",
-                                                        agent_ui::ActionTone::Accent,
-                                                        cx,
-                                                    )
-                                                    .on_click(cx.listener(move |s, _, w, cx| {
-                                                        s.insert(insert.clone(), w, cx)
-                                                    })),
-                                                ),
-                                        ),
-                                ),
-                        );
-                    }
-                    reply_surface = reply_surface.child(reply);
-                }
-                let reply_text = turn.answer.as_ref().map(|a| a.text()).unwrap_or_default();
-                let records = timing_records.iter().filter(|r| r.turn == index).collect::<Vec<_>>();
-                for (position, record) in records.iter().enumerate() {
-                    let copy = (position + 1 == records.len() && !reply_text.is_empty()).then(|| {
-                        message_ui::reply_copy(&reply_group, &reply_text, &reply_group, self.selection_scroll.clone(), window, cx).into_any_element()
-                    });
-                    reply_surface=reply_surface.child(timing_ui::footer(record,timing_now,&self.state.control.phase(),&reply_group,copy,cx));
-                }
-                if records.is_empty() && !reply_text.is_empty() {
-                    reply_surface = reply_surface.child(message_ui::reply_copy(
-                        &reply_group, &reply_text, &reply_group, self.selection_scroll.clone(), window, cx,
-                    ));
-                }
-                if turn.answer.is_some() || timing_records.iter().any(|r| r.turn == index) {
-                    body = body.child(reply_surface);
-                }
-            }
-            // The awaited foreground call has not produced its Step yet. Keep its
-            // live card at that position, before pending approvals, without a duplicate.
-            for view in self.state.subagents.values().filter(|v| !v.history && !agent_items.values().any(|id|id==&v.id)) {
-                body = body.child(self.subagent_card(view,window,cx));
-            }
-            body=body.children(self.child_question_notices(cx));
-            for call in &self.state.active_tools{if matches!(call.name.as_str(),"terminal_input"|"create_terminal"|"manage_terminal")&&self.state.active_steps.iter().any(|(_,s)|s.interaction&&s.call.id==call.id&&s.source.is_none()){continue;}body=body.child(self.tool_card("main",call,None,None,window,cx));}
-            body = body.children(self.local_cards_at(self.state.model.conversation.turns().len(), cx));
-            if let Some(runtime)=&self.runtime&&runtime.snapshot().paused {body=body.child(agent_ui::pill_action("runtime-resume","继续执行",agent_ui::ActionTone::Accent,cx).on_click(cx.listener(|s,_,_,cx|{if let Some(runtime)=&s.runtime{let snap=runtime.snapshot();if let Some(config)=snap.config{runtime.launch(config,snap.limits,snap.settings);}}cx.notify();})));}
-            if self.state.continuation.is_some() {
-                body = body.child(
-                    crate::dialogs::button(
-                        "ai-continue",
-                        self.state.model.continuation_label(self.state.resume_steps),
-                        crate::dialogs::Tone::Primary,
-                        true,
-                    )
-                    .on_click(cx.listener(|s, _, w, cx| s.resume(w, cx))),
-                );
-            }
-            if self.state.model.compacting || self.state.pending
-                || (self.state.model.busy
-                    && !matches!(self.state.control.phase(), shellmate_ai::interaction::Phase::Waiting(_) | shellmate_ai::interaction::Phase::UserInput)
-                    && self.state.active_tools.is_empty()
-                    && self.state.active_steps.is_empty()
-                    && self
-                        .state
-                        .model
-                        .conversation
-                        .turns()
-                        .last()
-                        .and_then(|t| t.answer.as_ref())
-                        .is_none_or(|a| a.text().is_empty() && !a.items.iter().any(|i|matches!(i,shellmate_ai::AnswerItem::Thinking(_))))
-                        || self.state.model.busy && self.state.model.retrying.is_some())
-            {
-                body = body.child(div().text_size(px(12.5)).text_color(p.tx2).child(
-                    self.state.model.status(self.state.pending).to_owned(),
-                ));
-            }
-            if let Some(error) = self.state.model.error {
-                body = body.child(
-                    div()
-                        .flex_none()
-                        .p(px(12.))
-                        .rounded(px(14.))
-                        .bg(p.errs)
-                        .border_1()
-                        .border_color(p.err.opacity(0.25))
-                        .text_color(p.err)
-                        .text_size(px(12.5))
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .whitespace_normal()
-                                .line_height(px(19.))
-                                .child(error.to_string()),
-                        )
-                        .when(self.state.continuation.is_none(), |d| d.child(
-                            agent_ui::pill_action("ai-retry", "重试", agent_ui::ActionTone::Card, cx)
-                                .flex_none()
-                                .h(px(30.))
-                                .px(px(12.))
-                                .rounded(px(10.))
-                                .on_click(cx.listener(|s, _, w, cx| s.begin(None, w, cx))),
-                        )),
-                );
-            }
+            body = self.live_body(body, &agent_items, window, cx);
         }
         if let Some(e) = &self.state.save_error {
             body = body.child(div().text_size(px(12.)).text_color(p.err).child(e.clone()));
@@ -1996,85 +1903,10 @@ impl Render for Drawer {
         }
         // Keep the blocking card last so following the bottom reveals all its actions.
         if !self.history {
-            for (key,_) in self.state.active_steps.iter() { body=body.child(self.active_card(key,cx)); }
+            body = body.children(self.active_cards(None, window, cx));
         }
-        // M1's single-line Input ignores h(32); the 30px action determines the row.
-        // Clip the expanded inner editor at the field edge, before the button gap.
-        let line_height = (window.rem_size() * 1.25).round();
-        let rows = self.input.read(cx).display_map().wrap_row_count();
-        let layout = composer_layout::layout(rows, window.rem_size().into(), line_height.into());
-        let field_height = px(layout.viewport_height);
-        let inset = px(layout.text_inset);
-        let composer = div().relative().w_full().h(field_height).overflow_hidden().child(
-            div().absolute().left(-Size::XSmall.input_px()).right(-Size::XSmall.input_px()).top(inset).bottom(inset)
-                .child(self.media_textarea(cx).xsmall().appearance(false).p_0()
-                    .h(field_height - inset * 2.).min_h_0().max_h(field_height - inset * 2.).text_size(px(13.)))
-        );
-        let composer_focused = self.input.focus_handle(cx).is_focused(window);
-        let show_stop = self.can_stop_reply() && !self.composer_has_content(cx);
-        let permission = self.permission_chip(cx);
-        let context = self.context_indicator(cx);
-        let composer_info = (permission.is_some() || context.is_some()).then(|| {
-            div().flex().items_start().justify_between().gap(px(8.))
-                .children(permission.map(|chip|div().flex_1().min_w_0().when(!self.capabilities.available(), |d|d.whitespace_nowrap().overflow_hidden()).child(chip)))
-                .children(context.map(|indicator|div().ml_auto().child(indicator)))
-        });
-        let footer = div()
-            .on_drop(cx.listener(|s,paths: &ExternalPaths,_,cx|s.drop_images(paths,cx)))
-            .relative()
-            .flex_none()
-            .pt(px(10.))
-            .px(px(16.))
-            .pb(px(14.))
-            .border_t_1()
-            .border_color(p.line)
-            .flex()
-            .flex_col()
-            .gap(px(8.))
-            .children(self.task_strip(cx))
-            .children(composer_info)
-            .children(self.slash_popup(cx))
-            .children(self.interaction_bar(window,cx))
-            .children(self.btw_card(window,cx))
-            .children(self.reference_error(cx))
-            .children(self.composer_execution_cards(cx))
-            .children(self.media_composer(cx))
-            .child(
-                div()
-                    .relative()
-                    .children(self.mention_popover(window,cx))
-                    .flex()
-                    .flex_none()
-                    .h(px(layout.height))
-                    .items_end()
-                    .gap(px(6.))
-                    .px(px(4.))
-                    .py(px(composer_layout::VERTICAL_PADDING))
-                    .rounded(px(14.))
-                    .bg(p.card2)
-                    .border_1()
-                    .border_color(if composer_focused { p.acc } else { p.line })
-                    .child(self.image_picker(cx))
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            composer,
-                        ),
-                    )
-                    .child(
-                        crate::dialogs::button(
-                            if show_stop {"ai-stop-reply"}else{"ai-send"},
-                            if show_stop {"停止"}else{"发送"},
-                            if show_stop {crate::dialogs::Tone::Danger}else{crate::dialogs::Tone::Primary},
-                            true,
-                        )
-                        .h(px(composer_layout::ACTION_HEIGHT))
-                        .px(px(14.))
-                        .rounded(px(10.))
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if show_stop{s.stop_reply(cx)}else{s.send_input(w,cx)}
-                        })),
-                    ),
-            );
+        let (activity, queue) = self.activity(&tasks, window, cx);
+        let footer = self.drawer_footer(activity, window, cx);
         div().key_context("AiLiveInteraction")
             .capture_action(cx.listener(Self::send_now_action))
             .capture_action(cx.listener(Self::slash_action::<input::MoveUp>))
@@ -2102,7 +1934,9 @@ impl Render for Drawer {
                     .flex_col()
                     .child(super::selection_scroll::layer(self.selection_scroll.clone()))
                     .child(body)
-                    .child(crate::ui::scroll::scroll_fades(self.scroll.clone(), p.card)),
+                    .child(crate::ui::scroll::scroll_fades(self.scroll.clone(), p.card))
+                    .children(self.task_center(&tasks, cx))
+                    .children(queue),
             )
             .child(footer).into_any_element()
     }

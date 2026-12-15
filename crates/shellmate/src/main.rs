@@ -24,6 +24,7 @@ mod tabs;
 mod monitor;
 mod productivity;
 mod reconnect;
+mod persistent;
 mod restore;
 #[cfg(debug_assertions)]
 mod demo;
@@ -218,7 +219,7 @@ fn open_workspace_at(
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         display_id,
         focus,
-        titlebar: Some(TitlebarOptions {
+        titlebar: (cfg!(windows) || !theme::windows_chrome()).then(|| TitlebarOptions {
             title: Some("Shellmate".into()),
             appears_transparent: true,
             traffic_light_position: cfg!(target_os="macos").then(|| point(px(12.), px(21.))),

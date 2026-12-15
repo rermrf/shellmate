@@ -17,3 +17,4 @@ mod support;
 mod watchdog;
 
 mod proxy;
+mod proxy_command;

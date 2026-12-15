@@ -98,14 +98,16 @@ impl KeychainStore {
 /// Chinese description of a keyring error that never includes secret data.
 fn describe(err: keyring::Error) -> SecretError {
     use keyring::Error as E;
+    let storage = if cfg!(windows) { "Windows 凭据管理器" } else { "钥匙串" };
+    let system = if cfg!(windows) { storage } else { "系统钥匙串" };
     SecretError(match err {
-        E::NoStorageAccess(_) => "无法访问钥匙串（可能已锁定，或访问被拒绝）".into(),
-        E::PlatformFailure(err) => format!("系统钥匙串返回错误：{err}"),
-        E::NoDefaultStore => "当前系统没有可用的钥匙串".into(),
-        E::BadEncoding(_) | E::BadDataFormat(..) => "钥匙串中的条目格式无法识别".into(),
-        E::Ambiguous(_) => "钥匙串中存在多个同名条目".into(),
-        E::TooLong(..) | E::Invalid(..) => "钥匙串条目名称无效".into(),
-        E::NoEntry => "钥匙串中没有这个条目".into(),
+        E::NoStorageAccess(_) => format!("无法访问{storage}（可能已锁定，或访问被拒绝）"),
+        E::PlatformFailure(err) => format!("{system}返回错误：{err}"),
+        E::NoDefaultStore => format!("当前系统没有可用的{storage}"),
+        E::BadEncoding(_) | E::BadDataFormat(..) => format!("{storage}中的条目格式无法识别"),
+        E::Ambiguous(_) => format!("{storage}中存在多个同名条目"),
+        E::TooLong(..) | E::Invalid(..) => format!("{storage}条目名称无效"),
+        E::NoEntry => format!("{storage}中没有这个条目"),
         _ => "未知错误".into(),
     })
 }

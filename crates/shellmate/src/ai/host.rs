@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, atomic::AtomicBool};
 use tokio::sync::oneshot;
 
 pub enum Approval {
-    Approve { command: String, target: Target },
+    Approve { command: String, target: Target, run_in_background: bool },
     Deny { reason: Option<String> },
 }
 #[derive(Clone)]
@@ -23,6 +23,10 @@ impl Reply {
             None => Err(value),
         }
     }
+    /// Provider call IDs may be reused, but the reply channel is unique per request.
+    pub fn same_request(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
     pub fn is_closed(&self) -> bool {
         self.0
             .lock()
@@ -31,12 +35,33 @@ impl Reply {
             .is_none_or(|s| s.is_closed())
     }
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TerminalAction {
+    Input,
+    Open,
+    Start,
+    Stop,
+    Close,
+    Resize,
+}
+impl TerminalAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Input => "发送输入",
+            Self::Open => "打开终端",
+            Self::Start => "启动程序",
+            Self::Stop => "停止程序",
+            Self::Close => "停止并关闭",
+            Self::Resize => "调整尺寸",
+        }
+    }
+}
 pub enum Ui {
     OpenTerminal{request:Box<super::terminal_recovery::OpenRequest>,reply:oneshot::Sender<Result<super::terminal_recovery::Opened,String>>},
     CreatePty{request:Box<super::pty_tools::CreateRequest>,reply:oneshot::Sender<Result<shellmate_ai::session_tools::Destination,String>>},
     ManagePty{spec:shellmate_ai::session_tools::Manage,owner:Arc<shellmate_core::terminal_interaction::Controller>,lease:Arc<AtomicBool>,reply:oneshot::Sender<Result<(),String>>},
     StopPty{session:usize,close:bool},
-    TuiApproval {source:Option<shellmate_ai::SubagentRef>,call:ToolCall,reply:oneshot::Sender<Approval>},
+    TuiApproval {action: TerminalAction, source:Option<shellmate_ai::SubagentRef>,call:ToolCall,reply:oneshot::Sender<Approval>},
     TerminalInteraction {
         session:usize,lease:Arc<AtomicBool>,owner:Arc<shellmate_core::terminal_interaction::Controller>,operation:super::terminal_interaction::Operation,
         reply:oneshot::Sender<Result<super::terminal_interaction::Reply,shellmate_core::terminal_interaction::InteractionError>>,
@@ -51,6 +76,7 @@ pub enum Ui {
         reply: oneshot::Sender<Option<shellmate_ai::ContextSnapshot>>,
     },
     Approval {
+        options: Option<shellmate_ai::agent::ExecutionOptions>,
         source: Option<shellmate_ai::SubagentRef>,
         call: ToolCall,
         redline: bool,
@@ -279,14 +305,22 @@ impl ToolHost for Host {
     }
     fn run_from(
         &self,
+        call: ToolCall,
+        source: Option<shellmate_ai::SubagentRef>,
+    ) -> BoxFuture<'_, ToolOutcome> {
+        self.run_with_options(call, source, None)
+    }
+    fn run_with_options(
+        &self,
         mut call: ToolCall,
         source: Option<shellmate_ai::SubagentRef>,
+        options: Option<shellmate_ai::agent::ExecutionOptions>,
     ) -> BoxFuture<'_, ToolOutcome> {
         Box::pin(async move {
             match self.executor.routed_host(&mut call) {
                 Ok(Some(host)) => {
                     *self.resolved.lock().unwrap() = Some((call.clone(), false));
-                    let result = host.run_from(call.clone(), source).await;
+                    let result = host.run_with_options(call.clone(), source, options).await;
                     if let Some(resolved) = host.resolved.lock().unwrap().clone() {
                         *self.resolved.lock().unwrap() = Some(resolved);
                     }
@@ -306,7 +340,7 @@ impl ToolHost for Host {
                         if let Some(control)=self.control(){control.set_phase(shellmate_ai::interaction::Phase::Approval);}
                         let mut guard = PendingGuard { ui: self.ui.clone(), id: key.clone(), armed: true };
                         let (reply, receive) = oneshot::channel();
-                        if self.ui.send(Ui::Approval { source: source.clone(), call: call.clone(), redline: decision == Decision::AskRedLine, reply }).await.is_err() { return ToolOutcome::Disconnected; }
+                        if self.ui.send(Ui::Approval { options, source: source.clone(), call: call.clone(), redline: decision == Decision::AskRedLine, reply }).await.is_err() { return ToolOutcome::Disconnected; }
                         let approval = tokio::select!{biased;
                             ()=async{match self.control(){Some(c)=>c.urgent().await,None=>std::future::pending().await}}=>{
                                 return ToolOutcome::Denied{reason:Some("用户更新了指令，本步骤未执行".into())};
@@ -315,10 +349,11 @@ impl ToolHost for Host {
                         };
                         guard.armed = false;
                         match approval {
-                            Ok(Approval::Approve { command, target }) => {
+                            Ok(Approval::Approve { command, target, run_in_background }) => {
                                 if command.trim().is_empty() { return ToolOutcome::Failed("命令不能为空".into()); }
                                 call.command = command;
                                 call.target = target;
+                                call.run_in_background = run_in_background || call.service.is_some();
                                 call.timeout = call.exec_limits.timeout(Some(call.timeout.as_secs()));
                                 call.class = classify(&call.command);
                             }

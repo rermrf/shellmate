@@ -7,7 +7,6 @@ use std::time::Instant;
 
 use gpui::assets::IconName as Lucide;
 use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::input::Input;
 use gpui::component::popover::Popover;
 use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
 use gpui::component::tooltip::Tooltip;
@@ -30,20 +29,7 @@ impl FilesPanel {
     // ---- drawing ---------------------------------------------------------------------------------------------
 
     fn button(id: &'static str, label: &'static str, primary: bool, p: &Palette) -> Stateful<gpui::Div> {
-        div()
-            .id(id)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .h(px(32.))
-            .px(px(if primary { 14. } else { 12. }))
-            .rounded(px(10.))
-            .text_size(px(12.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .bg(if primary { p.acc } else { p.card2 })
-            .text_color(if primary { white() } else { p.tx })
-            .child(label)
+        Self::tool(id, label, primary, None, p)
     }
 
     /// A toolbar button. Disabled, it says why in a tooltip; the caller adds the click handler only
@@ -55,13 +41,11 @@ impl FilesPanel {
         why_not: Option<&'static str>,
         p: &Palette,
     ) -> Stateful<gpui::Div> {
-        let button = Self::button(id, label, primary, p);
-        match why_not {
-            None => button.cursor_pointer().hover(|d| d.opacity(0.88)),
-            Some(why) => {
-                button.opacity(0.45).cursor_not_allowed().tooltip(move |window, cx| Tooltip::new(why).build(window, cx))
-            }
-        }
+        use crate::ui::{ActionTone, ButtonSize};
+        let tone = if primary { ActionTone::Primary } else { ActionTone::Plain };
+        crate::ui::action(id, label, ButtonSize::Normal, tone, why_not.is_none(), p)
+            .px(px(if primary { 14. } else { 12. }))
+            .when_some(why_not, |d, why| d.tooltip(move |window, cx| Tooltip::new(why).build(window, cx)))
     }
 
     fn render_breadcrumbs(&self, p: &Palette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -86,7 +70,7 @@ impl FilesPanel {
             .child(piece(0,root_label,root_dir,crumbs.is_empty(),cx));
         if collapsed && !crumbs.is_empty() {
             let entries=crumbs.clone();let this=cx.entity().downgrade();
-            path=path.child(Button::new("hidden-path").ghost().compact().label("…").tooltip(full)
+            path=path.child(crate::ui::more_button("hidden-path").tooltip(full)
                 .dropdown_menu(move |mut menu,_,_| {
                     for (_,dir) in &entries {
                         let this=this.clone();let dir=dir.clone();
@@ -174,26 +158,9 @@ impl FilesPanel {
             .children(hint)
             .child(if self.is_local() { "跟随终端目录" } else { "跟随终端目录 · OSC 7" })
             .child(
-                div()
-                    .id("follow-switch")
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .w(px(42.))
-                    .h(px(24.))
-                    .p(px(2.))
-                    .rounded(px(12.))
-                    .cursor_pointer()
-                    .bg(if on { p.ok } else { p.card3 })
-                    .when(on, |d| d.justify_end())
-                    .child(div().size(px(20.)).rounded_full().bg(white()).shadow(vec![gpui::BoxShadow {
-                        color: gpui::black().opacity(0.2),
-                        offset: gpui::point(px(0.), px(1.)),
-                        blur_radius: px(3.),
-                        spread_radius: px(0.),
-                        inset: false,
-                    }]))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_follow(!on, cx))),
+                crate::ui::Toggle::new("follow-switch").accessibility_label("跟随终端目录")
+                    .checked(on)
+                    .on_click(cx.listener(|this, value: &bool, _, cx| this.set_follow(*value, cx))),
             )
     }
 
@@ -202,6 +169,28 @@ impl FilesPanel {
         let offline = (!ready).then_some(if self.is_local() { "目录就绪后可用" } else { "连接就绪后可用" });
         let no_selection = if ready { Some("先选中要下载的文件或目录") } else { offline };
         let can_download = self.model.download_path().is_some();
+        let address = div().min_w_0().flex().items_center().gap(px(6.));
+        let address = if let Some(locator) = &self.locator {
+            address.when(locator.path && self.model.follow() && self.width >= 570., |d| d.child(
+                div().flex_none().text_size(px(11.5)).text_color(p.tx2).child("跳转后暂停跟随")))
+                .child(div().flex_1().min_w_0().when_else(locator.path,
+                    |d| d.child(crate::ui::field_input(&locator.input, crate::ui::Surface::Card, true).compact()),
+                    |d| d.child(crate::ui::search_input(&locator.input, crate::ui::Surface::Card)),
+                ))
+                .when(locator.path, |d| d.child(Self::button("jump-path", "跳转", true, p)
+                    .tooltip(|w, cx| Tooltip::new("成功跳转后暂停跟随终端").build(w, cx))
+                    .on_click(cx.listener(|s, _, w, cx| s.accept_locator(w, cx)))))
+                .when(!locator.path, |d| d.child(div().flex_none().text_color(p.tx2).text_size(px(12.))
+                    .child(format!("{} 项", self.model.visible_count()))))
+                .child(Self::button("close-locator", "取消", false, p)
+                    .on_click(cx.listener(|s, _, w, cx| s.end_locator(w, cx))))
+        } else {
+            address.child(div().flex_1().min_w_0().overflow_hidden().flex().child(self.render_breadcrumbs(p, cx)))
+                .child(Self::tool("edit-path", "路径", false, offline, p)
+                    .when(ready, |d| d.on_click(cx.listener(|s, _, w, cx| s.locate(true, w, cx)))))
+                .child(Self::button("filter-files", "筛选", false, p)
+                    .on_click(cx.listener(|s, _, w, cx| s.locate(false, w, cx))))
+        };
         div().w_full().min_w_0().opacity(opacity)
             .flex().flex_wrap()
             .items_center()
@@ -210,7 +199,8 @@ impl FilesPanel {
             .pr(px(14.))
             .pt(px(12.))
             .pb(px(10.))
-            .child(div().min_w_0().flex().when(crate::layout::Responsive::at(self.width).files_toolbar_stacked,|d|d.w_full().flex_none()).when(!crate::layout::Responsive::at(self.width).files_toolbar_stacked,|d|d.flex_1()).child(self.render_breadcrumbs(p,cx)))
+            .child(address.when(crate::layout::Responsive::at(self.width).files_toolbar_stacked || self.width < 1060., |d| d.w_full().flex_none())
+                .when(self.width >= 1060., |d| d.flex_1()))
             .child(self.render_follow(p, cx))
             .child(
                 Self::tool("new-folder", "新建文件夹", false, offline, p)
@@ -233,8 +223,8 @@ impl FilesPanel {
                     .flex_none()
                     .items_center()
                     .justify_center()
-                    .size(px(32.))
-                    .rounded(px(10.))
+                    .size(px(34.))
+                    .rounded(px(11.))
                     .bg(p.card2)
                     .cursor_pointer()
                     .hover(|d| d.bg(p.card3))
@@ -253,6 +243,10 @@ impl FilesPanel {
         if right { cell.text_right() } else { cell }
     }
 
+    fn windows_local(&self) -> bool {
+        crate::theme::windows_chrome() && self.is_local()
+    }
+
     fn render_header(&self, p: &Palette) -> impl IntoElement {
         div()
             .flex()
@@ -267,7 +261,7 @@ impl FilesPanel {
             .child(Self::header_cell("名称", None, false))
             .child(Self::header_cell("大小", Some(84.), true))
             .child(Self::header_cell("修改时间", Some(110.), false))
-            .child(Self::header_cell("权限", Some(104.), false))
+            .when(!self.windows_local(), |d| d.child(Self::header_cell("权限", Some(104.), false)))
     }
 
     fn entry_icon(entry: &Entry, p: &Palette) -> AnyElement {
@@ -318,7 +312,8 @@ impl FilesPanel {
                     .items_center()
                     .gap(px(10.))
                     .child(icon)
-                    .child(div().w(px(260.)).flex_none().child(Input::new(&input.state).small()))
+                    .child(div().w(px(260.)).min_w_0()
+                        .child(crate::ui::field_input(&input.state, crate::ui::Surface::Card2, false).inline()))
                     .children(
                         edit.error
                             .clone()
@@ -349,9 +344,9 @@ impl FilesPanel {
         let is_entry = matches!(row, Row::Entry(_));
         let actions = match row {
             Row::Entry(entry) if self.is_local() && selected && editing.is_none() => Some(div().flex().flex_none().gap(px(2.)).children([
-                ("row-finder", if cfg!(windows) { "在资源管理器中显示" } else { "在 Finder 中显示" }, Lucide::FolderOpen, MenuAction::Finder),
+                ("row-finder", if crate::theme::windows_chrome() { "在资源管理器中显示" } else { "在 Finder 中显示" }, Lucide::FolderOpen, MenuAction::Finder),
                 ("row-default", "用默认应用打开", Lucide::ExternalLink, MenuAction::DefaultApp),
-                ("row-copy", "拷贝路径", Lucide::Copy, MenuAction::CopyPath),
+                ("row-copy", if self.windows_local() { "复制路径" } else { "拷贝路径" }, Lucide::Copy, MenuAction::CopyPath),
             ].into_iter().map(|(id, label, icon, action)| {
                 let path = entry.path.clone();
                 div().id((id, index)).size(px(22.)).rounded(px(5.)).flex().items_center().justify_center().cursor_pointer()
@@ -379,7 +374,7 @@ impl FilesPanel {
                 .children(actions)
                 .child(div().w(px(84.)).flex_none().whitespace_nowrap().text_right().text_size(px(12.)).text_color(p.tx2).child(size))
                 .child(div().w(px(110.)).flex_none().whitespace_nowrap().text_size(px(12.)).text_color(p.tx2).child(time))
-                .child(
+                .when(!self.windows_local(), |d| d.child(
                     div()
                         .w(px(104.))
                         .flex_none().whitespace_nowrap()
@@ -387,9 +382,9 @@ impl FilesPanel {
                         .font_family(MONO_FONT)
                         .text_color(p.tx2)
                         .child(perms),
-                )
+                ))
                 .on_click(cx.listener(move |this, event: &gpui::ClickEvent, window, cx| {
-                    if this.is_local() && event.modifiers().platform {
+                    if this.is_local() && crate::ui::primary_modifier(event.modifiers()) {
                         this.menu = None;
                         this.model.toggle_row(index);
                         window.focus(&this.focus, cx);
@@ -406,6 +401,7 @@ impl FilesPanel {
                         MouseButton::Right,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                             if !this.model.row_selected(index) { this.select_row(index, window, cx); }
+                            window.focus(&this.focus, cx);
                             this.open_menu(index, event.position, cx);
                         }),
                     )
@@ -459,7 +455,7 @@ impl FilesPanel {
                 });
                 self.message(reason.clone(), p.err, back, Some(Lucide::CircleAlert))
             }
-            (_, View::List) if self.model.entries().is_empty() => {
+            (_, View::List) if self.model.visible_count() == 0 => {
                 let parent = if self.model.has_parent() { self.render_row(0, p, cx) } else { None };
                 div()
                     .flex_1()
@@ -473,7 +469,7 @@ impl FilesPanel {
                             .text_center()
                             .text_size(px(13.))
                             .text_color(p.tx2)
-                            .child("空目录 · 拖入文件或新建文件夹"),
+                            .child(if self.model.filter().is_empty() { "空目录 · 拖入文件或新建文件夹" } else { "没有匹配项 · 按 Esc 清除筛选" }),
                     )
                     .into_any_element()
             }
@@ -649,9 +645,23 @@ impl FilesPanel {
                     .child(Self::info_row("类型", kind, p))
                     .child(Self::info_row("大小", size, p))
                     .child(Self::info_row("修改", time, p))
-                    .child(Self::info_row("属主", owner, p)),
+                    .when(!self.windows_local(), |d| d.child(Self::info_row("属主", owner, p))),
             )
             .child(div().h(px(1.)).flex_none().mt(px(4.)).bg(p.line))
+            .when(self.windows_local(), |d| {
+                let path = match subject {
+                    Subject::Entry(entry) => entry.path.clone(),
+                    Subject::Parent => self.model.parent_dir().unwrap_or_else(|| self.model.cwd().to_owned()),
+                    Subject::Dir(_) => self.model.cwd().to_string(),
+                };
+                d.child(crate::ui::ellipsis("native-file-path", path.replace('/', "\\"))
+                    .text_ellipsis_middle().text_size(px(12.)).text_color(p.tx2))
+                    .child(Self::button("show-file-properties", "在资源管理器中显示", false, p)
+                        .on_click(cx.listener(move |this, _, w, cx| this.path_action(MenuAction::Finder, &path, w, cx))))
+                    .child(div().text_size(px(12.)).line_height(px(18.)).text_color(p.tx2)
+                        .child("在文件属性的「安全」选项卡中查看和管理访问权限。"))
+            })
+            .when(!self.windows_local(), |d| d
             .child(
                 div().flex_none()
                     .flex()
@@ -708,10 +718,8 @@ impl FilesPanel {
                     })),
             )
             .child(
-                Self::button("apply-chmod", "应用 chmod", false, p)
-                    .h(px(34.))
-                    .rounded(px(11.))
-                    .when(!can_apply, |d| d.opacity(0.5))
+                crate::ui::action("apply-chmod", "应用 chmod", crate::ui::ButtonSize::Normal,
+                    crate::ui::ActionTone::Plain, can_apply, p)
                     .when(can_apply, |d| {
                         d.cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.apply_chmod(cx)))
                     }),
@@ -720,25 +728,14 @@ impl FilesPanel {
                 self.model
                     .chmod_error()
                     .map(|error| div().text_size(px(12.)).text_color(p.err).child(error.to_string())),
-            )
+            ))
             .child(div().flex_1())
             .children(editable_path.map(|path| {
-                let button = Self::button("open-editor", "用内置编辑器打开", true, p)
-                    .h(px(38.))
-                    .rounded(px(12.))
-                    .text_size(px(13.));
-                if can_edit {
-                    button
-                        .cursor_pointer()
-                        .hover(|d| d.opacity(0.88))
-                        .on_click(cx.listener(move |this, _, _, cx| this.open_in_editor(path.clone(), cx)))
-                } else {
-                    let tip = if self.is_local() { "目录就绪后可用" } else { "连接就绪后可用" };
-                    button
-                        .opacity(0.45)
-                        .cursor_not_allowed()
-                        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-                }
+                let tip = if self.is_local() { "目录就绪后可用" } else { "连接就绪后可用" };
+                Self::tool("open-editor", "用内置编辑器打开", true, (!can_edit).then_some(tip), p)
+                    .when(can_edit, |button| button.on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_in_editor(path.clone(), cx)
+                    })))
             }));
         div().id("file-details")
             .flex().flex_col().flex_none()
@@ -751,42 +748,59 @@ impl FilesPanel {
     }
 }
 
+pub(super) struct MenuEntry {
+    id: &'static str,
+    label: &'static str,
+    icon: Lucide,
+    pub(super) action: MenuAction,
+    pub(super) enabled: bool,
+}
+
 impl FilesPanel {
-    /// The right-click menu of a row, drawn over everything at the place it was opened.
-    fn render_menu(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.menu.clone()?;
+    // Mouse and keyboard always resolve the same platform-specific rows.
+    pub(super) fn menu_entries(&self, menu: &super::panel::RowMenu) -> Vec<MenuEntry> {
         let ops = self.model.ops_enabled();
-        let grid = ops && self.model.draft().is_some();
-        let item = |id: &'static str,
-                    label: &'static str,
-                    action: MenuAction,
-                    enabled: bool,
-                    danger: bool,
-                    cx: &mut Context<Self>| {
-            crate::ui::menu::item(id, enabled, danger, p)
-                .when(enabled, |d| d.on_click(cx.listener(move |this, _, window, cx| this.menu_action(action, window, cx))))
-                .child(label)
-        };
-        let (open_label, open_enabled) =
-            if menu.opens_dir { ("打开", ops) } else { ("用内置编辑器打开", ops && menu.editable) };
-        Some(
-            deferred(
-                anchored().position(menu.position).snap_to_window_with_margin(px(8.)).child(
-                    crate::ui::menu::card("row-menu", p)
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)))
-                        .child(item("menu-open", open_label, MenuAction::Open, open_enabled, false, cx))
-                        .when(!self.is_local(), |menu| menu.child(item("menu-download", "下载", MenuAction::Download, ops, false, cx)))
-                        .when(self.is_local(), |menu| menu.child(item("menu-finder", if cfg!(windows) { "在资源管理器中显示" } else { "在 Finder 中显示" }, MenuAction::Finder, ops, false, cx))
-                            .child(item("menu-default", "用默认应用打开", MenuAction::DefaultApp, ops, false, cx)))
-                        .child(item("menu-rename", "重命名", MenuAction::Rename, ops, false, cx))
-                        .child(item("menu-copy", if self.is_local() { "拷贝路径" } else { "复制路径" }, MenuAction::CopyPath, true, false, cx))
-                        .child(item("menu-perm", "修改权限", MenuAction::Permissions, grid, false, cx))
-                        .child(item("menu-delete", if self.is_local() { if cfg!(windows) { "移到回收站" } else { "移到废纸篓" } } else { "删除" }, MenuAction::Delete, ops, true, cx)),
-                ),
-            )
-            .with_priority(2)
-            .into_any_element(),
-        )
+        let local = self.is_local();
+        let windows = self.windows_local();
+        let mut rows = Vec::new();
+        let mut add = |id, label, icon, action, enabled| rows.push(MenuEntry {id, label, icon, action, enabled});
+        add("menu-open", if menu.opens_dir { "打开" } else { "用内置编辑器打开" },
+            if menu.opens_dir { Lucide::FolderOpen } else { Lucide::FilePen }, MenuAction::Open, ops && (menu.opens_dir || menu.editable));
+        if local {
+            add("menu-finder", if windows { "在资源管理器中显示" } else { "在 Finder 中显示" }, Lucide::FolderSearch, MenuAction::Finder, ops);
+            add("menu-default", "用默认应用打开", Lucide::ExternalLink, MenuAction::DefaultApp, ops);
+        } else {
+            add("menu-download", "下载", Lucide::Download, MenuAction::Download, ops);
+        }
+        add("menu-rename", "重命名", Lucide::Pencil, MenuAction::Rename, ops);
+        add("menu-copy", if local && !windows { "拷贝路径" } else { "复制路径" }, Lucide::Copy, MenuAction::CopyPath, true);
+        if !windows { add("menu-perm", "修改权限", Lucide::LockKeyhole, MenuAction::Permissions, ops && self.model.draft().is_some()); }
+        add("menu-delete", if windows { "移到回收站" } else if local { "移到废纸篓" } else { "删除" }, Lucide::Trash, MenuAction::Delete, ops);
+        rows
+    }
+    fn render_menu(&self, p: &Palette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::ui::menu;
+        let model = self.menu.as_ref()?;
+        let mut card = menu::card("row-menu", p)
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close_menu(cx)));
+        for row in self.menu_entries(model) {
+            let action = row.action;
+            let danger = action == MenuAction::Delete;
+            if danger { card = card.child(menu::separator(p)); }
+            card = card.child(menu::item(row.id, row.enabled, danger, p)
+                .when(row.enabled && model.cursor == Some(action), |d| d.bg(if danger { p.errs } else { p.accs }))
+                .on_mouse_move(cx.listener(move |s, _, _, cx| {
+                    let cursor = row.enabled.then_some(action);
+                    if let Some(m) = &mut s.menu && m.cursor != cursor {
+                        m.cursor = cursor;
+                        cx.notify();
+                    }
+                }))
+                .when(row.enabled, |d| d.on_click(cx.listener(move |s, _, window, cx| s.menu_action(action, window, cx))))
+                .child(menu::icon(row.icon)).child(row.label));
+        }
+        Some(deferred(anchored().position(model.position).snap_to_window_with_margin(px(8.)).child(card))
+            .with_priority(2).into_any_element())
     }
 }
 
@@ -809,7 +823,7 @@ impl Render for FilesPanel {
             .child(div().flex().flex_1().min_w_0().min_h_0().gap(px(10.)).opacity(details)
                 .child(self.render_files_card(toolbar,&p,cx))
                 .when(inline,|d|d.child(self.render_details(window,&p,cx))))
-            .children(self.render_queue(&p,cx))
+            .children(self.render_queue(window.viewport_size().height.into(), &p, cx))
             .children(self.render_menu(&p,cx))
             .when(!inline&&self.details_open,|d|d.child(
                 div().id("file-detail-overlay").absolute().inset_0().occlude().bg(p.scrim).flex().justify_end()

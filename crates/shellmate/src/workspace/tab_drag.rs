@@ -10,6 +10,8 @@ use std::cell::Cell;
 pub(super) mod debug;
 #[cfg(target_os = "macos")]
 mod ghost;
+#[cfg(windows)]
+mod windows;
 #[cfg(test)]
 mod tests;
 
@@ -129,7 +131,8 @@ fn over_at(screen: Point<Pixels>, excluded: Option<AnyWindowHandle>, window: &Wi
                 }
                 let workspace = Hub::entry(handle, cx).and_then(|entry| entry.workspace.upgrade());
                 let strip = workspace.as_ref().map(|entity| &entity.read(cx).tab_strip);
-                hit_window(handle, screen_bounds(w), strip, screen)
+                let location = if cfg!(windows) { screen * (window.scale_factor() / w.scale_factor()) } else { screen };
+                hit_window(handle, screen_bounds(w), strip, location)
             };
             if handle == window.window_handle() {
                 inspect(window, cx)
@@ -300,7 +303,11 @@ fn notify_marker(over: Over, cx: &mut App) {
 }
 
 fn pointer_screen(position: Point<Pixels>, window: &Window, mode: DragMode) -> Point<Pixels> {
-    #[cfg(not(target_os="macos"))] let _ = mode;
+    #[cfg(not(any(target_os="macos", windows)))] let _ = mode;
+    #[cfg(windows)]
+    if matches!(mode, DragMode::MoveWindow { .. }) && let Some(pointer) = windows::pointer(window) {
+        return pointer;
+    }
     #[cfg(target_os = "macos")]
     if matches!(mode, DragMode::MoveWindow { .. }) && let Some(top) = primary_screen_top() {
         // Moving the event receiver changes its coordinate space while AppKit is dispatching
@@ -327,6 +334,10 @@ fn follow_at(screen: Point<Pixels>, window: &mut Window, cx: &mut App) {
     if previous.marker() != over.marker() {
         notify_marker(previous, cx);
         notify_marker(over, cx);
+    }
+    #[cfg(windows)]
+    if matches!(active.mode, DragMode::MoveWindow { .. }) {
+        windows::move_client(window, screen - active.window_grab, cx);
     }
     #[cfg(target_os = "macos")]
     match active.mode {
@@ -357,11 +368,13 @@ fn clear(cx: &mut App) -> Option<ActiveDrag> {
 }
 
 fn restore_window(drag: ActiveDrag, cancelled: bool, window: &mut Window, cx: &mut App) {
-    #[cfg(not(target_os="macos"))] let _ = cancelled;
+    #[cfg(not(any(target_os="macos", windows)))] let _ = cancelled;
     if let Some(origin) = drag.mode.restore_origin() {
-        #[cfg(not(target_os="macos"))] let _ = origin;
+        #[cfg(not(any(target_os="macos", windows)))] let _ = origin;
         let restore = move |window: &mut Window, cx: &mut App| {
-            #[cfg(not(target_os="macos"))] let _ = (window, cx);
+            #[cfg(not(any(target_os="macos", windows)))] let _ = (window, cx);
+            #[cfg(windows)]
+            if cancelled { windows::move_client(window, origin, cx); }
             #[cfg(target_os = "macos")]
             {
                 if cancelled { ghost::move_window(window, origin, cx); }
@@ -530,7 +543,7 @@ fn finish(drag: ActiveDrag, over: Over, screen: Point<Pixels>, size: Size<Pixels
 
 /// Correct the new frame using the first real layout, rather than a fixed tab width/sidebar size.
 pub(super) fn place_new_tab(entry: &hub::Entry, id: usize, pointer: Point<Pixels>, grab: Point<Pixels>, cx: &mut App) {
-    #[cfg(not(target_os="macos"))] let _ = (pointer,grab);
+    #[cfg(not(any(target_os="macos", windows)))] let _ = (pointer,grab);
     let owner = entry.workspace.clone();
     let _ = entry.handle.update(cx, |_, window, _| {
         window.on_next_frame(move |window, _| window.on_next_frame(move |window, cx| {
@@ -538,7 +551,9 @@ pub(super) fn place_new_tab(entry: &hub::Entry, id: usize, pointer: Point<Pixels
             let ws = owner.read(cx);
             let Some(index) = ws.sessions.iter().position(|s| s.id == id) else { return };
             if let Some((_, rect)) = ws.tab_strip.tabs.iter().find(|(i, _)| *i == index) {
-                #[cfg(not(target_os="macos"))] let _ = (window,rect);
+                #[cfg(not(any(target_os="macos", windows)))] let _ = (window,rect);
+                #[cfg(windows)]
+                windows::move_client(window, pointer - grab - rect.origin, cx);
                 #[cfg(target_os = "macos")]
                 ghost::move_window(window, pointer - grab - rect.origin, cx);
             }

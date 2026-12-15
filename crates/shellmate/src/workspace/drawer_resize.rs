@@ -16,7 +16,15 @@ pub(super) fn stored_width(value: Option<&str>) -> f32 {
 }
 
 pub(super) fn clamp_width(width: f32, window: f32, sidebar: f32) -> f32 {
-    let max = (window - sidebar - TERMINAL_MIN - CHROME).clamp(0., MAX_WIDTH);
+    limit_width(width, window, sidebar, false)
+}
+
+fn limit_width(width: f32, window: f32, sidebar: f32, windows_terminal: bool) -> f32 {
+    let available = window - sidebar - CHROME;
+    // Preserve the usual 480px for the terminal whenever possible. On a narrow
+    // Windows terminal, split the shortage so the AI composer stays usable.
+    let reserve = if windows_terminal { (available - 288.).clamp(384., TERMINAL_MIN) } else { TERMINAL_MIN };
+    let max = (available - reserve).clamp(0., MAX_WIDTH);
     // Below the combined minima, the terminal reserve takes precedence.
     width.max(DEFAULT_WIDTH).min(max)
 }
@@ -42,12 +50,14 @@ impl Drag {
 }
 
 impl Workspace {
-    pub(super) fn drawer_width(&self, window: &Window) -> f32 {
-        clamp_width(
-            self.ai_drawer_width,
-            f32::from(window.viewport_size().width),
-            self.sidebar_motion.frame.width,
-        )
+    pub(crate) fn drawer_width(&self, window: &Window) -> f32 {
+        let width = f32::from(window.viewport_size().width);
+        let sidebar = self.sidebar_motion.frame.width;
+        if theme::windows_chrome() && self.active.and_then(|ix| self.sessions.get(ix)).is_some_and(|s| s.panel == Panel::Terminal) {
+            limit_width(self.ai_drawer_width, width, sidebar, true)
+        } else {
+            clamp_width(self.ai_drawer_width, width, sidebar)
+        }
     }
 
     fn save_drawer_width(&self) {
@@ -150,6 +160,17 @@ mod tests {
         assert_eq!(clamp_width(900., 1400., SIDEBAR_WIDTH), 612.);
         assert_eq!(clamp_width(900., 1400., 0.), 896.);
         assert_eq!(clamp_width(900., 1400., RAIL_WIDTH), 896. - RAIL_WIDTH);
+    }
+
+    #[test]
+    fn narrow_windows_keep_the_composer_and_terminal_readable() {
+        assert_eq!(limit_width(560., 980., SIDEBAR_WIDTH, true), 288.);
+        for width in 980..=1600 {
+            let w = width as f32;
+            let drawer = limit_width(560., w, SIDEBAR_WIDTH, true);
+            assert!(drawer >= 288. && w - SIDEBAR_WIDTH - CHROME - drawer >= 384.);
+            if w >= 1100. { assert_eq!(drawer, clamp_width(560., w, SIDEBAR_WIDTH)); }
+        }
     }
 
     #[test]

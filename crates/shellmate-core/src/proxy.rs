@@ -1,4 +1,4 @@
-//! SSH transport policy. Saved settings contain addresses only, never credentials.
+//! SSH transport policy for the first hop of a route.
 use serde::{Deserialize, Serialize};
 
 /// Network proxy used before the first SSH hop.
@@ -14,6 +14,8 @@ pub enum ProxyConfig {
     System,
     /// An explicitly configured endpoint.
     Custom { endpoint: ProxyEndpoint },
+    /// Local command whose standard input and output carry SSH packets.
+    Command { command: String },
 }
 
 /// Supported TCP tunnel protocols.
@@ -79,7 +81,41 @@ pub fn authority(host: &str, port: u16) -> String {
 }
 
 impl ProxyConfig {
+    pub fn command(&self) -> Option<&str> {
+        match self {
+            Self::Command { command } => Some(command),
+            _ => None,
+        }
+    }
+
+    /// A local command belongs to the hop whose placeholders it expands. A
+    /// ProxyJump target may reach its first jump through that jump's command.
+    pub fn for_route(hosts: &[crate::Host]) -> Result<Self, String> {
+        let Some((first, rest)) = hosts.split_first() else {
+            return Err("没有可连接的主机".into());
+        };
+        let target = rest.last().unwrap_or(first);
+        if target.protocol != crate::Protocol::Ssh {
+            return Ok(Self::Direct);
+        }
+        if rest.iter().any(|host| host.proxy.command().is_some()) {
+            return Err("ProxyCommand 只能用于 SSH 路径的第一站，请检查跳板机配置".into());
+        }
+        if !rest.is_empty() && first.proxy.command().is_some() {
+            if !matches!(target.proxy, Self::Inherit | Self::Direct) {
+                return Err("第一台跳板机使用 ProxyCommand，无法同时使用目标主机的网络代理".into());
+            }
+            return Ok(first.proxy.clone());
+        }
+        Ok(target.proxy.clone())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
+        if let Self::Command { command } = self
+            && (command.trim().is_empty() || command.contains(['\0', '\r', '\n']))
+        {
+            return Err("ProxyCommand 应填写一行本机命令".into());
+        }
         if let Self::Custom { endpoint } = self {
             endpoint.validate()?;
         }

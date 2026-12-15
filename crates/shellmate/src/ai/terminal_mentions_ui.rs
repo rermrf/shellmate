@@ -172,8 +172,10 @@ impl Drawer {
         } else if a.is::<input::MoveDown>() {
             self.state.mentions.navigate(true);
         } else if a.is::<input::Escape>() {
-            self.dismiss_mentions();
-            self.input.focus_handle(cx).focus(w, cx);
+            if !searching || !crate::ui::clear_search(&self.terminal_search, w, cx) {
+                self.dismiss_mentions();
+                self.input.focus_handle(cx).focus(w, cx);
+            }
         } else if a.is::<input::IndentInline>()
             || a.downcast_ref::<input::Enter>()
                 .is_some_and(|e| !e.shift && !e.secondary)
@@ -262,7 +264,7 @@ impl Drawer {
                                     .text_color(p.tx)
                                     .child(row.label.clone()),
                             )
-                            .when(referenced, |d| d.child(div().text_color(p.acc).child("✓"))),
+                            .when(referenced, |d| d.child(div().text_color(p.acc).child(crate::ui::check_icon()))),
                     )
                     .child(
                         div()
@@ -319,12 +321,7 @@ impl Drawer {
                     .left_0()
                     .right_0()
                     .mb(px(6.))
-                    .p(px(6.))
-                    .rounded(px(16.))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.line)
-                    .shadow(crate::ui::card_shadow(&p))
+                    .map(|d| crate::ui::menu::surface(d, &p))
                     .on_mouse_down(MouseButton::Left, |_, w, cx| {
                         w.prevent_default();
                         cx.stop_propagation();
@@ -353,7 +350,7 @@ impl Drawer {
                         d.child(
                             div()
                                 .mb(px(4.))
-                                .child(gpui::component::input::Input::new(&self.terminal_search)),
+                                .child(crate::ui::search_input(&self.terminal_search, crate::ui::Surface::Card)),
                         )
                     })
                     .child(list),

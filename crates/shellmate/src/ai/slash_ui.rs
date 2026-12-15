@@ -1,9 +1,6 @@
 use super::Drawer;
 use crate::{
-    ai::{
-        commands::{self, COMMANDS, ComposerKey, Dispatch},
-        tasks::Status,
-    },
+    ai::commands::{self, COMMANDS, ComposerKey, Dispatch},
     theme::ActivePalette,
 };
 use gpui::{
@@ -19,7 +16,6 @@ pub(super) struct LocalCard {
 pub(super) enum LocalBody {
     Hint(String),
     Help,
-    Tasks,
 }
 impl Drawer {
     pub(super) fn local(&mut self, body: LocalBody, cx: &mut Context<Self>) {
@@ -59,7 +55,7 @@ impl Drawer {
                 }
                 "memory" => self.open_memory(None, w, cx),
                 "clear" => self.new_conversation(w, cx),
-                "tasks" => self.local(LocalBody::Tasks, cx),
+                "tasks" => self.open_tasks(false, cx),
                 "help" => self.local(LocalBody::Help, cx),
                 "mode" => {
                     if let Some(mode) = commands::mode(&args) {
@@ -98,6 +94,19 @@ impl Drawer {
         let composer_focused = self.input.focus_handle(cx).contains_focused(w, cx);
         if self.conversation_picker_action(action,w,cx){return;}
         if self.mention_action(action,w,cx){return;}
+        if (self.state.task_center.open || self.state.queue_expanded) && self.state.child_page.selected.is_none()
+            && (action as &dyn Action).as_any().is::<input::Escape>()
+            && !self.popup.open && !self.permission_menu && !self.state.context_popover.open
+            && !self.input_composing(w, cx)
+        {
+            self.state.queue_expanded = false;
+            self.state.task_center.back();
+            self.focus_composer(w, cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            cx.notify();
+            return;
+        }
         if self.state.child_page.selected.is_some()
             && !self.question_input_focused(w,cx)
             && (action as &dyn Action).as_any().is::<input::Escape>()
@@ -133,6 +142,15 @@ impl Drawer {
                 return;
             }
         }
+        if composer_focused && self.editing_queue()
+            && (action as &dyn Action).as_any().is::<input::Escape>()
+            && !self.input_composing(w, cx)
+        {
+            self.finish_queue_edit(w, cx);
+            cx.stop_propagation();
+            w.prevent_default();
+            return;
+        }
         if !self.popup.open && self.navigate_history_action(action,w,cx){return;}
         match route_action(
             action,
@@ -151,8 +169,10 @@ impl Drawer {
                 self.input.focus_handle(cx).focus(w, cx);
             }
             ActionRoute::Composer(key) => match key {
-                ComposerKey::Previous => self.popup.navigate(false),
-                ComposerKey::Next => self.popup.navigate(true),
+                key @ (ComposerKey::Previous | ComposerKey::Next) => {
+                    self.popup.navigate(matches!(key, ComposerKey::Next));
+                    self.slash_scroll.scroll_to_item(self.popup.selected);
+                }
                 ComposerKey::Dismiss => self.popup.escape(),
                 ComposerKey::Complete => {
                     if let Some(text) = self.popup.complete() {
@@ -182,12 +202,15 @@ impl Drawer {
             return None;
         }
         let p = cx.palette().clone();
+        // The transcript ends at the top of the composer, including its optional cards.
+        let available = f32::from(self.scroll.bounds().bottom());
+        let height = if available > 0. { (available - 40.).clamp(68., 324.) } else { 260. };
         Some(
-            div()
+            deferred(div()
                 .id("ai-slash-popup")
                 .absolute()
                 .bottom(relative(1.))
-                .left(px(10.))
+                .w(px((self.layout.width - 20.).clamp(270., 420.)))
                 .right(px(10.))
                 .mb(px(6.))
                 .p(px(6.))
@@ -196,6 +219,10 @@ impl Drawer {
                 .border_1()
                 .border_color(p.line)
                 .shadow(crate::ui::card_shadow(&p))
+                .child(div().id("ai-slash-list")
+                .track_scroll(&self.slash_scroll)
+                .max_h(px(height))
+                .overflow_y_scroll()
                 .flex()
                 .flex_col()
                 .gap(px(2.))
@@ -203,12 +230,13 @@ impl Drawer {
                     let name = c.name;
                     div()
                         .id(("slash-command", i))
+                        .flex_none().line_height(px(16.))
                         .px(px(10.))
                         .py(px(8.))
                         .rounded(px(10.))
                         .cursor_pointer()
                         .when(i == self.popup.selected, |d| d.bg(p.accs))
-                        .hover(|d| d.bg(p.card2))
+                        .when(i != self.popup.selected, |d| d.hover(|d| d.bg(p.card2)))
                         .child(
                             div()
                                 .flex()
@@ -246,8 +274,8 @@ impl Drawer {
                             };
                             s.dispatch_input(&text, w, cx);
                         }))
-                }))
-                .into_any_element(),
+                }))))
+                .with_priority(2).into_any_element(),
         )
     }
     pub(super) fn local_cards_at(&self, turn: usize, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -261,7 +289,6 @@ impl Drawer {
                 let title = match &c.body {
                     LocalBody::Hint(_) => "本地提示",
                     LocalBody::Help => "/help · 命令",
-                    LocalBody::Tasks => "/tasks · 任务",
                 };
                 let mut card = super::agent_ui::step_surface(&p)
                     .flex_none()
@@ -302,7 +329,7 @@ impl Drawer {
                                     .text_color(p.tx2)
                                     .hover(|d| d.bg(p.card3))
                                     .tooltip(|window, cx| Tooltip::new("关闭本地卡片").build(window, cx))
-                                    .child("×")
+                                    .child(crate::ui::close_icon(13.))
                                     .on_click(cx.listener(move |s, _, _, cx| {
                                         s.state.local_cards.remove(i);
                                         cx.notify();
@@ -353,105 +380,6 @@ impl Drawer {
                                             .text_size(px(11.))
                                             .text_color(p.tx2)
                                             .child(c.description),
-                                    ),
-                            );
-                        }
-                    }
-                    LocalBody::Tasks => {
-                        if self.has_running_tasks() {
-                            card = card.child(
-                                super::agent_ui::step_actions().child(
-                                    super::agent_ui::pill_action(
-                                        "stop-all-tasks",
-                                        "停止全部任务",
-                                        super::agent_ui::ActionTone::Danger,
-                                        cx,
-                                    )
-                                    .on_click(cx.listener(|s, _, _, cx| s.stop_all_tasks(cx))),
-                                ),
-                            );
-                        }
-                        let tasks = if self.fixture {
-                            self.fixture_tasks.clone()
-                        } else {
-                            self.tasks.as_ref().map(|t| t.list()).unwrap_or_default()
-                        };
-                        if tasks.is_empty() {
-                            card = card.child("暂无任务");
-                        }
-                        for (n, task) in tasks.into_iter().enumerate() {
-                            let running = task.status == Status::Running;
-                            let status = task.status_text();
-                            let id = task.id.clone();
-                            let output_id = task.output_id.clone();
-                            card = card.child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(5.))
-                                    .when(n > 0, |d| d.pt(px(9.)).border_t_1().border_color(p.line))
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .child(div().flex_1().child(if task.id.starts_with("pty-"){"独立终端".to_owned()}else{format!("任务 #{} · {}",task.id,task.target_label())}))
-                                            .when(
-                                                task.kind == crate::ai::tasks::Kind::Command,
-                                                |d| {
-                                                    d.child(
-                                                        super::agent_ui::step_action(
-                                                            ("local-output", i * 1000 + n),
-                                                            if id.starts_with("pty-"){"查看终端"}else{"查看输出"},
-                                                            cx,
-                                                        )
-                                                        .on_click(cx.listener(
-                                                            move |s, _, w, cx| {
-                                                                s.reveal_output(&output_id, w, cx)
-                                                            },
-                                                        )),
-                                                    )
-                                                },
-                                            )
-                                            .when(running, |d| {
-                                                d.child(
-                                                    super::agent_ui::pill_action(
-                                                        ("local-stop", i * 1000 + n),
-                                                        "停止任务",
-                                                        super::agent_ui::ActionTone::Danger,
-                                                        cx,
-                                                    )
-                                                    .on_click(cx.listener(
-                                                        move |s, _, _, cx| {
-                                                            if s.fixture {
-                                                                if let Some(t) = s
-                                                                    .fixture_tasks
-                                                                    .iter_mut()
-                                                                    .find(|t| t.id == id)
-                                                                {
-                                                                    t.status = Status::Stopped;
-                                                                }
-                                                            } else if let Some(t) = &s.tasks {
-                                                                t.stop(&id);
-                                                            }
-                                                            cx.notify();
-                                                        },
-                                                    )),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_family(crate::theme::MONO_FONT)
-                                            .text_size(px(11.))
-                                            .whitespace_normal()
-                                            .child(task.command),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(11.))
-                                            .text_color(if running { p.acc } else { p.tx3 })
-                                            .child(status),
                                     ),
                             );
                         }

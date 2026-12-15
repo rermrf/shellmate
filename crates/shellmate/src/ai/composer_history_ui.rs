@@ -8,7 +8,7 @@ impl Drawer {
     fn history_key(&self) -> String {
         format!("{}:{}", self.state.id, self.media_key())
     }
-    fn history_draft(&self, cx: &App) -> Draft {
+    pub(super) fn history_draft(&self, cx: &App) -> Draft {
         let input = self.input.read(cx);
         Draft {
             text: input.value().to_string(),
@@ -41,7 +41,7 @@ impl Drawer {
             self.apply_history_draft(draft, w, cx);
         }
     }
-    fn apply_history_draft(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn apply_history_draft(&mut self, draft: Draft, w: &mut Window, cx: &mut Context<Self>) {
         self.restore_images(draft.images);
         self.input.update(cx, |i, cx| {
             i.set_value(super::inline_references::content(&draft.text,&draft.references), w, cx);
@@ -70,7 +70,7 @@ impl Drawer {
             || modifiers.alt
             || modifiers.platform
             || self.media_loading()
-            || self.state.editing_message.is_some()
+            || self.editing_queue()
             || self.state.mentions.open()
             || self.popup.open
             || self.permission_menu

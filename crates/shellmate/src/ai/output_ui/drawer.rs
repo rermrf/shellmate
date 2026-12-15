@@ -1,7 +1,7 @@
 use super::*;
 
 impl Drawer {
-    pub(in crate::ai::panel) fn prepare_output_views(&mut self, cx: &mut Context<Self>) {
+    pub(in crate::ai::panel) fn prepare_output_views(&mut self, tasks: &[crate::ai::tasks::overview::Row], cx: &mut Context<Self>) {
         let mut sources = Vec::new();
         let mut initially_open = BTreeSet::new();
         let mut generic = Vec::new();
@@ -38,10 +38,13 @@ impl Drawer {
                 continue;
             }
             let key = self.tool_key(&scope, &step.call.id, false);
-            if self.tool_open(
-                &key,
-                crate::ai::tool_model::command_status(step.display.as_ref(), Some(&step.result)),
-            ) {
+            let task = self.tool_task(&scope, &step.call.id, step.result.output_id.as_deref());
+            let status = if step.call.name == "run_command" {
+                crate::ai::tool_model::execution_status(task.as_ref(), step.display.as_ref(), Some(&step.result))
+            } else {
+                crate::ai::tool_model::command_status(step.display.as_ref(), Some(&step.result))
+            };
+            if self.tool_open(&key, status) {
                 initially_open.insert(key.clone());
             }
             let preview = if step.call.name == "web_fetch" {
@@ -57,9 +60,7 @@ impl Drawer {
             } else {
                 None
             };
-            let running = self
-                .tool_task(&scope, &step.call.id, step.result.output_id.as_deref())
-                .is_some_and(|t| t.status == crate::ai::tasks::Status::Running);
+            let running = task.is_some_and(|t| t.status == crate::ai::tasks::Status::Running);
             sources.push(source(
                 key,
                 step.result.output_id.clone(),
@@ -99,28 +100,15 @@ impl Drawer {
                 }
             }
         }
-        {
-            let tasks = if self.fixture {
-                self.fixture_tasks.clone()
-            } else {
-                self.tasks.as_ref().map(|t| t.list()).unwrap_or_default()
-            };
-            for task in tasks
-                .into_iter()
-                .filter(|t| t.kind == crate::ai::tasks::Kind::Command)
-            {
-                let key = format!("output:{}", task.output_id);
-                if let Some(s) = sources.iter_mut().find(|s| s.key == key) {
-                    s.running = task.status == crate::ai::tasks::Status::Running;
-                } else {
-                    sources.push(source(
-                        key,
-                        Some(task.output_id),
-                        "",
-                        task.status == crate::ai::tasks::Status::Running,
-                    ));
-                }
-            }
+        // Task details have their own reader and scroll position. In particular,
+        // an active command may not have a transcript entry to navigate to yet.
+        if let Some(key) = &self.state.task_center.detail {
+            let running = tasks.iter().find(|t| t.key() == *key).is_some_and(|t| t.running());
+            let preview = sources.iter().find(|s| s.output.as_ref() == Some(&key.output))
+                .map(|s| s.preview.as_str()).unwrap_or_default();
+            let id = format!("output:{}", key.output);
+            if !self.state.output_panes.contains_key(&id) { initially_open.insert(id.clone()); }
+            sources.push(source(id, Some(key.output.clone()), preview, running));
         }
         for source in sources {
             let key = source.key.clone();
@@ -145,77 +133,14 @@ impl Drawer {
                 if initially_open.contains(&key) {
                     pane.update(cx, |s, cx| s.open(cx));
                 }
-                let subscription = cx.subscribe(&pane, |s, _, _: &Reading, cx| {
-                    s.state.follow_bottom = false;
+                let in_tasks = key.starts_with("output:");
+                let subscription = cx.subscribe(&pane, move |s, _, _: &Reading, cx| {
+                    if !in_tasks { s.state.follow_bottom = false; }
                     cx.notify();
                 });
                 self.state.output_subscriptions.push(subscription);
                 self.state.output_panes.insert(key, pane);
             }
         }
-    }
-    pub(in crate::ai::panel) fn reveal_output(
-        &mut self,
-        id: &str,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if id.starts_with("pty-"){crate::ai::pty_ui::show(id,cx);return;}
-        let tasks = if self.fixture {
-            self.fixture_tasks.clone()
-        } else {
-            self.tasks.as_ref().map(|t| t.list()).unwrap_or_default()
-        };
-        let owner = tasks.iter().find(|t| t.output_id == id).and_then(|t| t.owner.clone());
-        let scope = if let Some(owner) = owner {
-            let owner = self.tasks.as_ref().and_then(|t| t.latest_agent(&owner))
-                .map(|(view, _, _)| view.id).unwrap_or(owner);
-            self.open_child(&owner, w, cx);
-            self.prepare_output_views(cx);
-            format!("child:{owner}")
-        } else {
-            "main".into()
-        };
-        let key = self
-            .state
-            .output_panes
-            .iter()
-            .find(|(key, p)| {
-                key.starts_with(&format!("tool:{}:{scope}:", self.state.id))
-                    && p.read(cx).source.output.as_deref() == Some(id)
-            })
-            .map(|(key, _)| key.clone())
-            .unwrap_or_else(|| format!("output:{id}"));
-        self.state.tool_expanded.insert(key.clone());
-        self.state.tool_collapsed.remove(&key);
-        self.state.follow_bottom = false;
-        if let Some(pane) = self.state.output_panes.get(&key) {
-            pane.update(cx, |s, cx| s.open(cx));
-        }
-        let drawer = cx.entity().downgrade();
-        let conversation = self.state.id.clone();
-        w.on_next_frame(move |w, _| {
-            w.on_next_frame(move |_, cx| {
-                drawer
-                    .update(cx, |s, cx| {
-                        if s.state.id != conversation {
-                            return;
-                        }
-                        if let Some(pane) = s.state.output_panes.get(&key) {
-                            let y = pane.read(cx).anchor.borrow().top();
-                            let visible = s.scroll.bounds();
-                            let current = s.scroll.offset();
-                            let max = s.scroll.max_offset();
-                            s.scroll.set_offset(point(
-                                current.x,
-                                (current.y + visible.top() - y).clamp(-max.y, px(0.)),
-                            ));
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-            })
-        });
-        cx.notify();
     }
 }

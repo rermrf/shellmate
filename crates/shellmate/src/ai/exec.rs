@@ -121,16 +121,37 @@ pub fn session_cwd(local: bool, shell_pid: Option<i32>, reported: Option<&str>) 
             .map(str::to_owned)
     }
 }
-impl Binding {
-    /// The model and all delegated commands use this same per-turn snapshot.
-    fn local_directory(&self) -> Result<PathBuf, &'static str> {
-        self.capabilities
-            .cwd
-            .as_deref()
-            .filter(|path| std::path::Path::new(path).is_absolute())
-            .map(PathBuf::from)
-            .ok_or("无法确定当前终端的工作目录，命令未执行；请确认该终端仍然打开后重试")
+/// Both the approval preview and the executor use the bound directory, never
+/// the focused tab or the application's own working directory. Busy is transient
+/// and remains a live terminal check, not a permanent property of the approval.
+pub(super) fn channel_issue(
+    caps: &shellmate_ai::agent::Capabilities,
+    local: bool,
+    call: &ToolCall,
+    target: Target,
+    command: &str,
+) -> Option<&'static str> {
+    if command.trim().is_empty() {
+        return Some("命令不能为空");
     }
+    if !caps.offers(target) {
+        return Some("此会话不支持该执行目标");
+    }
+    if target == Target::Terminal {
+        if call.cwd.is_some() {
+            return Some("已指定工作目录，请使用独立通道");
+        }
+        if command.chars().any(char::is_control) {
+            return Some("终端内只支持单行命令，请移除控制字符或使用独立通道");
+        }
+    } else if local {
+        if !caps.cwd.as_deref().is_some_and(|path| std::path::Path::new(path).is_absolute()) {
+            return Some("无法确定当前终端的工作目录，请确认终端仍然打开");
+        }
+    } else if call.destination.is_some() && !caps.cwd.as_deref().is_some_and(|p| p.starts_with('/')) {
+        return Some("远端工作目录未知，请指定绝对目录或在目标终端中执行");
+    }
+    None
 }
 pub async fn disconnected(alive: &AtomicBool) {
     while alive.load(Ordering::Acquire) {
@@ -310,23 +331,14 @@ impl Executor for AppExecutor {
     }
     fn execute(&self, call: ToolCall) -> futures::future::BoxFuture<'_, ToolOutcome> {
         Box::pin(async move {
-            if call.cwd.is_some() && call.target!=Target::Background {return ToolOutcome::Failed("此步骤指定了独立通道工作目录，请保留该通道或重新提出命令".into());}
-            if !self.binding.capabilities.offers(call.target) {
-                return ToolOutcome::Failed("此会话不支持该执行目标".into());
-            }
             if !self.binding.alive.load(Ordering::Acquire) {
                 return ToolOutcome::Disconnected;
             }
-            // Refuse before reserving a task or running a process. Never replace
-            // an unknown terminal directory with HOME or the application cwd.
-            let cwd = if call.target == Target::Background && self.binding.local {
-                match self.binding.local_directory() {
-                    Ok(path) => Some(path),
-                    Err(error) => return ToolOutcome::Failed(error.into()),
-                }
-            } else {
-                None
-            };
+            let caps = &self.binding.capabilities;
+            if let Some(issue) = channel_issue(caps, self.binding.local, &call, call.target, &call.command) {
+                return ToolOutcome::Failed(issue.into());
+            }
+            let cwd = caps.cwd.as_deref().map(PathBuf::from);
             // Workers own the binding and bridge, but never a strong registry reference.
             let binding = self.binding.clone();
             let lease = self.lease.clone().unwrap_or_else(||binding.alive.clone());

@@ -5,6 +5,9 @@
 //! [`ConnGroup`] shared by every tab on that connection. All connecting, waiting and retrying
 //! happens per group; a tab only reacts to what its group decides.
 
+mod persistent;
+mod persistent_management;
+
 use shellmate_store::SecretStore as _;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -83,6 +86,17 @@ struct Opening {
     _task: Task<()>,
 }
 
+/// Separate from transport status: a detached pane can still exist remotely.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum PersistentState {
+    #[default]
+    Normal,
+    Creating,
+    ReviewAfterAttach,
+    Ending,
+    Gone,
+}
+
 /// The SSH side of a session.
 pub struct SshSession {
     /// The saved host the tab belongs to.
@@ -95,6 +109,9 @@ pub struct SshSession {
     /// The shell channel number on the connection (the nth one opened on it).
     pub channel: u32,
     pub(super) mosh: Option<super::mosh::MoshTab>,
+    pub(super) persistent: Option<crate::persistent::PersistentTerminal>,
+    /// Only the initial Creating state may start a new remote pane.
+    pub(super) persistent_state: PersistentState,
     /// A channel is being opened for this tab on a live connection.
     opening: Option<Opening>,
 }
@@ -109,7 +126,7 @@ impl SshSession {
 
     fn new(host: Host, chain: Vec<Host>, group: usize) -> Self {
         let mosh=(host.protocol==shellmate_core::Protocol::Mosh).then(super::mosh::MoshTab::default);
-        Self { host, chain, status: SshStatus::Connecting, group, channel: 1, opening: None,mosh }
+        Self { host, chain, status: SshStatus::Connecting, group, channel: 1, opening: None, mosh, persistent: None, persistent_state: PersistentState::Normal }
     }
 
     /// A restored tab: on no connection, and none is made until it is shown.
@@ -126,6 +143,24 @@ impl SshSession {
     pub fn via(&self) -> Vec<&str> {
         let jumps = self.chain.len().saturating_sub(1);
         self.chain.iter().take(jumps).map(|h| h.name.as_str()).collect()
+    }
+
+    pub(super) fn restorable(&self) -> bool {
+        !matches!(self.persistent_state, PersistentState::Gone | PersistentState::Creating)
+    }
+
+    pub(super) fn can_end_persistent(&self) -> bool {
+        self.persistent.is_some() && self.status == SshStatus::Connected
+            && self.persistent_state == PersistentState::Normal
+    }
+
+    pub(super) fn can_resume_to_end(&self) -> bool {
+        self.persistent.is_some() && self.persistent_state == PersistentState::Normal
+            && matches!(self.status, SshStatus::Failed | SshStatus::Ended | SshStatus::Pending)
+    }
+
+    pub(super) fn unsubmitted_persistent(&self) -> Option<&crate::persistent::PersistentTerminal> {
+        self.persistent.as_ref().filter(|_| self.persistent_state == PersistentState::Creating)
     }
 
     /// Sidebar dot of this session. A tab waiting to reconnect counts as connecting (yellow).
@@ -149,6 +184,8 @@ impl SshSession {
 
     /// What the header subtitle appends to the target: the state if it is not the usual one.
     pub fn status_note(&self) -> Option<String> {
+        if self.persistent_state == PersistentState::Gone { return Some("远端已结束".into()); }
+        if self.persistent.is_some() && self.status == SshStatus::Ended { return Some("未接入".into()); }
         match self.status {
             SshStatus::Reconnecting(n) => Some(format!("重连中 {n}/{MAX_ATTEMPTS}")),
             SshStatus::Failed => Some("连接失败".to_string()),
@@ -306,15 +343,15 @@ impl Workspace {
     }
 
     /// The tabs of a connection that wait for a shell, with their terminals.
-    fn participants(&self, group_id: usize) -> Vec<(usize, Entity<Terminal>)> {
+    fn participants(&self, group_id: usize) -> Vec<(usize, Entity<Terminal>, bool)> {
         self.sessions
             .iter()
             .filter(|s| s.ssh().is_some_and(|ssh| ssh.group == group_id && ssh.status.wants_channel() && ssh.mosh.as_ref().is_none_or(|m|!m.independent)))
-            .map(|s| (s.id, s.terminal.clone()))
+            .map(|s| (s.id, s.terminal.clone(), s.ssh().is_some_and(|ssh| ssh.persistent.is_some())))
             .collect()
     }
 
-    fn group_participants(&self, group_id: usize, cx: &gpui::App) -> Vec<(usize, Entity<Terminal>)> {
+    fn group_participants(&self, group_id: usize, cx: &gpui::App) -> Vec<(usize, Entity<Terminal>, bool)> {
         let mut tabs = self.participants(group_id);
         for entry in self.peers(super::Route::Group(group_id), cx) {
             if let Some(w) = entry.workspace.upgrade() { tabs.extend(w.read(cx).participants(group_id)); }
@@ -324,7 +361,7 @@ impl Workspace {
 
     /// Prints a line in the terminal of every tab waiting on the connection.
     fn notice_participants(&mut self, group_id: usize, line: &str, cx: &mut Context<Self>) {
-        for (_, terminal) in self.group_participants(group_id, cx) {
+        for (_, terminal, _) in self.group_participants(group_id, cx) {
             terminal.update(cx, |terminal, cx| terminal.notice(line, cx));
         }
     }
@@ -411,6 +448,9 @@ impl Workspace {
         let style = self.terminal_style(cx);
         let palette = style.palette.clone();
         let terminal = cx.new(|cx| Terminal::new(palette, cx));
+        if ssh.persistent.is_some() {
+            terminal.update(cx, |t, _| t.set_remote_exit_notice(persistent::exit_notice));
+        }
         let view = cx.new(|cx| {
             let mut view = TerminalView::new(terminal.clone(), style, cx).with_search_icon(crate::icons::AppIcon::Search.at(14.));
             view.top_radius = CARD_RADIUS;
@@ -539,7 +579,9 @@ impl Workspace {
             self.open_stream(host,window,cx);return;
         }
 
-        let tabs = self.sessions.iter().enumerate().filter_map(|(ix, s)| s.ssh().map(|ssh| (ix, ssh)));
+        let tabs = self.sessions.iter().enumerate().filter_map(|(ix, s)| {
+            s.ssh().filter(|ssh| ssh.persistent.is_none()).map(|ssh| (ix, ssh))
+        });
         match existing_session(tabs, id) {
             Existing::Switch(ix) => return self.activate(ix, window, cx),
             Existing::Reconnect(ix) => {
@@ -605,7 +647,7 @@ impl Workspace {
         let participants = self.group_participants(group_id, cx);
         let host_id = participants
             .first()
-            .and_then(|(id, _)| self.sessions.iter().find(|s| s.id == *id))
+            .and_then(|(id, _, _)| self.sessions.iter().find(|s| s.id == *id))
             .and_then(|s| s.ssh())
             .map(|ssh| ssh.host.id.clone())
             .or_else(||self.group(group_id).map(|g|g.key.host().clone()));
@@ -628,8 +670,12 @@ impl Workspace {
         };
         let Some(host) = chain.last().cloned() else { return };
 
+        if participants.is_empty() && host.protocol != shellmate_core::Protocol::Mosh {
+            return fail(self, "没有需要连接的会话".into(), window, cx);
+        }
         let tabs: Vec<(usize, PtyDims)> =
-            participants.iter().map(|(id, terminal)| (*id, terminal.read(cx).size().dims())).collect();
+            participants.iter().filter(|(_, _, persistent)| !persistent)
+                .map(|(id, terminal, _)| (*id, terminal.read(cx).size().dims())).collect();
         let memory = match self.group(group_id) {
             Some(group) => group.memory.clone(),
             None => return,
@@ -748,9 +794,12 @@ impl Workspace {
         drop(group);
         let text = reconnect::gave_up_text(reason, attempts, retried);
         self.project(super::Route::Group(group_id), cx, |w,cx| {
-            for (session_id, terminal) in w.participants(group_id) {
+            for (session_id, terminal, _) in w.participants(group_id) {
             if let Some(ssh) = w.ssh_mut(session_id) {
                 ssh.status = if ended { SshStatus::Ended } else { SshStatus::Failed };
+                if ssh.persistent_state == PersistentState::ReviewAfterAttach {
+                    ssh.persistent_state = PersistentState::Normal;
+                }
             }
             terminal.update(cx, |terminal, cx| {
                 // Nothing reconnects by itself any more: the line says to press Enter.
@@ -927,7 +976,7 @@ impl Workspace {
         group.auxiliary=mosh_group.then(||connection.clone());
         group.channels = shells.len() as u32;
         drop(group);
-        let first_host = shells.first().and_then(|_| self.group(group_id).map(|g| g.key.host().clone()));
+        let first_host = self.group(group_id).filter(|_| !mosh_group).map(|g| g.key.host().clone());
         let mut shells: HashMap<_,_> = (1u32..).zip(shells).map(|(channel,(id,shell))| (id,(channel,shell))).collect();
         for entry in self.peers(super::Route::Group(group_id), cx) {
             entry.update(cx, |w, window, cx| w.restore_tabs(group_id, &connection, &mut shells, (reconnected, manual), window, cx));
@@ -984,7 +1033,7 @@ impl Workspace {
 
     /// Gives every tab of the group that still waits for a shell a channel on its live connection.
     fn open_channels_for_waiting(&mut self, group_id: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let waiting: Vec<usize> = self.participants(group_id).into_iter().map(|(id, _)| id).collect();
+        let waiting: Vec<usize> = self.participants(group_id).into_iter().map(|(id, _, _)| id).collect();
         for session_id in waiting {
             let Some(mut group) = self.group_mut(group_id) else { return };
             let Some(connection) = group.live_connection() else { return };
@@ -1006,7 +1055,14 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.sessions.iter().find(|s|s.id==session_id).and_then(Session::ssh).is_some_and(|s|s.mosh.is_some()) {
+        let Some(ssh) = self.sessions.iter().find(|s| s.id == session_id).and_then(Session::ssh) else { return };
+        if ssh.opening.is_some() || ssh.persistent_state == PersistentState::Gone { return; }
+        let persistent = ssh.persistent.as_ref().map(|entry| (entry.clone(), ssh.persistent_state));
+        if persistent.as_ref().is_some_and(|(entry, _)| !entry.matches(&ssh.host, &connect::default_user())) {
+            self.persistent_target_changed(session_id, cx);
+            return;
+        }
+        if ssh.mosh.is_some() {
             self.open_mosh(session_id,connection, cx);return;
         }
         let Some(terminal) = self.sessions.iter().find(|s| s.id == session_id).map(|s| s.terminal.clone()) else {
@@ -1016,13 +1072,33 @@ impl Workspace {
             return self.connect_separately(session_id, "SSH 运行时未能启动", window, cx);
         };
         let dims = terminal.read(cx).size().dims();
-        let join = runtime.spawn(async move { connection.open_integrated_shell(dims).await });
+        let join = runtime.spawn(async move {
+            let result = if let Some((entry, state)) = persistent {
+                use crate::persistent::Operation;
+                let prepare = match state {
+                    PersistentState::Creating => Some(Operation::Create { cols: dims.cols, rows: dims.rows }),
+                    PersistentState::ReviewAfterAttach => Some(Operation::Check),
+                    _ => None,
+                };
+                entry.open(&connection, dims, prepare).await
+            } else {
+                connection.open_integrated_shell(dims).await.map_err(Into::into)
+            };
+            result.map_err(|mut error| {
+                error.transport_lost = connection.is_closed();
+                error
+            })
+        });
+        if ssh.persistent_state == PersistentState::Creating { self.hub.saver.borrow_mut().mark(); }
         let abort = join.abort_handle();
         let task = cx.spawn(async move |_, cx| {
             let outcome = join.await;
             super::Route::Session(session_id).deliver(cx, |this, window, cx| this.on_channel_opened(session_id, number, outcome, window, cx));
         });
         if let Some(ssh) = self.ssh_mut(session_id) {
+            if ssh.persistent_state == PersistentState::Creating {
+                ssh.persistent_state = PersistentState::Normal;
+            }
             ssh.status = SshStatus::Connecting;
             ssh.opening = Some(Opening { _abort: AbortOnDrop::new(abort), _task: task });
         }
@@ -1034,7 +1110,7 @@ impl Workspace {
         &mut self,
         session_id: usize,
         number: u32,
-        outcome: Result<Result<PendingShell, SshError>, JoinError>,
+        outcome: Result<Result<PendingShell, crate::persistent::OpenFailure>, JoinError>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1042,15 +1118,49 @@ impl Workspace {
         let terminal = session.terminal.clone();
         let SessionKind::Ssh(ssh) = &mut session.kind else { return };
         ssh.opening = None;
+        if ssh.persistent_state == PersistentState::Gone { return; }
         match outcome {
             Ok(Ok(shell)) => {
                 ssh.status = SshStatus::Connected;
                 ssh.channel = number;
-                let line = reuse_line(&ssh.host.name, number);
+                let review = ssh.persistent_state == PersistentState::ReviewAfterAttach;
+                if review { ssh.persistent_state = PersistentState::Normal; }
+                let line = if let Some(entry) = &mut ssh.persistent {
+                    match entry.attached(&mut self.hub.store.borrow_mut()) {
+                        Ok(updated) => *entry = updated,
+                        Err(e) => log::warn!("更新持久终端时间失败：{e}"),
+                    }
+                    format!("→ {} · 关闭标签后可从主机菜单接回",entry.label())
+                } else { reuse_line(&ssh.host.name, number) };
                 terminal.update(cx, |terminal, cx| terminal.notice(&line, cx));
                 Self::attach_shell(&terminal, shell, cx);
+                if review && window.is_window_active() && self.active.and_then(|i|self.sessions.get(i)).is_some_and(|s|s.id==session_id) {
+                    self.confirm_end_persistent(session_id, window, cx);
+                }
             }
-            Ok(Err(err)) => self.connect_separately(session_id, &err.to_string(), window, cx),
+            Ok(Err(err)) if ssh.persistent.is_some() && err.transport_lost => {
+                let group = ssh.group;
+                self.ssh_transport_lost(session_id, group, window, cx);
+            }
+            Ok(Err(err)) if ssh.persistent.is_some() => {
+                // A server can accept ordinary shell channels and reject PTY exec.
+                // Starting a new authenticated group would retry the same failure forever.
+                ssh.status = SshStatus::Ended;
+                ssh.persistent_state = if err.absent { PersistentState::Gone } else { PersistentState::Normal };
+                if err.absent && let Some(entry) = &ssh.persistent
+                    && let Err(error) = entry.forget(&mut self.hub.store.borrow_mut())
+                {
+                    window.push_notification(Notification::error(error), cx);
+                }
+                let text = format!("打开持久终端失败：{}", err.message);
+                if err.absent {
+                    self.hub.saver.borrow_mut().mark();
+                    terminal.update(cx, |term, cx| term.notice(&text, cx));
+                } else {
+                    terminal.update(cx, |term, cx| term.wait_for_enter(&text, cx));
+                }
+            }
+            Ok(Err(err)) => self.connect_separately(session_id, &err.message, window, cx),
             Err(err) if err.is_cancelled() => {}
             Err(err) => self.connect_separately(session_id, &format!("连接任务异常终止：{err}"), window, cx),
         }
@@ -1223,6 +1333,11 @@ impl Workspace {
             return;
         }
         let group_id = ssh.group;
+        self.ssh_transport_lost(session_id, group_id, window, cx);
+    }
+
+    fn ssh_transport_lost(&mut self, session_id: usize, group_id: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.group(group_id).is_none_or(|group| group.machine.phase() != Phase::Idle) { return; }
         if let Some(mut group) = self.group_mut(group_id) {
             group.last_failure = None;
             group.declined = false;
@@ -1244,9 +1359,18 @@ impl Workspace {
     }
 
     /// The remote program ended: the tab is over, and not reconnected by itself.
-    pub(super) fn on_tab_exited(&mut self, session_id: usize, cx: &mut Context<Self>) {
+    pub(super) fn on_tab_exited(&mut self, session_id: usize, code: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ssh) = self.ssh_mut(session_id) {
             ssh.status = SshStatus::Ended;
+            if matches!(code, Some(crate::persistent::GONE | crate::persistent::NEVER_CREATED))
+                && let Some(entry) = ssh.persistent.clone()
+            {
+                ssh.persistent_state = PersistentState::Gone;
+                self.hub.saver.borrow_mut().mark();
+                if let Err(error) = entry.forget(&mut self.hub.store.borrow_mut()) {
+                    window.push_notification(Notification::error(error), cx);
+                }
+            }
         }
         self.sync_sidebar(cx);
     }
@@ -1254,6 +1378,11 @@ impl Workspace {
     /// Enter in a tab whose session is over, or a click on its badge: try again now.
     pub(super) fn retry_tab(&mut self, session_id: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ssh) = self.sessions.iter().find(|s| s.id == session_id).and_then(|s| s.ssh()) else { return };
+        if ssh.persistent_state == PersistentState::Gone {
+            window.push_notification(Notification::info("原终端已结束，请从主机菜单新建持久终端"),cx);
+            return;
+        }
+        if ssh.persistent_state == PersistentState::Ending { return; }
         let (group_id, status) = (ssh.group, ssh.status);
         let mosh=ssh.mosh.is_some();
         if mosh && status!=SshStatus::Connected && let Some(ssh)=self.ssh_mut(session_id){ssh.mosh=Some(super::mosh::MoshTab::default());}
@@ -1304,6 +1433,11 @@ impl Workspace {
             log::debug!("duplicate type=Local cwd=default command=None (empty workspace)");
             return self.open_local(window, cx);
         };
+        if let Some(ssh) = self.sessions[ix].ssh().filter(|ssh| ssh.persistent.is_some()) {
+            let id = ssh.host.id.clone();
+            self.open_persistent_terminal(&id, None, false, window, cx);
+            return;
+        }
         if !Session::duplicable(self.sessions[ix].host().map(|host| host.protocol)) {window.push_notification(Notification::info("串口设备不能同时打开两次，请先关闭端口"),cx);return;}
         let protocol = self.sessions[ix].host().map(|host| host.protocol);
         let cwd = self.sessions[ix].terminal.read(cx).cwd().map(str::to_owned);
@@ -1507,6 +1641,30 @@ mod tests {
         let mut session = SshSession::new(host.clone(), vec![host.clone()], 1);
         session.status = status;
         session
+    }
+
+    #[test]
+    fn persistent_end_requires_a_live_tab_and_never_restores_gone_sessions() {
+        let host = host("web", Some("alice"));
+        let mut db = shellmate_store::HostStore::open_in_memory().unwrap();
+        let mut ssh = tab(&host, SshStatus::Connected);
+        assert!(!ssh.can_end_persistent());
+        assert!(ssh.restorable());
+        ssh.persistent = Some(crate::persistent::PersistentTerminal::create(&mut db, &host, "alice").unwrap());
+        assert!(ssh.can_end_persistent());
+        for state in [PersistentState::Ending, PersistentState::Gone, PersistentState::ReviewAfterAttach, PersistentState::Creating] {
+            ssh.persistent_state = state;
+            assert!(!ssh.can_end_persistent());
+            assert!(!ssh.can_resume_to_end());
+            assert_eq!(ssh.restorable(), matches!(state, PersistentState::Ending | PersistentState::ReviewAfterAttach));
+        }
+        ssh.persistent_state = PersistentState::Normal;
+        for status in [SshStatus::Pending, SshStatus::Failed, SshStatus::Reconnecting(1), SshStatus::Ended] {
+            ssh.status = status;
+            assert!(!ssh.can_end_persistent());
+            assert_eq!(ssh.can_resume_to_end(),status!=SshStatus::Reconnecting(1));
+            assert!(ssh.restorable());
+        }
     }
 
     #[test]

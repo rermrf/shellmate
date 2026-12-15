@@ -23,7 +23,7 @@ impl Render for AboutDialog {
             .child(img(if cx.is_dark() { "dock-dark.png" } else { "dock-light.png" }).size(px(76.)))
             .child(div().text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child("Shellmate"))
             .child(super::hint(VERSION, palette))
-            .child(div().text_size(px(14.)).child("macOS 上的 SSH 客户端"))
+            .child(div().text_size(px(14.)).child(if crate::theme::windows_chrome() { "Windows 上的 SSH 客户端" } else { "macOS 上的 SSH 客户端" }))
             .child(super::actions(vec![
                 super::button("about-updates", "检查更新", Tone::Plain, true)
                     .w(px(88.))

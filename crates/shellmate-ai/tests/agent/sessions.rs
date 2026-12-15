@@ -362,3 +362,61 @@ async fn inline_reference_identity_reaches_main_and_child_on_all_protocols(){
         let body=bodies(&http)[0].to_string();assert!(body.contains("EXACT-TERMINAL-REFERENCE"));assert!(body.contains("@终端1"));assert!(!body.contains("PRIVATE-UI-RESOURCE"));assert!(body.contains("SELECTED-EXECUTION-OUTPUT"));assert!(!body.contains("PRIVATE-SNAPSHOT-INSTANCE"));
     }}
 }
+#[tokio::test]
+async fn execution_options_distinguish_explicit_defaults_and_omitted_fields() {
+    #[derive(Default)]
+    struct OptionsHost(Mutex<Vec<(agent::ExecutionOptions, u64)>>);
+    impl ToolHost for OptionsHost {
+        fn run(&self, _: ToolCall) -> BoxFuture<'_, ToolOutcome> {
+            panic!("expected approval metadata")
+        }
+        fn run_with_options(
+            &self,
+            call: ToolCall,
+            _: Option<shellmate_ai::SubagentRef>,
+            options: Option<agent::ExecutionOptions>,
+        ) -> BoxFuture<'_, ToolOutcome> {
+            self.0
+                .lock()
+                .unwrap()
+                .push((options.unwrap(), call.timeout.as_secs()));
+            Box::pin(async { completed("ok") })
+        }
+    }
+    for a in [false, true] {
+        let calls = [
+            ("omitted", "run_command", json!({"command":"pwd"})),
+            (
+                "explicit",
+                "run_command",
+                json!({"command":"pwd","target":"background","run_in_background":false,"timeout_secs":120}),
+            ),
+            (
+                "limited",
+                "run_command",
+                json!({"command":"pwd","target":"terminal","run_in_background":true,"timeout_secs":"900"}),
+            ),
+        ];
+        let http = SequencedHttpClient::new([
+            response(a, &calls, "", false),
+            response(a, &[], "done", false),
+        ]);
+        let client = RigClient::with_http(&config(a), http).unwrap();
+        let host = OptionsHost::default();
+        let mut log = conversation();
+        let events = agent::run(&client, &mut log, capabilities(), &host, fast_limits())
+            .unwrap()
+            .collect::<Vec<_>>()
+            .await;
+        assert!(events.iter().all(|e| !matches!(e, AgentEvent::Error(_))));
+        let seen = host.0.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert!(!seen[0].0.explicit_target && !seen[0].0.explicit_wait);
+        assert_eq!(seen[0].0.requested_secs, None);
+        assert_eq!(seen[0].1, seen[1].1);
+        assert!(seen[1].0.explicit_target && seen[1].0.explicit_wait);
+        assert_eq!(seen[1].0.requested_secs, Some(120));
+        assert_eq!(seen[2].0.requested_secs, Some(900));
+        assert_eq!(seen[2].1, 600);
+    }
+}

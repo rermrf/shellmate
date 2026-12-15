@@ -26,6 +26,9 @@ namespace ShellmateDesktop {
         [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
         [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
         [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+        [StructLayout(LayoutKind.Sequential)] struct Point { public int X, Y; }
+        [DllImport("user32.dll")] static extern bool GetClientRect(IntPtr window, out Rect rect);
+        [DllImport("user32.dll")] static extern bool ClientToScreen(IntPtr window, ref Point point);
         [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
         [DllImport("user32.dll")] public static extern int GetSystemMetrics(int metric);
         [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
@@ -80,6 +83,107 @@ namespace ShellmateDesktop {
                 if (SendMessageTimeoutW(window, 0x102, (UIntPtr)c, (IntPtr)1, 2, 3000, out result) == IntPtr.Zero)
                     throw new Exception("Text input timed out");
             }
+        }
+        static IntPtr Position(Point point) {
+            return new IntPtr((point.X & 0xffff) | (point.Y << 16));
+        }
+        // GPUI resolves WM_NCHITTEST against the most recent mouse event. Keep the probe
+        // local to the fixture window and never move the desktop cursor or synthesize clicks.
+        static void CheckHit(IntPtr window, int width, double scale, int fromRight, int expected, string area) {
+            var point = new Point { X = width - (int)Math.Round(fromRight * scale), Y = (int)Math.Round(26 * scale) };
+            UIntPtr result;
+            if (SendMessageTimeoutW(window, 0x0200, UIntPtr.Zero, Position(point), 2, 3000, out result) == IntPtr.Zero ||
+                !ClientToScreen(window, ref point) ||
+                SendMessageTimeoutW(window, 0x0084, UIntPtr.Zero, Position(point), 2, 3000, out result) == IntPtr.Zero)
+                throw new Exception("Caption probe failed for " + area);
+            if (result.ToUInt64() != (ulong)expected)
+                throw new Exception($"{area}: expected hit {expected}, got {result} at {fromRight} DIP from right");
+        }
+        // A working non-client hitbox can still have an empty icon. Inspect
+        // the center of each control in Capture's top-down 32-bit BMP, clear
+        // of button edges. Both light and dark themes need visible contrast.
+        static void CheckCaptionInk(IntPtr window, string screenshot, int clientWidth, double scale) {
+            var image = File.ReadAllBytes(screenshot);
+            int width = BitConverter.ToInt32(image, 18), height = -BitConverter.ToInt32(image, 22);
+            Rect frame;
+            var origin = new Point();
+            if (!GetWindowRect(window, out frame) || !ClientToScreen(window, ref origin))
+                throw new Exception("Cannot locate caption in screenshot");
+            int right = origin.X + clientWidth - Math.Max(0, frame.Left);
+            int cy = origin.Y + (int)Math.Round(26 * scale) - Math.Max(0, frame.Top);
+            int radius = (int)Math.Ceiling(8 * scale);
+            for (int control = 0; control < 3; control++) {
+                int cx = right - (int)Math.Round((23 + 46 * control) * scale);
+                if (cx - radius < 0 || cx + radius >= width || cy - radius < 0 || cy + radius >= height)
+                    throw new Exception("Caption icon outside screenshot");
+                int min = 255, max = 0;
+                for (int y = cy - radius; y <= cy + radius; y++) {
+                    for (int x = cx - radius; x <= cx + radius; x++) {
+                        int index = 54 + 4 * (y * width + x);
+                        int value = (image[index] + 2 * image[index+1] + image[index+2]) / 4;
+                        min = Math.Min(min, value);
+                        max = Math.Max(max, value);
+                    }
+                }
+                if (max - min < 40) {
+                    string name = control == 0 ? "Close" : control == 1 ? "Maximize/Restore" : "Minimize";
+                    throw new Exception($"{name} icon missing or too faint in {Path.GetFileName(screenshot)}");
+                }
+            }
+        }
+        public static void CheckCaption(IntPtr window, string screenshot) {
+            IntPtr old = SetThreadDpiAwarenessContext((IntPtr)(-4));
+            try {
+                Rect rect;
+                double scale = GetDpiForWindow(window) / 96.0;
+                if (scale <= 0 || !GetClientRect(window, out rect)) throw new Exception("Could not measure client area");
+                CheckCaptionInk(window, screenshot, rect.Right, scale);
+                // 3 × 46 DIP, 26 DIP draggable separator, 3 DIP padding and the 32 DIP theme button.
+                CheckHit(window, rect.Right, scale, 23, 20, "Close");       // HTCLOSE
+                CheckHit(window, rect.Right, scale, 69, 9, "Maximize");     // HTMAXBUTTON
+                CheckHit(window, rect.Right, scale, 115, 8, "Minimize");    // HTMINBUTTON
+                CheckHit(window, rect.Right, scale, 151, 2, "Separator");  // HTCAPTION
+                CheckHit(window, rect.Right, scale, 183, 1, "Appearance"); // HTCLIENT
+            } finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
+        }
+        // The isolated profile has a single local tab, so the toolbar shows
+        // the full Commands and AI labels. Target only the owned client area.
+        public static void ClickAi(IntPtr window, uint process) {
+            IntPtr old = SetThreadDpiAwarenessContext((IntPtr)(-4));
+            try {
+                Rect client;
+                uint owner;
+                GetWindowThreadProcessId(window, out owner);
+                double scale = GetDpiForWindow(window) / 96.0;
+                if (owner != process || GetForegroundWindow() != window || scale <= 0 ||
+                    !GetClientRect(window, out client) || client.Right < 940 * scale)
+                    throw new Exception("AI click requires a visible, full-width test window");
+                // From the right: caption 164, padding 3, theme 32, two gaps 4,
+                // Commands ~90, then the middle of the AI button (~26).
+                var point = new Point { X = client.Right - (int)Math.Round(319 * scale), Y = (int)Math.Round(26 * scale) };
+                var position = Position(point);
+                if (!PostMessageW(window, 0x0200, UIntPtr.Zero, position) ||
+                    !PostMessageW(window, 0x0201, (UIntPtr)1, position) ||
+                    !PostMessageW(window, 0x0202, UIntPtr.Zero, position))
+                    throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+            } finally { if (old != IntPtr.Zero) SetThreadDpiAwarenessContext(old); }
+        }
+
+        // Capture() emits 32-bit top-down BMPs with a 54-byte header. The
+        // unconfigured drawer has a blue setup button, absent from the blank
+        // right edge of the terminal. Exclude the caption and bottom controls.
+        public static int SetupPixels(string path, uint dpi) {
+            var image = File.ReadAllBytes(path);
+            int width = BitConverter.ToInt32(image, 18), height = -BitConverter.ToInt32(image, 22);
+            double scale = dpi / 96.0;
+            int count = 0;
+            for (int y = (int)(155 * scale); y < height - 125 * scale; y++) {
+                for (int x = Math.Max(0, width - (int)(340 * scale)); x < width - 30 * scale; x++) {
+                    int i = 54 + 4 * (y * width + x);
+                    if (image[i] > 160 && image[i] - image[i+2] > 85 && image[i] - image[i+1] > 50) count++;
+                }
+            }
+            return count;
         }
         public static void Fit(IntPtr window) {
             IntPtr old = SetThreadDpiAwarenessContext((IntPtr)(-4));

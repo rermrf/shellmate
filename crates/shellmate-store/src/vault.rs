@@ -524,7 +524,7 @@ impl CredentialStore {
             self.master.store(true, Ordering::SeqCst);
             self.activity();
             return Err(error(
-                "迁移清理失败，钥匙串恢复未完成；完整凭据已保留在主密码库，请勿重置凭据库",
+                if cfg!(windows) { "迁移清理失败，Windows 凭据管理器恢复未完成。完整凭据已保留在主密码库，请勿重置凭据库" } else { "迁移清理失败，钥匙串恢复未完成；完整凭据已保留在主密码库，请勿重置凭据库" },
             ));
         }
         *lock(&self.vault.key) = Some(key);
@@ -674,7 +674,7 @@ pub(crate) fn restore_options(
         failed |= r.is_err();
     }
     if failed {
-        error("操作失败，且源凭据恢复不完整；请勿继续迁移，请检查钥匙串访问权限")
+        error(if cfg!(windows) { "操作失败，且源凭据恢复不完整。请勿继续迁移，请检查Windows 凭据管理器访问权限" } else { "操作失败，且源凭据恢复不完整；请勿继续迁移，请检查钥匙串访问权限" })
     } else {
         original
     }

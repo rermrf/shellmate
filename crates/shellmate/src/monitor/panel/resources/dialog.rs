@@ -107,7 +107,7 @@ impl Render for ResourceInput {
                     "数据卷名称"
                 },
                 &p,
-                Input::new(&self.input),
+                crate::ui::field_input(&self.input, crate::ui::Surface::Card, self.image),
             ))
             .child(dialogs::hint(
                 if self.image {

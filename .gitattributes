@@ -1,0 +1,2 @@
+# Embedded in an SSH command for the remote POSIX shell.
+/crates/shellmate/src/persistent_tmux.sh text eol=lf

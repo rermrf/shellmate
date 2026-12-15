@@ -131,7 +131,22 @@ impl Drawer {
     pub(super) fn tool_shell(&self, card: &Card, cx: &mut Context<Self>) -> Stateful<Div> {
         self.tool_shell_open(card,self.tool_open(&card.key,card.status),cx)
     }
-    pub(super) fn tool_shell_open(&self,card:&Card,open:bool,cx:&mut Context<Self>)->Stateful<Div>{
+    fn toggle_tool(&mut self, key: &str, open: bool, cx: &mut Context<Self>) {
+        self.state.follow_bottom = false;
+        if open {
+            self.state.tool_expanded.remove(key);
+            self.state.tool_collapsed.insert(key.to_owned());
+        } else {
+            self.state.tool_collapsed.remove(key);
+            self.state.tool_expanded.insert(key.to_owned());
+            if let Some(pane) = self.state.output_panes.get(key) {
+                pane.update(cx, |s, cx| s.open(cx));
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn tool_shell_open(&self, card: &Card, open: bool, cx: &mut Context<Self>) -> Stateful<Div> {
         let p = cx.palette().clone();
         let toggle = card.key.clone();
         let attention = card.status == model::Status::Approval;
@@ -141,6 +156,43 @@ impl Drawer {
             card.status.label().into()
         };
         let (badge_bg, badge_fg) = card.status.badge_colors(&p);
+        let header = div()
+            .id(SharedString::from(format!("{}:header", card.key)))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(6.))
+            .when(!attention, |d| {
+                d.cursor_pointer()
+                    .on_click(cx.listener(move |s, _, _, cx| s.toggle_tool(&toggle, open, cx)))
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(80.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .when(!attention, |d| {
+                        d.child(crate::icons::group_chevron(open).text_color(p.tx2))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(13.))
+                            .line_height(px(18.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.tx)
+                            .child(card.title.clone()),
+                    ),
+            )
+            .child(agent_ui::status_badge(
+                status,
+                badge_fg,
+                badge_bg,
+                card.status.has_dot(),
+            ));
         agent_ui::step_surface(&p)
             .id(SharedString::from(card.key.clone()))
             .flex_none()
@@ -149,67 +201,9 @@ impl Drawer {
             .flex()
             .flex_col()
             .gap(px(8.))
+            .when(self.layout.compact, |d| d.p(px(8.)))
             .when(attention, |d| d.border_1().border_color(p.warn.opacity(0.32)))
-            .child(
-                div()
-                    .id(SharedString::from(format!("{}:header", card.key)))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(90.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .w(px(10.))
-                                    .h(px(15.))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .child(crate::icons::group_chevron(open).text_color(p.tx2)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_size(px(13.))
-                                    .line_height(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(p.tx)
-                                    .child(card.title.clone()),
-                            ),
-                    )
-                    .child(agent_ui::status_badge(
-                        status,
-                        badge_fg,
-                        badge_bg,
-                        card.status.has_dot(),
-                    ))
-                    .on_click(cx.listener(move |s, _, _, cx| {
-                        if attention {
-                            return;
-                        }
-                        s.state.follow_bottom = false;
-                        if open {
-                            s.state.tool_expanded.remove(&toggle);
-                            s.state.tool_collapsed.insert(toggle.clone());
-                        } else {
-                            s.state.tool_collapsed.remove(&toggle);
-                            s.state.tool_expanded.insert(toggle.clone());
-                            if let Some(p) = s.state.output_panes.get(&toggle) {
-                                p.update(cx, |s, cx| s.open(cx));
-                            }
-                        }
-                        cx.notify();
-                    })),
-            )
+            .child(header)
             .when(!card.summary.is_empty(), |d| {
                 d.child(
                     div()
@@ -217,7 +211,7 @@ impl Drawer {
                         .line_height(px(18.))
                         .text_color(p.tx)
                         .whitespace_normal()
-                        .child(model::compact(&card.summary, 120)),
+                        .child(if open {card.summary.clone()} else {model::compact(&card.summary, 120)}),
                 )
             })
             .when(!card.detail.is_empty(), |d| {
@@ -227,9 +221,59 @@ impl Drawer {
                         .line_height(px(16.))
                         .text_color(p.tx3)
                         .whitespace_normal()
-                        .child(model::compact(&card.detail, 150)),
+                        .child(if open {card.detail.clone()} else {model::compact(&card.detail, 150)}),
                 )
             })
+    }
+
+    /// Completed evidence stays in the transcript as a disclosure. Its full
+    /// purpose and result remain available on hover and in the expanded view.
+    pub(super) fn completed_row(&self, card: &Card, cx: &mut Context<Self>) -> Stateful<Div> {
+        let p = cx.palette().clone();
+        let key = card.key.clone();
+        let label = if card.summary.is_empty() || card.duration.is_none() {
+            &card.title
+        } else {
+            &card.summary
+        };
+        let tip = [&card.title, &card.summary, &card.detail]
+            .into_iter()
+            .filter(|s| !s.is_empty())
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        div()
+            .id(SharedString::from(card.key.clone()))
+            .flex_none()
+            .min_w_0()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .id(SharedString::from(format!("{}:header", card.key)))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(30.))
+                    .rounded(px(9.))
+                    .cursor_pointer()
+                    .hover(|d| d.bg(p.card2))
+                    .text_color(p.tx2)
+                    .text_size(px(12.))
+                    .child(crate::icons::AppIcon::Check.at(14.).text_color(p.ok))
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
+                    .child(
+                        div().flex_none().text_size(px(11.5)).text_color(p.tx3).child(
+                            card.duration
+                                .map(model::elapsed)
+                                .unwrap_or_else(|| card.status.label().into()),
+                        ),
+                    )
+                    .child(crate::icons::group_chevron(false).text_color(p.tx3))
+                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                    .on_click(cx.listener(move |s, _, _, cx| s.toggle_tool(&key, false, cx))),
+            )
     }
     pub(super) fn tool_tasks(&self, scope: &str) -> Option<Tasks> {
         if let Some(id) = scope.strip_prefix("child:") {
@@ -283,10 +327,8 @@ impl Drawer {
         let mut duration = display.filter(|d| d.duration_ms > 0).map(|d| d.duration_ms);
         let mut detail = String::new();
         if call.name == "run_command" {
-            if task.is_none() && display.is_some_and(|d| d.status == StepStatus::Background) {
-                status = model::Status::Unknown;
-                duration = None;
-            }
+            status = model::execution_status(task.as_ref(), display, result);
+            if status == model::Status::Unknown { duration = None; }
             let target = display.map(|d| d.target.label()).unwrap_or_else(|| {
                 if call.args_json["target"] == "terminal" {
                     "终端内"
@@ -301,19 +343,10 @@ impl Drawer {
             if let Some(task) = &task {
                 match task.status {
                     TaskStatus::Running => {
-                        status = model::Status::Running;
                         duration =
                             Some(task.started.elapsed().as_millis().min(u64::MAX as u128) as u64);
                     }
                     TaskStatus::Exited(code) => {
-                        status = if shellmate_ai::output::successful(
-                            model::command(call, display),
-                            code,
-                        ) {
-                            model::Status::Completed
-                        } else {
-                            model::Status::Failed
-                        };
                         detail = format!(
                             "{target}执行 · 退出码 {}",
                             code.map(|n| n.to_string()).unwrap_or_else(|| "未知".into())
@@ -322,14 +355,7 @@ impl Drawer {
                             duration = None;
                         }
                     }
-                    TaskStatus::Stopped => {
-                        status = model::Status::Stopped;
-                        duration = None;
-                    }
-                    _ => {
-                        status = model::Status::Failed;
-                        duration = None;
-                    }
+                    _ => duration = None,
                 }
             }
         }
@@ -408,34 +434,46 @@ impl Drawer {
             let ended = tasks.iter().filter(|t| ids.contains(&t.id.as_str()) && t.status != TaskStatus::Running).count();
             let agents = !ids.is_empty() && ids.iter().all(|id| id.starts_with("agent-") && !id.contains('/'));
             card.title = if result.is_none() {
-                format!("等待 {} 个{} · {} 个已结束", ids.len(), if agents {"子代理"} else {"任务"}, ended)
+                format!("等待{}", if agents {"子任务"} else {"任务"})
             } else if result.is_some_and(|r| r.is_error) { "等待未完成".into() } else { "已结束等待".into() };
             card.summary.clear();
-            card.detail.clear();
+            card.detail = if result.is_none() && !ids.is_empty() {
+                format!("已结束 {ended}/{}", ids.len())
+            } else { String::new() };
         }
-        if call.name == "run_command" && let Some(task) = &task {
-            if let Some(detail) = model::service_detail(task) {
-                card.detail.push_str(&format!(" · {detail}"));
-            }
-            if task.service == Some(crate::ai::tasks::ServiceState::Failed)
-                && matches!(task.status, TaskStatus::Exited(_)) {
-                card.status = model::Status::Failed; status = model::Status::Failed;
-            }
+        if call.name == "run_command" && let Some(detail) = task.as_ref().and_then(model::service_detail) {
+            card.detail.push_str(&format!(" · {detail}"));
         }
         let open = self.tool_open(&id, status);
-        let execution_detail=card.detail.clone();
         if !open{
-            if call.name=="run_command"{card.detail=call.args_json["resolved_target"]["label"].as_str().map(str::to_owned).unwrap_or_default();}
+            if call.name == "run_command" {
+                let host = call.args_json["resolved_target"]["label"].as_str();
+                let target = task.as_ref().map(|t| t.target_label()).or_else(|| display.map(|d| d.target.label()));
+                let mode = if task.as_ref().is_some_and(|t| t.status == TaskStatus::Running) {
+                    Some(if task.as_ref().is_some_and(|t| t.background) { "异步运行" } else { "等待结果" })
+                } else { None };
+                card.detail = [host, target, mode].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            }
             let preview=model::result_preview(call,result,display);
             if !preview.is_empty(){card.detail=if card.detail.is_empty(){preview}else{format!("{} · {preview}",card.detail)};}
             card.detail=model::compact(&card.detail,150);
         }
+        if !open && status == model::Status::Completed && result.is_some()
+            && task.as_ref().is_none_or(|t| t.status != TaskStatus::Running)
+        {
+            return self.completed_row(&card, cx).into_any_element();
+        }
+        if open && call.name == "run_command" {
+            let target = &call.args_json["resolved_target"];
+            card.detail = [target["label"].as_str(), target["protocol"].as_str(), target["cwd"].as_str(), Some(&card.detail)]
+                .into_iter().flatten().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+        }
         let mut surface = self.tool_shell(&card, cx);
-        if !open{surface=surface.py(px(8.)).gap(px(4.));}
-        if open&&call.name=="run_command"{
-            let target=&call.args_json["resolved_target"];
-            let detail=format!("{} · {} · {} · {}",target["label"].as_str().unwrap_or("终端"),target["protocol"].as_str().unwrap_or_default(),target["cwd"].as_str().unwrap_or("目录未知"),execution_detail);
-            surface=surface.child(div().text_size(px(11.)).text_color(p.tx3).whitespace_normal().child(detail));
+        if !open { surface = surface.py(px(8.)).gap(px(4.)); }
+        if call.name == "run_command" && (open || status == model::Status::Running)
+            && let Some(target) = call.args_json["resolved_target"]["session_id"].as_str()
+        {
+            surface = surface.child(self.locate_action(&id, target, cx));
         }
         if call.name == "wait_tasks" {
             surface = surface.bg(gpui::transparent_black()).py(px(3.)).px(px(2.));
@@ -452,23 +490,15 @@ impl Drawer {
                     self.selection_scroll.clone(),
                     cx,
                 ));
-                if let Some(cwd) = call.args_json["cwd"].as_str() {
+                if let Some(cwd) = call.args_json["cwd"].as_str()
+                    && Some(cwd) != call.args_json["resolved_target"]["cwd"].as_str()
+                {
                     surface = surface.child(
                         div()
                             .text_size(px(11.5))
                             .text_color(p.tx3)
                             .whitespace_normal()
                             .child(format!("目录：{cwd}")),
-                    );
-                }
-                if let Some(d) = display
-                    && !d.purpose.is_empty()
-                {
-                    surface = surface.child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(p.tx2)
-                            .child(d.purpose.clone()),
                     );
                 }
             } else {
@@ -620,18 +650,16 @@ impl Drawer {
         if let Some(task) = task
             && task.status == TaskStatus::Running
         {
-            let scope = scope.to_owned();
+            let scope = if task.owner.is_some() { "main" } else { scope }.to_owned();
             actions = actions.child(
                 agent_ui::pill_action(
                     SharedString::from(format!("{id}:stop")),
-                    "停止任务",
+                    task.stop_label(),
                     agent_ui::ActionTone::Danger,
                     cx,
                 )
                     .on_click(cx.listener(move |s, _, _, cx| {
-                        let tasks = if task.owner.is_some() { s.tasks.clone() } else { s.tool_tasks(&scope) };
-                        if let Some(tasks) = tasks { tasks.stop(&task.id); }
-                        cx.notify();
+                        s.stop_scoped_task(&scope, &task.id, cx);
                     })),
             );
             has_action = true;

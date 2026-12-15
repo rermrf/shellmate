@@ -111,18 +111,13 @@ impl PortsPage {
 }
 
 fn button(label: &'static str, bg: Hsla, fg: Hsla) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(label)
-        .h(px(32.))
+    crate::ui::ButtonSize::Normal.apply(div().id(label))
         .px(px(10.))
         .flex()
         .flex_none()
         .items_center()
-        .rounded(px(9.))
         .bg(bg)
         .text_color(fg)
-        .text_size(px(12.5))
-        .font_weight(FontWeight::SEMIBOLD)
         .child(label)
 }
 
@@ -317,25 +312,8 @@ impl MonitorPanel {
             .py(px(10.))
             .child(
                 div()
-                    .w(px(245.))
-                    .h(px(34.))
-                    .px(px(10.))
-                    .rounded(px(10.))
-                    .bg(palette.card2)
-                    .flex()
-                    .gap(px(8.))
-                    .items_center()
-                    .child(crate::icons::AppIcon::Search.at(14.).text_color(palette.tx3))
-                    .child(
-                        div().min_w_0().flex_1().child(
-                            Input::new(&page.query)
-                                .appearance(false)
-                                .bordered(false)
-                                .p_0()
-                                .h(px(18.))
-                                .text_size(px(13.)),
-                        ),
-                    ),
+                    .w(px(245.)).min_w_0()
+                    .child(crate::ui::search_input(&page.query, crate::ui::Surface::Card)),
             );
         for (label, active) in [("TCP", page.filters.tcp), ("UDP", page.filters.udp)] {
             toolbar = toolbar.child(

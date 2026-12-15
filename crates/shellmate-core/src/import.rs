@@ -26,13 +26,39 @@ pub struct ImportCandidate {
     pub identity_file: Option<PathBuf>,
     /// `ProxyJump` entries: aliases or `[user@]host[:port]` specs.
     pub proxy_jump: Vec<String>,
+    /// First-hop transport selected by the SSH config.
+    pub proxy: crate::ProxyConfig,
     /// The port forwardings the entry has (they become rules of the host).
     pub forwards: Vec<ConfigForward>,
     /// Forwardings of the entry that cannot be taken over.
     pub skipped_forwards: usize,
-    /// The saved host this entry duplicates: same name as the alias, or the same
-    /// (address, port, user). Existing entries are not imported again.
+    /// A saved host with this alias, or an equivalent endpoint for ordinary SSH.
+    /// Command-based aliases can lead to different servers at the same address.
     pub existing: Option<HostId>,
+    /// Re-importing this alias changes the saved SSH transport.
+    pub update_transport: bool,
+}
+
+impl ImportCandidate {
+    pub fn selectable(&self) -> bool {
+        self.existing.is_none() || self.update_transport
+    }
+
+    fn same_endpoint(&self, host: &Host) -> bool {
+        host.addr == self.hostname && host.port == self.port && host.user == self.user
+    }
+
+    fn saved<'a>(&self, hosts: &'a [Host]) -> Option<&'a Host> {
+        hosts.iter().find(|h| h.name == self.alias).or_else(|| {
+            hosts.iter().find(|h| self.proxy.command().is_none() && h.proxy.command().is_none() && self.same_endpoint(h))
+        })
+    }
+
+    fn changes_transport(&self, host: &Host) -> bool {
+        host.protocol == crate::Protocol::Ssh && host.name == self.alias && self.same_endpoint(host)
+            && host.proxy != self.proxy
+            && (self.proxy != crate::ProxyConfig::Inherit || host.proxy.command().is_some())
+    }
 }
 
 /// Builds the import rows for `parsed`, flagging those already in `hosts`.
@@ -43,22 +69,24 @@ pub fn candidates(parsed: &ParsedConfig, hosts: &[Host]) -> Vec<ImportCandidate>
         .map(|entry| {
             let hostname = entry.hostname.clone().unwrap_or_else(|| entry.alias.clone());
             let port = entry.port.unwrap_or(22);
-            let existing = hosts
-                .iter()
-                .find(|h| h.name == entry.alias)
-                .or_else(|| hosts.iter().find(|h| h.addr == hostname && h.port == port && h.user == entry.user))
-                .map(|h| h.id.clone());
-            ImportCandidate {
+            let mut row = ImportCandidate {
                 alias: entry.alias.clone(),
                 hostname,
                 user: entry.user.clone(),
                 port,
                 identity_file: entry.identity_file.clone(),
                 proxy_jump: entry.proxy_jump.clone(),
+                proxy: entry.proxy.clone(),
                 forwards: entry.forwards.clone(),
                 skipped_forwards: entry.skipped_forwards,
-                existing,
+                existing: None,
+                update_transport: false,
+            };
+            if let Some(saved) = row.saved(hosts) {
+                row.existing = Some(saved.id.clone());
+                row.update_transport = row.changes_transport(saved);
             }
+            row
         })
         .collect()
 }
@@ -66,11 +94,12 @@ pub fn candidates(parsed: &ParsedConfig, hosts: &[Host]) -> Vec<ImportCandidate>
 /// What an import will add.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportPlan {
-    /// New hosts to save. Jump references point at ids that are either already
-    /// saved or part of this list.
+    /// New and updated hosts to save. Jump references are saved IDs or IDs in this list.
     pub hosts: Vec<Host>,
     /// How many selected rows were skipped because they already exist.
     pub skipped_existing: usize,
+    /// Existing hosts in `hosts` whose transport is being updated in place.
+    pub updated: usize,
     /// How many of `hosts` were created only because a selected host jumps through them.
     pub jump_hosts: usize,
     /// The port forwardings to save as rules, with the host (one of `hosts`) each belongs to:
@@ -96,19 +125,25 @@ pub fn plan_import(
     group: Option<&GroupId>,
 ) -> ImportPlan {
     let mut planner =
-        Planner { all, existing, group, created: Vec::new(), by_alias: HashMap::new(), in_progress: Vec::new() };
+        Planner { all, existing, group, created: Vec::new(), updated: 0, by_alias: HashMap::new(), in_progress: Vec::new() };
     let mut plan = ImportPlan::default();
+    let mut new_selected = 0;
     for candidate in selected {
-        if candidate.existing.is_some() {
-            plan.skipped_existing += 1;
+        if let Some(saved) = candidate.saved(existing) {
+            if candidate.changes_transport(saved) {
+                planner.create_from_candidate(candidate);
+            } else {
+                plan.skipped_existing += 1;
+            }
         } else {
             let id = planner.create_from_candidate(candidate);
+            new_selected += 1;
             plan.forwards.extend(candidate.forwards.iter().map(|forward| (id.clone(), forward.clone())));
             plan.skipped_forwards += candidate.skipped_forwards;
         }
     }
-    let selected_count = selected.iter().filter(|c| c.existing.is_none()).count();
-    plan.jump_hosts = planner.created.len().saturating_sub(selected_count);
+    plan.updated = planner.updated;
+    plan.jump_hosts = planner.created.len().saturating_sub(new_selected + plan.updated);
     plan.hosts = planner.created;
     plan
 }
@@ -118,6 +153,7 @@ struct Planner<'a> {
     existing: &'a [Host],
     group: Option<&'a GroupId>,
     created: Vec<Host>,
+    updated: usize,
     /// Alias of a created host → its index in `created`.
     by_alias: HashMap<String, usize>,
     /// Aliases whose jumps are being resolved, to cut cycles.
@@ -130,12 +166,22 @@ impl Planner<'_> {
         if let Some(&index) = self.by_alias.get(&candidate.alias) {
             return self.created[index].id.clone();
         }
-        let mut host = Host::new(candidate.alias.clone(), candidate.hostname.clone());
-        host.port = candidate.port;
-        host.user = candidate.user.clone();
-        host.identity_file = candidate.identity_file.clone();
-        host.auth = import_auth(host.identity_file.is_some());
-        host.group = self.group.cloned();
+        let mut host = if let Some(saved) = candidate.saved(self.existing) {
+            if !candidate.changes_transport(saved) {
+                return saved.id.clone();
+            }
+            self.updated += 1;
+            saved.clone()
+        } else {
+            let mut host = Host::new(candidate.alias.clone(), candidate.hostname.clone());
+            host.port = candidate.port;
+            host.user = candidate.user.clone();
+            host.identity_file = candidate.identity_file.clone();
+            host.auth = import_auth(host.identity_file.is_some());
+            host.group = self.group.cloned();
+            host
+        };
+        host.proxy = candidate.proxy.clone();
         let id = host.id.clone();
         self.by_alias.insert(candidate.alias.clone(), self.created.len());
         let index = self.created.len();
@@ -153,16 +199,12 @@ impl Planner<'_> {
         if let Some(&index) = self.by_alias.get(spec) {
             return self.alias_link(spec, self.created[index].id.clone());
         }
-        if let Some(host) = self.existing.iter().find(|h| h.name == spec) {
-            return Some(host.id.clone());
-        }
         // A row of the file with that alias.
         if let Some(row) = self.all.iter().find(|c| c.alias == spec) {
-            return match &row.existing {
-                Some(id) => Some(id.clone()),
-                None if self.in_progress.iter().any(|a| a == spec) => None,
-                None => Some(self.create_from_candidate(row)),
-            };
+            return Some(self.create_from_candidate(row));
+        }
+        if let Some(host) = self.existing.iter().find(|h| h.name == spec) {
+            return Some(host.id.clone());
         }
         // A `[user@]host[:port]` spec.
         let (user, host, port) = parse_jump_spec(spec);
@@ -268,6 +310,16 @@ mod tests {
         assert_eq!(plan.skipped_existing, 1);
         assert_eq!(plan.hosts.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["new"]);
         assert_eq!(plan.jump_hosts, 0);
+    }
+
+    #[test]
+    fn command_and_direct_aliases_at_the_same_endpoint_remain_distinct() {
+        let old = saved("plain", "edge.example", 22, None);
+        let parsed = rows("Host via-command\nHostName edge.example\nProxyCommand nc %h %p\nHost plain\nHostName edge.example", std::slice::from_ref(&old));
+        assert!(parsed[0].existing.is_none());
+        let plan = plan_import(&parsed, &parsed, std::slice::from_ref(&old), None);
+        assert_eq!((plan.hosts.len(), plan.updated, plan.skipped_existing), (1, 0, 1));
+        assert_ne!(plan.hosts[0].id, old.id);
     }
 
     #[test]

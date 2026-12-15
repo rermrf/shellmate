@@ -73,6 +73,20 @@ impl Drawer {
             "ai-live-approval" => Phase::Approval,
             _ => Phase::Executing,
         });
+        if scene == "ai-live-approval" {
+            let keys: Vec<_> = self.state.active_steps.iter().map(|(key, _)| key.to_owned()).collect();
+            for key in keys {
+                if let Some(step) = self.state.active_steps.get_mut(&key) {
+                    step.options = Some(agent::ExecutionOptions { explicit_target: true, explicit_wait: false, requested_secs: None });
+                }
+            }
+        }
+        if scene == "ai-live-approval" && std::env::var_os("SHELLMATE_DEMO_OPTIONS").is_some() {
+            let first = self.state.active_steps.iter().next().map(|(id, _)| id.to_owned());
+            if let Some(key) = first && let Some(step) = self.state.active_steps.get_mut(&key) {
+                step.options_open = true;
+            }
+        }
         if scene == "ai-live-waiting" {
             self.state.active_tools.push(shellmate_ai::LoggedCall {
                 id: "fixture-wait".into(), name: "wait_tasks".into(),
@@ -81,6 +95,22 @@ impl Drawer {
             self.state.tool_ids.start("fixture-wait");
             self.fixture_tasks = crate::proto::subagents::tasks().into_iter()
                 .filter(|t| t.id == "agent-1").collect();
+        }
+        if scene == "ai-live-approval" && std::env::var_os("SHELLMATE_DEMO_CROWDED").is_some() {
+            self.fixture_tasks = crate::proto::ai::execution_scene("ai-tasks").unwrap().tasks;
+            for task in &mut self.fixture_tasks { task.service = Some(crate::ai::tasks::ServiceState::Ready); }
+            let attachment = shellmate_ai::media::import(&self.data_root, &self.state.id, "截图.png",
+                include_bytes!("../../assets/app-icon/dock-light.png")).unwrap();
+            self.restore_images(vec![attachment; 4]);
+            self.set_composer_text("检查输出并保留日志\n第一组测试\n第二组测试\n第三组测试\n第四组测试\n第五组测试",w,cx);
+            let first = self.state.active_steps.iter().next().map(|(key, _)| key.to_owned());
+            if let Some(key) = first && let Some(step) = self.state.active_steps.get_mut(&key) {
+                step.call.command = "printf 'Cargo manifests\\n'\nfind . -type f -name Cargo.toml -not -path './target/*' -not -path './.git/*' -print | sort".into();
+                step.call.destination = Some(shellmate_ai::session_tools::Destination {
+                    session_id: "closed-fixture".into(), label: "shellmate — zsh · 本机 macOS · /bin/zsh".into(),
+                    cwd: Some("/Users/demo/Documents/demo/rust/gpui/shellmate".into()), protocol: "本机".into(),host_id: None,
+                });
+            }
         }
         if scene == "ai-live-target" {
             self.state.message_target = Some("agent-1".into());
@@ -99,32 +129,84 @@ impl Drawer {
                     .control
                     .enqueue(format!("fixture-{n}"), text.into(), Default::default());
             }
+            if scene == "ai-live-queue" && std::env::var_os("SHELLMATE_DEMO_QUEUE_DRAFT").is_some() {
+                self.state.queue_expanded = true;
+                self.set_composer_text("DRAFT-UNSENT", w, cx);
+            }
             if scene == "ai-live-restored" {
                 self.state.control.hold();
             }
         }
         cx.notify();
     }
+    pub(super) fn editing_queue(&self) -> bool {
+        self.state.editing_message.is_some() && self.state.child_page.selected.is_none()
+    }
+    pub(super) fn begin_queue_edit(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        if self.state.editing_message.is_some() || self.state.message_target.is_some()
+            || self.media_loading() || self.input_composing(w, cx)
+        {
+            return;
+        }
+        let Some(reservation) = self.state.control.begin_edit(id) else { return };
+        let draft = self.history_draft(cx);
+        let original = reservation.original().clone();
+        self.state.editing_message = Some(state::QueueEditor { reservation, draft });
+        self.state.queue_expanded = false;
+        self.restore_queue_input(original, w, cx);
+    }
+    pub(super) fn restore_queue_input(&mut self, input: shellmate_ai::interaction::Input, w: &mut Window, cx: &mut Context<Self>) {
+        self.state.queue_expanded = false;
+        self.reset_input_history();
+        self.restore_images(input.attachments);
+        self.restore_reference_text(&input.text, &input.context, w, cx);
+        self.input.focus_handle(cx).focus(w, cx);
+        cx.notify();
+    }
+    pub(super) fn update_queue_edit(&mut self, text: String, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(edit) = self.state.editing_message.as_ref() else { return };
+        let context = self.message_context(edit.reservation.original().context.clone(), cx);
+        let images = self.draft_images();
+        if let Some(edit) = self.state.editing_message.as_mut()
+            && edit.reservation.update(text, images, context)
+        {
+            self.finish_queue_edit(w, cx);
+        }
+    }
+    pub(super) fn finish_queue_edit(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.media_loading() || !self.editing_queue() { return; }
+        if let Some(state::QueueEditor { reservation, draft }) = self.state.editing_message.take() {
+            drop(reservation);
+            self.take_images();
+            self.apply_history_draft(draft, w, cx);
+            self.input.focus_handle(cx).focus(w, cx);
+            self.persist();
+            cx.notify();
+        }
+    }
+    pub(super) fn can_restore_input(&self, cx: &App) -> bool {
+        self.state.editing_message.is_none() && self.state.message_target.is_none()
+            && self.input.read(cx).value().is_empty() && !self.composer_has_content(cx)
+    }
+    pub(super) fn withdraw_input(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(input) = self.state.control.withdraw(id) else { return };
+        if self.can_restore_input(cx) && !self.input_composing(w, cx) {
+            self.restore_queue_input(input, w, cx);
+        } else {
+            // Kept only in this conversation view. Never serialize it as pending work.
+            self.state.withdrawn.push(input);
+        }
+        self.persist();
+        cx.notify();
+    }
     pub(super) fn queue_message(&mut self, text: String, w: &mut Window, cx: &mut Context<Self>) -> bool {
         if !self.validate_draft_images(cx)||!self.validate_composer_targets(cx){return false;}
         self.reset_input_history();
-        if let Some(id) = self.state.editing_message.clone() {
-            let context=self.state.control.snapshot().inputs.iter().find(|i|i.id==id).map(|i|i.context.clone()).unwrap_or_default();
-            let context=self.message_context(context,cx);
-            if self.state.control.edit_images_context(&id, Some(text),Some(self.draft_images()),Some(context)).is_some() {
-                self.take_images();
-                self.state.editing_message = None;
-                self.input.update(cx, |i, cx| i.set_value("", w, cx));
-                self.persist();
-                cx.notify();
-                return true;
-            }
-            return false;
-        }
-        let context = self
-            .workspace
-            .update(cx, |s, cx| s.ai_context(self.session, cx))
-            .unwrap_or_default();
+        let context = if let Some(runtime) = &self.runtime {
+            runtime.router.context()
+        } else {
+            self.workspace.update(cx, |s, cx| s.ai_context(self.session, cx)).unwrap_or_default()
+        };
         let context=self.message_context(context,cx);
         let id = shellmate_core::HostId::generate().to_string();
         let accepted: Result<bool,std::convert::Infallible> = self.state.control.enqueue_turn_from(id,UserTurn::new(&text,context).with_attachments(self.draft_images()).sent_now(),None,|_|Ok(()));
@@ -138,6 +220,14 @@ impl Drawer {
             false
         }
     }
+    pub(super) fn process_child_queue(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.state.child_page.selected.as_deref() == Some(id)
+            && let Some(children) = self.tasks.as_ref().and_then(|t| t.latest_agent(id)).and_then(|(_, _, t)| t)
+            && children.control().process_queue(true)
+        {
+            cx.notify();
+        }
+    }
     pub(super) fn send_to_child(
         &mut self,
         text: String,
@@ -149,19 +239,7 @@ impl Drawer {
         let Some(id) = self.state.message_target.clone() else {
             return;
         };
-        if text.trim().is_empty() && self.draft_images().is_empty() && immediate {
-            if let Some(children) = self
-                .tasks
-                .as_ref()
-                .and_then(|t| t.latest_agent(&id))
-                .and_then(|(_, _, t)| t)
-            {
-                children.control().resume();
-                children.control().request(Intent::SendNow);
-                cx.notify();
-            }
-            return;
-        }
+        if text.trim().is_empty() && self.draft_images().is_empty() { return; }
         let Some(service) = self.subagent_service.clone() else {
             if let Some(scope) = &self.state.interaction_scope
                 && (scope["host"].as_str() != self.host.as_deref()
@@ -244,7 +322,6 @@ impl Drawer {
         let timing_started = timing::Moment::now();
         self.input.update(cx, |i, cx| i.set_value("", w, cx));
         self.state.message_target = self.state.child_page.selected.clone();
-        self.state.control.resume();
         let job = runtime.spawn(async move {
             service
                 .message_images_context(
@@ -270,7 +347,7 @@ impl Drawer {
                         else{s.state.child_page.pages.entry(id.clone()).or_default().unsent.push(UserTurn::new(&label,failed_context.clone()).with_attachments(restore_images.clone()));}
                         s.state.child_page.pages.entry(id.clone()).or_default().error=Some(result.inline);cx.notify();return;
                     }
-                    if s.input.read(cx).value().trim().is_empty()&&s.draft_images().is_empty(){s.state.message_target=Some(target.clone());s.restore_images(restore_images);s.restore_reference_text(&label,&failed_context,w,cx);}else{s.state.child_page.pages.entry(target.clone()).or_default().unsent.push(UserTurn::new(&label,failed_context.clone()).with_attachments(restore_images));}
+                    if s.can_restore_input(cx) && s.state.child_page.selected.is_none(){s.state.message_target=Some(target.clone());s.restore_images(restore_images);s.restore_reference_text(&label,&failed_context,w,cx);}else{s.state.child_page.pages.entry(target.clone()).or_default().unsent.push(UserTurn::new(&label,failed_context.clone()).with_attachments(restore_images));}
                     s.local(slash_ui::LocalBody::Hint(result.inline),cx);return;
                 }
                 s.state.timing.start(s.state.model.conversation.turns().len().saturating_sub(1),s.state.model.conversation.entries().len(),timing_started);
@@ -376,6 +453,9 @@ impl Drawer {
     fn send_now(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if !self.validate_draft_images(cx)||!self.validate_composer_targets(cx){return;}
         let text = self.input.read(cx).value().to_string();
+        if self.state.child_page.selected.is_none() && self.composer_has_content(cx) {
+            self.state.close_activity();
+        }
         if let Some(id) = self.state.child_page.selected.clone() {
             self.state.message_target = Some(id);
         }
@@ -383,19 +463,26 @@ impl Drawer {
             self.send_to_child(text, true, w, cx);
             return;
         }
-        if !text.trim().is_empty() || !self.draft_images().is_empty() {
-            self.queue_message(text, w, cx);
-        }
-        if self.state.control.snapshot().inputs.is_empty() {
+        if self.editing_queue() {
+            self.update_queue_edit(text, w, cx);
             return;
         }
-        self.state.control.resume();
-        if self.state.model.busy {
-            self.state.control.request(Intent::SendNow);
-        } else if self.state.continuation.is_some() {
-            self.resume(w, cx);
-        } else {
-            self.drive_interaction(w, cx);
+        if text.trim().is_empty() && self.draft_images().is_empty() { return; }
+        if self.queue_message(text, w, cx) {
+            self.process_queue(w, cx);
+        }
+    }
+    pub(super) fn process_queue(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        // A queue action must never read, validate or submit the composer.
+        let busy = self.state.model.busy;
+        if !self.state.control.process_queue(busy) { return; }
+        self.state.close_activity();
+        if !busy {
+            if self.state.continuation.is_some() {
+                self.resume(w, cx);
+            } else {
+                self.drive_interaction(w, cx);
+            }
         }
         self.persist();
         cx.notify();
@@ -523,236 +610,5 @@ impl Drawer {
     }
     pub(super) fn composer_has_content(&self,cx:&App)->bool{
         !self.input.read(cx).value().trim().is_empty()||!self.draft_images().is_empty()||self.media_loading()
-    }
-    pub(super) fn interaction_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<Div> {
-        let p = cx.palette().clone();
-        let mut snapshot = self.state.control.snapshot();
-        snapshot.inputs.retain(|i|i.question_id.is_none());
-        let running = self.state.model.busy
-            || self.state.pending
-            || (self.state.timing.live() && !self.state.timing.paused());
-        // The interaction bar is for an actual follow-up: queued input or an
-        // explicitly selected child. A running turn with no follow-up should
-        // keep the composer quiet instead of adding a second "正在回复" panel.
-        if snapshot.inputs.is_empty() && self.state.message_target.is_none() {
-            return None;
-        }
-        let mut bar = div()
-            .flex()
-            .flex_col()
-            .gap(px(4.))
-            .text_size(px(11.5))
-            .text_color(p.tx2);
-        if let Some(id) = &self.state.message_target {
-            let label = self
-                .state
-                .subagents
-                .get(id)
-                .map(|v| v.description.clone())
-                .unwrap_or_else(|| "子任务".into());
-            bar = bar.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .whitespace_normal()
-                            .child(format!("发送给：{label}")),
-                    )
-                    .child(
-                        agent_ui::step_action("clear-message-target", "取消", cx)
-                            .flex_none()
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.state.message_target = None;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-        for input in snapshot.inputs.iter().filter(|i|i.question_id.is_none()).take(if self.state.queue_expanded {
-            usize::MAX
-        } else {
-            4
-        }) {
-            let id = input.id.clone();
-            let edit = id.clone();
-            let copy = input.text.clone();
-            let (state_label, state_fg, state_bg) = if input.claimed {
-                ("已接收", p.acc, p.accs)
-            } else if input.editing {
-                ("编辑中", p.warn, p.warns)
-            } else if snapshot.held {
-                ("待恢复", p.warn, p.warns)
-            } else {
-                ("待处理", p.tx2, p.card3)
-            };
-            let text = div()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .child(div().flex_none().child(agent_ui::status_badge(
-                    state_label,
-                    state_fg,
-                    state_bg,
-                    false,
-                )))
-                .child(
-                    self.reference_message(
-                        format!("{}:queued:{id}", self.state.id), &input.text, &input.context, window, cx,
-                    )
-                        .flex_1()
-                        .min_w_0()
-                        .text_ellipsis()
-                        .overflow_hidden()
-                        .whitespace_nowrap(),
-                );
-            let mut actions = agent_ui::step_actions().child(
-                    agent_ui::step_action(
-                        SharedString::from(format!("input-copy-{id}")), "复制", cx,
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                    }),
-                );
-            if !input.claimed {
-                actions = actions.child(
-                    agent_ui::step_action(
-                        SharedString::from(format!("input-edit-{id}")),
-                        "编辑",
-                        cx,
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if s.state.editing_message.as_deref()==Some(&edit){return;}
-                        let draft=s.input.read(cx).value().to_string();
-                        if (!draft.trim().is_empty()||!s.draft_images().is_empty())&&!s.queue_message(draft,w,cx){return;}
-                        if let Some(text) = s.state.control.edit(&edit, None) {
-                            s.reset_input_history();
-                            let queued=s.state.control.snapshot().inputs.into_iter().find(|i|i.id==edit);
-                            let images=queued.as_ref().map(|i|i.attachments.clone()).unwrap_or_default();
-                            let context=queued.map(|i|i.context).unwrap_or_default();
-                            s.restore_images(images);
-                            s.state.editing_message = Some(edit.clone());
-                            s.restore_reference_text(&text,&context,w,cx);
-                            s.persist();
-                            cx.notify();
-                        }
-                    })),
-                );
-                actions = actions.child(
-                    agent_ui::step_action(
-                        SharedString::from(format!("input-remove-{id}")),
-                        "撤回",
-                        cx,
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| {
-                        if s.state.editing_message.as_deref()!=Some(&id){
-                            let draft=s.input.read(cx).value().to_string();
-                            if (!draft.trim().is_empty()||!s.draft_images().is_empty())&&!s.queue_message(draft,w,cx){return;}
-                        }
-                        if let Some(input)=s.state.control.withdraw(&id) {
-                            s.reset_input_history();
-                            if s.state.editing_message.as_deref()==Some(&id) {s.state.editing_message=None;}
-                            else {
-                                s.restore_images(input.attachments);s.restore_reference_text(&input.text,&input.context,w,cx);
-                            }
-                        }
-                        s.persist();
-                        cx.notify();
-                    })),
-                );
-            }
-            bar = bar.child(
-                div()
-                    .p(px(8.))
-                    .rounded(px(10.))
-                    .bg(p.card)
-                    .border_1()
-                    .border_color(p.line)
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .children(self.message_images(&format!("queue-{}", input.id), &input.attachments, cx))
-                    .child(text)
-                    .child(actions),
-            );
-        }
-        if snapshot.inputs.len() > 4 {
-            bar = bar.child(
-                agent_ui::pill_action(
-                    "queue-expand",
-                    if self.state.queue_expanded {
-                        "收起队列"
-                    } else {
-                        "展开队列"
-                    },
-                    agent_ui::ActionTone::Quiet,
-                    cx,
-                )
-                .on_click(cx.listener(|s, _, _, cx| {
-                    s.state.queue_expanded = !s.state.queue_expanded;
-                    cx.notify();
-                })),
-            );
-        }
-        let mut actions = agent_ui::step_actions();
-        if !snapshot.inputs.is_empty() {
-            actions = actions.child(
-                agent_ui::pill_action(
-                    "input-now",
-                    "立即处理",
-                    agent_ui::ActionTone::Accent,
-                    cx,
-                )
-                .on_click(cx.listener(|s, _, w, cx| s.send_now(w, cx))),
-            );
-        }
-        if running {
-            let phase = self.state.control.phase();
-            bar = bar.child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(p.tx3)
-                    .child(if self.state.model.busy || self.state.pending {
-                        phase.label()
-                    } else {
-                        "等待异步任务"
-                    }),
-            );
-            if matches!(phase, Phase::Executing | Phase::Waiting(_)) {
-                actions = actions.child(
-                    agent_ui::step_action("input-detach", "结束等待", cx).on_click(cx.listener(
-                        |s, _, _, cx| {
-                            if let Some(tasks) = &s.tasks {
-                                tasks.promote_foreground();
-                            }
-                            cx.notify();
-                        },
-                    )),
-                );
-            }
-
-        }
-        Some(
-            agent_ui::step_surface(&p)
-                .border_1()
-                .border_color(p.line)
-                .flex()
-                .flex_col()
-                .gap(px(8.))
-                .child(
-                    div()
-                        .id("input-queue-scroll")
-                        .max_h(px(if window.viewport_size().height < px(720.) {
-                            80.
-                        } else {
-                            160.
-                        }))
-                        .overflow_y_scroll()
-                        .child(bar),
-                )
-                .child(actions),
-        )
     }
 }

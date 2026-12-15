@@ -130,6 +130,9 @@ async fn independent_conversations_keep_approvals_log_and_worker_after_view_is_g
             .question,
         "task b"
     );
+    let initial = a.snapshot();
+    let options = initial.approvals.values().next().unwrap().options.unwrap();
+    assert!(options.explicit_target && !options.explicit_wait && options.requested_secs.is_none());
     let reply = a
         .snapshot()
         .approvals

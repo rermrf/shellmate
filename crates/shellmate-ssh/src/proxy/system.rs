@@ -1,25 +1,56 @@
-use super::ResolvedProxy;
-use shellmate_core::ProxyEndpoint;
+use super::{ResolvedProxy, SocketRoute};
+use crate::SshError;
 #[cfg(any(target_os = "macos", windows, test))]
-use shellmate_core::ProxyKind;
+use shellmate_core::{ProxyEndpoint, ProxyKind};
 
-pub(super) fn resolve(host: &str, port: u16) -> Result<Option<ResolvedProxy>, String> {
-    resolve_with(host, port, |name| std::env::var(name).ok(), platform)
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(all(test, any(target_os = "macos", windows)))]
+mod native_tests;
+#[cfg(windows)]
+mod windows;
+#[cfg(target_os = "macos")]
+use macos::platform;
+#[cfg(windows)]
+use windows::platform;
+
+type RouteResult = Result<Vec<SocketRoute>, SshError>;
+
+pub(super) async fn resolve(host: &str, port: u16) -> RouteResult {
+    let host = host.to_owned();
+    let (send, receive) = tokio::sync::oneshot::channel();
+    // Dropping the receiver (timeout, watchdog or user cancellation) also
+    // tells the native worker to unschedule its PAC source / close its resolver.
+    tokio::task::spawn_blocking(move || {
+        if send.is_closed() {
+            return;
+        }
+        let routes = resolve_with(
+            &host,
+            port,
+            |name| std::env::var(name).ok(),
+            |host, port| platform(host, port, &|| send.is_closed()),
+        );
+        let _ = send.send(routes);
+    });
+    receive
+        .await
+        .map_err(|_| SshError::Proxy("读取系统代理失败".into()))?
 }
 
 fn resolve_with(
     host: &str,
     port: u16,
     env: impl Fn(&str) -> Option<String>,
-    platform: impl FnOnce(&str, u16) -> Result<Option<ProxyEndpoint>, String>,
-) -> Result<Option<ResolvedProxy>, String> {
+    platform: impl FnOnce(&str, u16) -> RouteResult,
+) -> RouteResult {
     let read = |lower, upper| {
         env(lower)
             .filter(|v| !v.trim().is_empty())
             .or_else(|| env(upper).filter(|v| !v.trim().is_empty()))
     };
     if read("no_proxy", "NO_PROXY").is_some_and(|rules| bypass(host, port, &rules)) {
-        return Ok(None);
+        return Ok(vec![SocketRoute::Direct]);
     }
     for (lower, upper) in [
         ("all_proxy", "ALL_PROXY"),
@@ -27,10 +58,49 @@ fn resolve_with(
         ("http_proxy", "HTTP_PROXY"),
     ] {
         if let Some(value) = read(lower, upper) {
-            return ResolvedProxy::from_url(value.trim()).map(Some);
+            let proxy = ResolvedProxy::from_url(value.trim()).map_err(SshError::Proxy)?;
+            return Ok(vec![SocketRoute::Proxy(proxy)]);
         }
     }
-    platform(host, port).map(|p| p.map(ResolvedProxy::plain))
+    platform(host, port)
+}
+
+#[cfg(any(target_os = "macos", windows, test))]
+fn pac_target(host: &str, port: u16) -> Result<String, SshError> {
+    let name = host
+        .parse::<std::net::Ipv6Addr>()
+        .map(url::Host::Ipv6)
+        .or_else(|_| url::Host::parse(host))
+        .map_err(|_| SshError::Proxy("PAC 查询的 SSH 主机地址无效".into()))?;
+    if port == 0 {
+        return Err(SshError::Proxy("PAC 查询的 SSH 端口无效".into()));
+    }
+    Ok(format!("https://{name}:{port}/"))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn proxy_route(kind: ProxyKind, host: String, port: u16) -> Result<SocketRoute, SshError> {
+    let host = match host.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        Some(ip) if ip.parse::<std::net::Ipv6Addr>().is_ok() => ip.to_owned(),
+        _ => host,
+    };
+    let endpoint = ProxyEndpoint { kind, host, port };
+    endpoint.validate().map_err(SshError::Proxy)?;
+    Ok(SocketRoute::Proxy(ResolvedProxy::plain(endpoint)))
+}
+
+#[cfg(any(target_os = "macos", windows))]
+fn pac_routes(routes: Vec<SocketRoute>) -> RouteResult {
+    if routes.is_empty() {
+        Err(SshError::Proxy("PAC 没有返回可用的代理或 DIRECT".into()))
+    } else {
+        Ok(routes)
+    }
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn platform(_host: &str, _port: u16, _cancelled: &dyn Fn() -> bool) -> RouteResult {
+    Ok(vec![SocketRoute::Direct])
 }
 
 /// Domain suffixes, IP literals, CIDR, wildcard patterns and Windows <local>.
@@ -106,108 +176,8 @@ fn wildcard(pattern: &[u8], text: &[u8]) -> bool {
     pattern[p..].iter().all(|c| *c == b'*')
 }
 
-#[cfg(target_os = "macos")]
-fn platform(host: &str, port: u16) -> Result<Option<ProxyEndpoint>, String> {
-    use system_configuration::{
-        core_foundation::{
-            array::CFArray,
-            base::{CFType, TCFType},
-            dictionary::CFDictionary,
-            number::CFNumber,
-            string::CFString,
-        },
-        dynamic_store::SCDynamicStoreBuilder,
-    };
-    let store = SCDynamicStoreBuilder::new("Shellmate SSH proxy")
-        .build()
-        .ok_or("无法读取系统网络代理")?;
-    let Some(map) = store.get_proxies() else {
-        return Ok(None);
-    };
-    fn number(map: &CFDictionary<CFString, CFType>, key: &str) -> i64 {
-        map.find(CFString::new(key))
-            .and_then(|v| v.downcast::<CFNumber>())
-            .and_then(|v| v.to_i64())
-            .unwrap_or(0)
-    }
-    fn string(map: &CFDictionary<CFString, CFType>, key: &str) -> Option<String> {
-        map.find(CFString::new(key))
-            .and_then(|v| v.downcast::<CFString>())
-            .map(|v| v.to_string())
-    }
-    // The untyped CFArray owns each element while it is retained and type-checked below.
-    let exceptions = map
-        .find(CFString::new("ExceptionsList"))
-        .and_then(|v| v.downcast::<CFArray>())
-        .map(|values| {
-            values
-                .iter()
-                .filter_map(|v| unsafe { CFType::wrap_under_get_rule(*v) }.downcast::<CFString>())
-                .map(|v| v.to_string())
-                .collect::<Vec<_>>()
-                .join(",")
-        })
-        .unwrap_or_default();
-    if bypass(host, port, &exceptions)
-        || (number(&map, "ExcludeSimpleHostnames") == 1 && bypass(host, port, "<local>"))
-    {
-        return Ok(None);
-    }
-    for (prefix, kind) in [
-        ("SOCKS", ProxyKind::Socks5),
-        ("HTTPS", ProxyKind::HttpConnect),
-        ("HTTP", ProxyKind::HttpConnect),
-    ] {
-        if number(&map, &format!("{prefix}Enable")) != 1 {
-            continue;
-        }
-        let endpoint = ProxyEndpoint {
-            kind,
-            host: string(&map, &format!("{prefix}Proxy")).ok_or("系统代理缺少地址")?,
-            port: u16::try_from(number(&map, &format!("{prefix}Port")))
-                .map_err(|_| "系统代理端口无效")?,
-        };
-        endpoint.validate()?;
-        return Ok(Some(endpoint));
-    }
-    if number(&map, "ProxyAutoConfigEnable") == 1 || number(&map, "ProxyAutoDiscoveryEnable") == 1 {
-        return Err("SSH 暂不支持系统 PAC／自动发现，请指定 SOCKS5 或 HTTP CONNECT 代理".into());
-    }
-    Ok(None)
-}
-
-#[cfg(windows)]
-fn platform(host: &str, port: u16) -> Result<Option<ProxyEndpoint>, String> {
-    let settings = match windows_registry::CURRENT_USER
-        .open(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
-    {
-        Ok(settings) => settings,
-        Err(error) => return Err(format!("无法读取系统代理设置：{error}")),
-    };
-    if bypass(
-        host,
-        port,
-        &settings.get_string("ProxyOverride").unwrap_or_default(),
-    ) {
-        return Ok(None);
-    }
-    if settings.get_u32("ProxyEnable").unwrap_or(0) == 0 {
-        if settings
-            .get_string("AutoConfigURL")
-            .is_ok_and(|v| !v.is_empty())
-        {
-            return Err("SSH 暂不支持系统 PAC，请指定 SOCKS5 或 HTTP CONNECT 代理".into());
-        }
-        return Ok(None);
-    }
-    windows_server(
-        &settings
-            .get_string("ProxyServer")
-            .map_err(|_| "系统代理缺少地址")?,
-    )
-}
 #[cfg(any(windows, test))]
-fn windows_server(value: &str) -> Result<Option<ProxyEndpoint>, String> {
+fn windows_server(value: &str) -> Result<ProxyEndpoint, String> {
     let (address, kind) = if value.contains('=') {
         ["socks", "https", "http"]
             .into_iter()
@@ -243,16 +213,26 @@ fn windows_server(value: &str) -> Result<Option<ProxyEndpoint>, String> {
             }
         )
     };
-    Ok(Some(ResolvedProxy::from_url(&value)?.endpoint))
-}
-#[cfg(not(any(target_os = "macos", windows)))]
-fn platform(_host: &str, _port: u16) -> Result<Option<ProxyEndpoint>, String> {
-    Ok(None)
+    Ok(ResolvedProxy::from_url(&value)?.endpoint)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pac_query_uses_first_hop_authority_and_preserves_the_ssh_port() {
+        assert_eq!(
+            pac_target("bastion.example", 2222).unwrap(),
+            "https://bastion.example:2222/"
+        );
+        assert_eq!(
+            pac_target("2001:db8::1", 443).unwrap(),
+            "https://[2001:db8::1]:443/"
+        );
+        for host in ["user@host", "host/path", "host#fragment", "bad\r\nhost", ""] {
+            assert!(pac_target(host, 22).is_err(), "{host:?}");
+        }
+    }
     #[test]
     fn environment_priority_and_bypass_do_not_use_live_environment() {
         let env = |key: &str| match key {
@@ -261,20 +241,14 @@ mod tests {
             "NO_PROXY" => Some(".internal,10.0.0.0/8".into()),
             _ => None,
         };
+        for host in ["db.internal", "10.1.2.3"] {
+            let routes = resolve_with(host, 22, env, |_, _| panic!("bypassed")).unwrap();
+            assert!(matches!(routes.as_slice(), [SocketRoute::Direct]));
+        }
+        let routes = resolve_with("public.example", 22, env, |_, _| panic!("env wins")).unwrap();
         assert!(
-            resolve_with("db.internal", 22, env, |_, _| panic!("bypassed"))
-                .unwrap()
-                .is_none()
+            matches!(routes.as_slice(), [SocketRoute::Proxy(proxy)] if proxy.endpoint.kind == ProxyKind::Socks5)
         );
-        assert!(
-            resolve_with("10.1.2.3", 22, env, |_, _| panic!("bypassed"))
-                .unwrap()
-                .is_none()
-        );
-        let proxy = resolve_with("public.example", 22, env, |_, _| panic!("env wins"))
-            .unwrap()
-            .unwrap();
-        assert_eq!(proxy.endpoint.kind, ProxyKind::Socks5);
     }
     #[test]
     fn invalid_or_unsupported_environment_proxy_fails_closed() {
@@ -291,7 +265,7 @@ mod tests {
                 |_, _| panic!("no fallback"),
             )
             .unwrap_err();
-            assert!(!error.contains("secret"));
+            assert!(!error.to_string().contains("secret"));
         }
         let proxy = ResolvedProxy::from_url("http://user:p%40ss@localhost:8080").unwrap();
         assert!(!format!("{proxy:?}").contains("p@ss"));
@@ -317,14 +291,10 @@ mod tests {
         assert_eq!(
             windows_server("http=localhost:8080;socks=[::1]:1080")
                 .unwrap()
-                .unwrap()
                 .kind,
             ProxyKind::Socks5
         );
-        assert_eq!(
-            windows_server("localhost:8080").unwrap().unwrap().port,
-            8080
-        );
+        assert_eq!(windows_server("localhost:8080").unwrap().port, 8080);
         assert!(windows_server("ftp=localhost:21").is_err());
     }
 }

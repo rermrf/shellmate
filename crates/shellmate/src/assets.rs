@@ -21,6 +21,9 @@ const EXTRA_ICONS: &[(&str, &[u8])] = &[
     ("icons/link.svg", include_bytes!("../assets/icons/link.svg")),
 ];
 
+// These Lucide icons are in the kit catalog but outside its default bundle.
+gpui::assets::icon_assets!(ControlIcons, [AppWindow, PanelsTopLeft, Power, FilePen, FolderSearch, LockKeyhole, Download]);
+
 pub struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -30,7 +33,10 @@ impl AssetSource for AppAssets {
         }
         let asset = match EXTRA_ICONS.iter().find(|(p, _)| *p == path) {
             Some((_, bytes)) => Some(Cow::Borrowed(*bytes)),
-            None => gpui::assets::Assets.load(path)?,
+            None => match ControlIcons.load(path)? {
+                Some(icon) => Some(icon),
+                None => gpui::assets::Assets.load(path)?,
+            },
         };
         // Lucide sources use a 24-unit viewBox; 2.4 units yields 1.6px at 16px display size.
         Ok(asset.map(|asset| {
@@ -49,6 +55,7 @@ impl AssetSource for AppAssets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut list = gpui::assets::Assets.list(path)?;
+        list.extend(ControlIcons.list(path)?);
         list.extend(EXTRA_ICONS.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| SharedString::new_static(p)));
         list.extend(
             crate::icons::ASSETS
@@ -147,6 +154,17 @@ mod tests {
             IconName::RefreshCw,
             IconName::TriangleAlert,
             IconName::CircleAlert,
+            IconName::Check,
+            IconName::Info,
+            IconName::CircleCheck,
+            IconName::AppWindow,
+            IconName::PanelsTopLeft,
+            IconName::Power,
+            IconName::FilePen,
+            IconName::FolderSearch,
+            IconName::LockKeyhole,
+            IconName::Download,
+            IconName::ExternalLink,
         ];
         for icon in used {
             let path = icon.path();

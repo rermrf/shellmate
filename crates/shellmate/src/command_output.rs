@@ -4,10 +4,7 @@ use crate::{
     theme::{ActivePalette, MONO_FONT},
 };
 use gpui::{
-    component::{
-        Sizable,
-        input::{Enter, Input, InputEvent, InputState, Textarea, TextareaState},
-    },
+    component::{Disableable as _, input::{Enter, InputEvent, InputState, Textarea, TextareaState}},
     prelude::*,
     *,
 };
@@ -145,7 +142,7 @@ impl Render for Output {
                     .flex()
                     .items_center()
                     .gap(px(6.))
-                    .child(Input::new(&self.query).small().h(px(28.)).flex_1())
+                    .child(div().flex_1().min_w_0().child(crate::ui::search_input(&self.query, crate::ui::Surface::Card2)))
                     .child(div().text_size(px(11.)).text_color(p.tx3).child(
                         if self.matches.is_empty() {
                             "0".into()
@@ -154,21 +151,15 @@ impl Render for Output {
                         },
                     ))
                     .child(
-                        dialogs::button(
-                            "output-search-prev",
-                            "↑",
-                            Tone::Plain,
-                            !self.matches.is_empty(),
-                        )
+                        crate::ui::icon_button("output-search-prev",
+                            gpui::component::Icon::new(gpui::assets::IconName::ArrowUp).size(px(15.)), "上一个匹配项", 32.)
+                        .disabled(self.matches.is_empty())
                         .on_click(cx.listener(|s, _, w, cx| s.search(true, w, cx))),
                     )
                     .child(
-                        dialogs::button(
-                            "output-search-next",
-                            "↓",
-                            Tone::Plain,
-                            !self.matches.is_empty(),
-                        )
+                        crate::ui::icon_button("output-search-next",
+                            gpui::component::Icon::new(gpui::assets::IconName::ArrowDown).size(px(15.)), "下一个匹配项", 32.)
+                        .disabled(self.matches.is_empty())
                         .on_click(cx.listener(|s, _, w, cx| s.search(false, w, cx))),
                     ),
             )

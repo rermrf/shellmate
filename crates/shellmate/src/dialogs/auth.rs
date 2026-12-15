@@ -1,8 +1,8 @@
 //! Credential dialogs: password, key passphrase, one-time code and keyboard-interactive challenges.
 
+use crate::ui::Checkbox;
 use std::path::PathBuf;
 
-use gpui::component::checkbox::Checkbox;
 use gpui::component::input::{InputEvent, InputState, OtpEvent, OtpInput, OtpState};
 use crate::ui::{Surface, field_input};
 use gpui::prelude::*;

@@ -1,3 +1,4 @@
+use crate::ui::Checkbox;
 use super::{
     model,
     password::{PasswordEvent, PasswordInput},
@@ -8,7 +9,7 @@ use crate::{
     ui::Surface,
 };
 use gpui::{
-    component::{Disableable as _, WindowExt as _, checkbox::Checkbox, notification::Notification},
+    component::{Disableable as _, WindowExt as _, notification::Notification},
     prelude::*,
     *,
 };
@@ -38,7 +39,7 @@ impl Purpose {
             Self::Change => "更改主密码",
             Self::Export => "导出加密配置包",
             Self::Import(_) => "打开加密配置包",
-            Self::SwitchKeychain => "切换到系统钥匙串",
+            Self::SwitchKeychain => if crate::theme::windows_chrome() { "切换到 Windows 凭据管理器" } else { "切换到系统钥匙串" },
             Self::EnableTouch => "启用 Touch ID",
             Self::DisableTouch => "关闭 Touch ID",
             Self::Reset => "重置凭据库",

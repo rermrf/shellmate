@@ -71,7 +71,6 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<(), String> {
-        let name = draft.host.name.clone();
         let id = draft.host.id.clone();
         let endpoint = crate::connect::Endpoint::of(&draft.host, &crate::connect::default_user());
         let host=draft.host.clone();
@@ -84,7 +83,6 @@ impl Workspace {
         }
         else { self.hub.pending_forms.borrow_mut().remove(&id); }
         self.reload_book(window, cx);
-        window.push_notification(Notification::success(format!("已保存 {name}")), cx);
         if let Some(warning) = outcome.keychain_warning {
             window.push_notification(Notification::warning(format!("主机已保存，但密码没有保存到凭据存储：{warning}")), cx);
         }

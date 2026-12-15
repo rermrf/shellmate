@@ -325,7 +325,7 @@ impl Render for OutputPane {
                 |d| d.bytes > 0,
             );
         if has_output {
-            let mut actions = agent_ui::step_actions();
+            let mut actions = agent_ui::step_actions().flex_wrap();
             let more = self.source.incomplete
                 || self.source.running
                 || self.source.preview.lines().count() > 8
@@ -366,16 +366,6 @@ impl Render for OutputPane {
             }
             body = body.child(actions);
         }
-        let anchor = self.anchor.clone();
-        body.relative().child(
-            canvas(
-                move |bounds, _, _| {
-                    *anchor.borrow_mut() = bounds;
-                },
-                |_, _, _, _| {},
-            )
-            .absolute()
-            .inset_0(),
-        )
+        body
     }
 }

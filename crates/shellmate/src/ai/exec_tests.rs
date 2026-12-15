@@ -551,14 +551,18 @@ async fn terminal_real_pty_strips_echo_and_marker_and_parses_exit() {
     );
 }
 #[tokio::test]
-async fn terminal_real_pty_timeout_interrupts_and_shell_remains_usable() {
+async fn terminal_wait_expiry_keeps_sleep_until_explicit_stop_and_shell_recovers() {
     let h = PtyHarness::new().await;
     let out = completed(
         h.executor
             .execute(call("sleep 30", Target::Terminal, Duration::from_secs(1)))
             .await,
     );
-    assert!(out.timed_out);
+    assert!(!out.timed_out);
+    let id = out.task_id.unwrap();
+    let rows = h.executor.tasks.overview();
+    assert!(rows[0].wait_expired && rows[0].info.occupies_terminal());
+    assert!(h.executor.tasks.stop(&id));
     h.settled().await;
     let out = completed(
         h.executor
@@ -617,6 +621,7 @@ async fn ssh_background_docker_uname_nonzero_timeout_stderr() {
         ssh_dir: temp.0.clone(),
         agent_socket: Some(temp.0.join("no-agent.sock")),
         connect_timeout: Duration::from_secs(5),
+        proxy_command_timeout: Duration::from_secs(5),
         connect_watchdog: Duration::from_secs(10),
         keepalive_interval: Duration::from_secs(30),
         keepalive_max: 3,
@@ -672,7 +677,7 @@ async fn ssh_background_docker_uname_nonzero_timeout_stderr() {
         )
         .await,
     );
-    assert!(out.timed_out);
+    assert!(!out.timed_out && out.task_id.is_some());
     let tasks = super::super::tasks::Tasks::new(temp.0.clone(), "docker".into());
     for (command, timeout, expected) in [
         (
@@ -1013,7 +1018,7 @@ async fn local_background_returns_immediately_read_running_then_notice_and_retai
     );
 }
 #[tokio::test]
-async fn timeout_finishes_later_sleep_is_stopped_and_cd_hint_is_present() {
+async fn wait_expiry_promotes_both_sleep_and_compound_commands() {
     let temp = Temp::new();
     let tasks = super::super::tasks::Tasks::new(temp.0.clone(), "test".into());
     let out = completed(
@@ -1054,8 +1059,14 @@ async fn timeout_finishes_later_sleep_is_stopped_and_cd_hint_is_present() {
         )
         .await,
     );
-    assert!(out.timed_out && !out.successful);
+    assert!(!out.timed_out && out.successful);
     assert!(start.elapsed() < Duration::from_secs(1));
+    let id = out.task_id.unwrap();
+    assert!(tasks.overview().iter().any(|r| r.info.id == id && r.running() && r.wait_expired));
+    assert!(tasks.stop(&id));
+    tokio::time::timeout(Duration::from_secs(3), async {
+        while tasks.has_running() { tokio::time::sleep(Duration::from_millis(10)).await; }
+    }).await.unwrap();
     assert_eq!(tasks.list()[1].status, super::super::tasks::Status::Stopped);
 }
 #[tokio::test]
@@ -1527,4 +1538,92 @@ async fn stopping_by_displayed_number_or_output_id_cancels_the_owned_process(){
         assert_gone(&ids).await;
         let waited=tasks.wait_tasks(vec![reference],true).await;assert!(!waited.is_error,"{}",waited.inline);
     }
+}
+#[tokio::test]
+async fn stop_reply_keeps_the_same_task_and_terminal_until_explicit_stop() {
+    use shellmate_ai::interaction::Intent;
+    let h = PtyHarness::new().await;
+    let c = call(
+        "printf 'started\\n'; sleep 8",
+        Target::Terminal,
+        Duration::from_secs(15),
+    );
+    let mut run = Box::pin(h.executor.execute(c));
+    let tasks = &h.executor.tasks;
+    tokio::select! {
+        _ = &mut run => panic!("unexpected completion"),
+        _ = tokio::time::timeout(Duration::from_secs(3), async {
+            while h.scan.lock().unwrap().is_none() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }) => assert!(h.scan.lock().unwrap().is_some()),
+    }
+    assert_eq!(tasks.list().len(), 1);
+    assert!(!tasks.list()[0].background);
+    let id = tasks.list()[0].id.clone();
+    tasks.release_interaction();
+    tasks.control().request(Intent::StopReply);
+    let out = completed(
+        tokio::time::timeout(Duration::from_secs(2), run)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(out.task_id.as_ref(), Some(&id));
+    assert!(tasks.control().snapshot().held);
+    assert_eq!(tasks.running()[0].id, id);
+    assert!(tasks.running()[0].occupies_terminal());
+    assert_eq!(tasks.running()[0].stop_label(), "停止命令");
+    assert!(h.scan.lock().unwrap().is_some());
+    assert_eq!(tasks.control().take_intent(), Intent::StopReply);
+    assert_eq!(
+        h.executor
+            .execute(call(
+                "printf 'second'",
+                Target::Terminal,
+                Duration::from_secs(1)
+            ))
+            .await,
+        ToolOutcome::Busy
+    );
+    assert!(tasks.stop(&id));
+    h.settled().await;
+    assert_eq!(tasks.list()[0].status, super::super::tasks::Status::Stopped);
+}
+#[test]
+fn channel_validation_follows_edited_text_directory_and_wait_mode() {
+    let mut caps = shellmate_ai::agent::Capabilities {
+        terminal: true,
+        background: true,
+        ..Default::default()
+    };
+    let mut c = call("pwd", Target::Terminal, Duration::from_secs(10));
+    for asynchronous in [false, true] {
+        c.run_in_background = asynchronous;
+        assert!(channel_issue(&caps, true, &c, Target::Terminal, "pwd").is_none());
+        for text in ["pwd\nls", "pwd\r", "ls\t-l"] {
+            assert!(channel_issue(&caps, true, &c, Target::Terminal, text).is_some());
+        }
+        assert!(channel_issue(&caps, true, &c, Target::Background, "pwd").is_some());
+        caps.cwd = Some("/tmp".into());
+        assert!(channel_issue(&caps, true, &c, Target::Background, "pwd\nls").is_none());
+        assert!(channel_issue(&caps, true, &c, Target::Background, "  ").is_some());
+        caps.cwd = None;
+    }
+    c.cwd = Some("/tmp".into());
+    assert!(channel_issue(&caps, false, &c, Target::Terminal, "pwd").is_some());
+    c.destination = Some(shellmate_ai::session_tools::Destination {
+        session_id: "s1".into(),
+        label: "dev".into(),
+        protocol: "SSH".into(),
+        host_id: None,
+        cwd: None,
+    });
+    for path in [None, Some("relative"), Some(r"D:\project")] {
+        caps.cwd = path.map(str::to_owned);
+        assert!(channel_issue(&caps, false, &c, Target::Background, "pwd").is_some());
+    }
+    caps.cwd = Some("/tmp".into());
+    assert!(channel_issue(&caps, false, &c, Target::Background, "pwd").is_none());
+    caps.background = false;
+    assert!(channel_issue(&caps, false, &c, Target::Background, "pwd").is_some());
 }

@@ -73,6 +73,14 @@ pub fn shell_height(viewport: f32, preferred: f32, margin: f32) -> f32 {
     preferred.min((viewport - 2. * margin).max(0.))
 }
 
+/// Keep large dialogs clear of Windows caption buttons at the minimum height.
+/// Small dialogs remain centered when both margins fit.
+pub(crate) fn desktop_shell(viewport: f32, preferred: f32, margin: f32, windows: bool) -> (f32, f32) {
+    let top = if windows { crate::workspace::caption::HEIGHT + 8. } else { margin };
+    let height = shell_height(viewport, preferred, margin).min((viewport - top - margin).max(0.));
+    (height, ((viewport - height) / 2.).max(top))
+}
+
 /// A custom shell owns its header, scroll panes and footer. `Dialog::child`
 /// adds a whole-body scroll wrapper with an intrinsic-height ancestor; putting
 /// a percentage-height shell there lets its form push the footer out of bounds.
@@ -94,6 +102,7 @@ pub fn fixed_shell<V: Render + 'static>(
 
 /// A fixed title/action row. Put this beside the scroll body, never inside it.
 pub fn header(
+    cx: &App,
     close_id: impl Into<gpui::ElementId>,
     content: impl IntoElement,
     p: &Palette,
@@ -107,23 +116,7 @@ pub fn header(
         .gap(px(12.))
         .bg(p.win)
         .child(div().flex_1().min_w_0().child(content))
-        .child(
-            div()
-                .id(close_id)
-                .flex_none()
-                .size(px(30.))
-                .rounded(px(10.))
-                .bg(p.card)
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .text_size(px(16.))
-                .line_height(px(16.))
-                .text_color(p.tx2)
-                .child("×")
-                .on_click(on_close),
-        )
+        .child(crate::ui::close_button(close_id, p.card, p, cx).on_click(on_close))
 }
 
 /// Opens `body` as a modal dialog `width` pixels wide.
@@ -157,9 +150,11 @@ pub(crate) fn open_tracked<V: DialogBody>(
         let settings = title.as_ref() == "设置";
         let host_editor = matches!(title.as_ref(), "新建连接" | "编辑主机");
         let host_key = title.contains("主机密钥已变更") || title.contains("主机指纹");
-        let custom_height = px(shell_height(f32::from(window.viewport_size().height), if records { 740. } else { 640. }, 20.));
+        let windows = crate::theme::windows_chrome();
+        let (height, top) = desktop_shell(f32::from(window.viewport_size().height), if records { 740. } else { 640. }, 20., windows);
+        let custom_height = px(height);
         let margin_top = if records || settings {
-            (window.viewport_size().height - custom_height) / 2.
+            px(top)
         } else if host_editor {
             px(30.)
         } else if host_key {
@@ -170,6 +165,7 @@ pub(crate) fn open_tracked<V: DialogBody>(
         dialog
             .margin_top(margin_top.max(px(20.)))
             .shadow(modal_shadow(None))
+            .when(windows, |d| d.font(crate::theme::ui_font()).line_height(gpui::relative(1.4)))
             .rounded(px(if records || settings || host_key { 26. } else { 22. }))
             .p(px(if records || settings { 0. } else { 24. }))
             .when(records || settings, |d| d.h(custom_height).bg(cx.palette().win).border_0().gap(px(0.)))
@@ -209,12 +205,22 @@ pub enum Tone {
 
 /// A dialog button.
 pub fn button(id: &'static str, label: impl Into<SharedString>, tone: Tone, enabled: bool) -> Button {
-    let button = Button::new(id).label(label).disabled(!enabled).h(px(34.)).rounded(px(11.)).text_size(px(13.));
+    let button = crate::ui::ButtonSize::Normal.apply(Button::new(id).label(label).disabled(!enabled)).border_0();
     match tone {
         Tone::Primary => button.primary(),
         Tone::Danger => button.danger(),
         Tone::Plain => button,
     }
+}
+
+/// Destructive entry points open a confirmation; reserve the solid red
+/// variant for its final action.
+pub fn destructive(id: &'static str, label: &'static str, enabled: bool, cx: &App) -> Button {
+    let p = cx.palette();
+    button(id, label, Tone::Plain, enabled).custom(
+        gpui::component::button::ButtonCustomVariant::new(cx).color(p.errs)
+            .foreground(p.err).hover(p.err.opacity(0.17)).active(p.err.opacity(0.24)),
+    )
 }
 
 /// The row of buttons at the bottom of a dialog, right aligned.
@@ -235,6 +241,7 @@ pub fn field(label: impl Into<SharedString>, p: &Palette, control: impl IntoElem
 /// Kind of a message box.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Notice {
+    Success,
     Info,
     Warn,
     Error,
@@ -242,20 +249,18 @@ pub enum Notice {
 
 /// A tinted message box.
 pub fn notice(kind: Notice, text: impl Into<SharedString>, p: &Palette) -> impl IntoElement {
-    let (bg, fg): (Hsla, Hsla) = match kind {
-        Notice::Info => (p.accs, p.acc),
-        Notice::Warn => (p.warns, p.warn),
-        Notice::Error => (p.errs, p.err),
+    use gpui::{assets::IconName, component::Icon};
+    let (bg, fg, icon) = match kind {
+        Notice::Success => (p.oks, p.ok, IconName::CircleCheck),
+        Notice::Info => (p.accs, p.acc, IconName::Info),
+        Notice::Warn => (p.warns, p.warn, IconName::TriangleAlert),
+        Notice::Error => (p.errs, p.err, IconName::CircleAlert),
     };
-    div()
-        .px(px(12.))
-        .py(px(9.))
-        .rounded(px(14.))
-        .bg(bg)
-        .text_color(fg)
-        .text_size(px(12.5))
-        .line_height(px(19.))
-        .child(text.into())
+    div().flex().items_start().gap(px(8.)).min_w_0()
+        .px(px(12.)).py(px(9.)).rounded(px(12.)).bg(bg)
+        .child(Icon::new(icon).size(px(15.)).flex_none().mt(px(2.)).text_color(fg))
+        .child(div().min_w_0().flex_1().whitespace_normal().text_color(p.tx)
+            .text_size(px(12.5)).line_height(px(19.)).child(text.into()))
 }
 
 /// Small muted text.
@@ -297,6 +302,18 @@ pub fn modal_shadow(ring: Option<(Hsla, f32)>) -> Vec<gpui::BoxShadow> {
 #[cfg(test)]
 mod tests {
     use super::shell_height;
+    #[test]
+    fn desktop_shell_clears_caption_and_retains_footer() {
+        for h in [620., 640., 720., 800., 900., 1080.] {
+            for preferred in [460., 640., 740., 800., 840.] {
+                for margin in [20., 30., 50.] {
+                    let (height, top) = super::desktop_shell(h, preferred, margin, true);
+                    assert!(top >= 60. && top + height + margin <= h && height <= preferred);
+                    assert_eq!(super::desktop_shell(h, preferred, margin, false).0, shell_height(h, preferred, margin));
+                }
+            }
+        }
+    }
 
     #[test]
     fn custom_dialogs_share_a_bounded_shell_height() {

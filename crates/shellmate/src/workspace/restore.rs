@@ -259,10 +259,15 @@ impl Workspace {
                 }
                 let id = match host.protocol {
                     Protocol::Ssh | Protocol::Mosh => {
-                        let title = self.unique_session_name(&host.name, cx);
+                        let mut ssh = ssh::SshSession::pending(Host::clone(host));
+                        ssh.persistent = tab.persistent.clone();
+                        let title = match &ssh.persistent {
+                            Some(entry) => format!("{} · {}", host.name, entry.label()),
+                            None => self.unique_session_name(&host.name, cx),
+                        };
                         self.push_ssh_session(
                             title,
-                            ssh::SshSession::pending(Host::clone(host)),
+                            ssh,
                             window,
                             cx,
                         )
@@ -289,7 +294,9 @@ impl Workspace {
                 if let Some(session) = self.sessions.iter_mut().find(|s| s.id == id) {
                     // Typed into the shell once it is there, the way ⌘⇧T does it; until then the record
                     // of the session keeps the directory too.
-                    session.typed = ssh::duplicate_line(Some(host.protocol), dir.as_deref());
+                    if tab.persistent.is_none() {
+                        session.typed = ssh::duplicate_line(Some(host.protocol), dir.as_deref());
+                    }
                     session.restore_dir = dir.clone().filter(|_| session.typed.is_some());
                     session.pending = Some(Deferred {
                         wait,
@@ -474,6 +481,7 @@ impl Workspace {
         };
         TabState {
             resource_id: Some(session.resource_id.clone()),
+            persistent: session.ssh().and_then(|ssh| ssh.persistent.clone()),
             source,
             // A tab that has not connected yet shows the terminal, and still has the panel it was restored with.
             panel: session
@@ -487,14 +495,19 @@ impl Workspace {
     }
 
     fn snapshot_state(&self, cx: &mut Context<Self>) -> WindowState {
+        let keep: Vec<_> = self.sessions.iter()
+            .map(|s| s.ssh().is_none_or(ssh::SshSession::restorable))
+            .collect();
         WindowState {
             place: self.located.clone(),
             sidebar: self.sidebar_open,
-            active: self.active,
+            active: self.active.map(|index| snapshot::current_after(index, &keep)),
             tabs: self
                 .sessions
                 .iter()
-                .map(|session| self.tab_state(session, cx))
+                .zip(keep)
+                .filter(|(_, keep)| *keep)
+                .map(|(session, _)| self.tab_state(session, cx))
                 .collect(),
         }
     }

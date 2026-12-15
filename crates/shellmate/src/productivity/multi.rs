@@ -424,7 +424,62 @@ pub struct Target {
 #[derive(Clone)]
 pub struct SendRequest {
     pub targets: Vec<Target>,
+    /// Disconnected before review. These names are informational and never become send targets.
+    pub skipped: Vec<String>,
     pub broadcast: bool,
     /// A successful send of the broadcast input clears that input; quick commands do not.
     pub clear_input: bool,
+}
+
+#[derive(Default, Debug, PartialEq, Eq)]
+pub struct Receipt {
+    pub written: Vec<String>,
+    pub skipped: Vec<String>,
+    pub unknown: Vec<String>,
+}
+
+impl SendRequest {
+    pub fn receipt<E>(&self, results: &[(usize, Result<(), E>)]) -> Receipt {
+        let mut receipt = Receipt { skipped: self.skipped.clone(), ..Receipt::default() };
+        for target in &self.targets {
+            let names = match results.iter().find(|(id, _)| *id == target.id) {
+                Some((_, Ok(()))) => &mut receipt.written,
+                Some((_, Err(_))) => &mut receipt.unknown,
+                None => &mut receipt.skipped,
+            };
+            names.push(target.title.clone());
+        }
+        receipt
+    }
+}
+
+impl Receipt {
+    pub fn summary(&self) -> String {
+        format!("已写入 {} · 跳过 {} · 结果未知 {}", self.written.len(), self.skipped.len(), self.unknown.len())
+    }
+
+    pub fn details(&self) -> String {
+        [("结果未知", &self.unknown), ("离线跳过", &self.skipped), ("已写入终端", &self.written)]
+            .into_iter().filter(|(_, names)| !names.is_empty())
+            .map(|(label, names)| format!("{label}  {}", names.join("、")))
+            .collect::<Vec<_>>().join("\n")
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_initially_offline_late_disconnect_and_uncertain_writes() {
+        let request = SendRequest {
+            targets: (1..=3).map(|id| Target { id, title: format!("tab-{id}"), production: false }).collect(),
+            skipped: vec!["tab-4".into()], broadcast: true, clear_input: true,
+        };
+        let receipt = request.receipt(&[(3, Err("closed")), (1, Ok(()))]);
+        assert_eq!(receipt.written, ["tab-1"]);
+        assert_eq!(receipt.skipped, ["tab-4", "tab-2"]);
+        assert_eq!(receipt.unknown, ["tab-3"]);
+        assert_eq!(receipt.summary(), "已写入 1 · 跳过 2 · 结果未知 1");
+    }
 }

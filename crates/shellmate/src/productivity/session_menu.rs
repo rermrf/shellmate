@@ -2,7 +2,7 @@
 use super::multi::{SessionRow, Status};
 use crate::{
     theme::ActivePalette,
-    ui::{card_shadow, dot, scroll::FADE_HEIGHT},
+    ui::{menu, dot, scroll::FADE_HEIGHT},
 };
 use gpui::{
     App, Context, EventEmitter, FocusHandle, KeyBinding, Pixels, ScrollHandle, Window, actions, div, point,
@@ -32,9 +32,11 @@ fn reveal_offset(ix: usize, rows: usize, view: f32) -> f32 {
     (top - (view - ROW) / 2.).clamp(0., max)
 }
 
-actions!(session_menu, [Close]);
+actions!(session_menu, [Close, Previous, Next, Pick]);
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", Close, Some("SessionMenu"))]);
+    let context = Some("SessionMenu");
+    cx.bind_keys([KeyBinding::new("escape", Close, context), KeyBinding::new("up", Previous, context),
+        KeyBinding::new("down", Next, context), KeyBinding::new("enter", Pick, context)]);
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -51,12 +53,19 @@ pub struct SessionMenu {
     /// Where the card's top edge is in the window.
     top: Pixels,
     scroll: ScrollHandle,
-    /// The list still has to scroll to the active row (once, when it opens).
+    /// Reveal on opening and keyboard changes, never while hovering.
     reveal: bool,
+    cursor: Option<usize>,
     focus: FocusHandle,
 }
 impl EventEmitter<Event> for SessionMenu {}
 impl SessionMenu {
+    fn step(&mut self, next: bool, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.rows.iter().map(|row| row.id).collect();
+        self.cursor = menu::navigate(&ids, self.cursor.or(self.active), next);
+        self.reveal = true;
+        cx.notify();
+    }
     pub fn new(
         rows: Vec<SessionRow>,
         active: Option<usize>,
@@ -66,15 +75,16 @@ impl SessionMenu {
     ) -> Self {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { rows, active, top, scroll: ScrollHandle::new(), reveal: true, focus }
+        Self { rows, active, top, scroll: ScrollHandle::new(), reveal: true, cursor: None, focus }
     }
 }
 impl Render for SessionMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let cap = list_cap(f32::from(self.top), f32::from(window.viewport_size().height));
+        let selected = self.cursor.filter(|id| self.rows.iter().any(|s| s.id == *id)).or(self.active);
         if std::mem::take(&mut self.reveal)
-            && let Some(ix) = self.rows.iter().position(|row| Some(row.id) == self.active)
+            && let Some(ix) = self.rows.iter().position(|row| Some(row.id) == selected)
         {
             let y = reveal_offset(ix, self.rows.len(), cap);
             self.scroll.set_offset(point(px(0.), px(-y)));
@@ -84,16 +94,18 @@ impl Render for SessionMenu {
             .occlude()
             .key_context("SessionMenu")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|s, _: &Previous, _, cx| s.step(false, cx)))
+            .on_action(cx.listener(|s, _: &Next, _, cx| s.step(true, cx)))
+            .on_action(cx.listener(|s, _: &Pick, _, cx| {
+                if let Some(id) = s.cursor.or(s.active).filter(|id| s.rows.iter().any(|row| row.id == *id)) {
+                    cx.emit(Event::Pick(id));
+                }
+            }))
             .on_action(cx.listener(|_, _: &Close, _, cx| cx.emit(Event::Close)))
             .on_mouse_down_out(cx.listener(|_, _, _, cx| cx.emit(Event::Close)))
             .w(px(260.))
             .flex().flex_col()
-            .p(px(6.))
-            .rounded(px(14.))
-            .bg(p.card)
-            .border_1()
-            .border_color(p.line)
-            .shadow(card_shadow(&p))
+            .map(|d| menu::surface(d, &p)).border_1().border_color(p.line)
             .child(crate::ui::scroll::scroll_body("session-menu-rows", div().children(self.rows.iter().map(|s| {
                 let id = s.id;
                 let color = match s.status {
@@ -110,13 +122,18 @@ impl Render for SessionMenu {
                     .h(px(ROW))
                     .rounded(px(9.))
                     .cursor_pointer()
-                    .when(self.active == Some(id), |d| d.bg(p.accs))
-                    .hover(|d| d.bg(p.card2))
+                    .when(selected == Some(id), |d| d.bg(p.accs))
+                    .on_mouse_move(cx.listener(move |s, _, _, cx| {
+                        if s.cursor != Some(id) {
+                            s.cursor = Some(id);
+                            cx.notify();
+                        }
+                    }))
                     .child(dot(color, 7.))
                     .child(
                         crate::ui::ellipsis(("menu-session-title",id),s.title.clone()).flex_1()
                             .text_size(px(13.))
-                            .text_color(if self.active == Some(id) { p.acc } else { p.tx }),
+                            .text_color(if selected == Some(id) { p.acc } else { p.tx }),
                     )
                     .when(s.attention, |d| d.child(dot(p.acc, crate::tabs::DOT)))
                     .child(div().flex_none().whitespace_nowrap().text_size(px(11.)).text_color(p.tx2).child(s.subtitle()))

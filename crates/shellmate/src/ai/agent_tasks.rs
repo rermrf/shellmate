@@ -439,7 +439,7 @@ impl Tasks {
         let mut agent = false;
         for task in state.tasks.values() {
             if task.info.status == Status::Running && !task.info.background {
-                let _ = task.cancel.send(Some(Stop::User));
+                let _ = task.cancel.send(true);
             }
         }
         for task in state.agents.values() {

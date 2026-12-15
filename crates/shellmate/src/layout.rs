@@ -41,6 +41,27 @@ pub fn middle_ellipsis(text: &str, budget: usize) -> String {
     chars[..head].iter().chain(std::iter::once(&'…')).chain(chars[tail_start..].iter()).collect()
 }
 
+/// Leave room for the instance number or port when several names share a prefix.
+pub fn identity_label(text: &str, room: f32, font: f32) -> String {
+    let cost = |c: char| if c.is_ascii() { 0.57 } else { 1. };
+    let available = room / font;
+    if text.chars().map(cost).sum::<f32>() <= available { return text.to_owned(); }
+    let mut budget = (available - 1.).max(0.);
+    let mut end = text.len();
+    for (ix, c) in text.char_indices().rev() {
+        if budget < cost(c) || (end != text.len() && budget - cost(c) < available * 0.37) { break; }
+        budget -= cost(c);
+        end = ix;
+    }
+    let mut head = 0;
+    for (ix, c) in text[..end].char_indices() {
+        if budget < cost(c) { break; }
+        budget -= cost(c);
+        head = ix + c.len_utf8();
+    }
+    format!("{}…{}", &text[..head], &text[end..])
+}
+
 /// Decisions use the measured panel width, never the OS window width or intrinsic text width.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Responsive {
@@ -188,5 +209,17 @@ mod tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use super::identity_label;
+    #[test]
+    fn retains_the_instance_and_port_in_short_labels() {
+        assert_eq!(identity_label("prod-01", 100., 13.), "prod-01");
+        let short = identity_label("生产环境-应用服务-0008", 100., 13.);
+        assert!(short.starts_with('生') && short.ends_with("0008"));
+        assert!(identity_label("root@very-long-host.example:2201", 110., 12.).ends_with(":2201"));
     }
 }

@@ -315,6 +315,7 @@ pub struct Terminal {
     /// The owner reconnects by itself when the transport drops: the line that reports the loss
     /// does not tell the user to press Enter (the owner prints its own countdown instead).
     auto_reconnect: bool,
+    remote_exit_notice: Option<fn(Option<u32>) -> &'static str>,
     /// Bumped on every attach so notifications of a replaced backend are ignored.
     generation: Arc<AtomicU64>,
     tx: async_channel::Sender<Msg>,
@@ -395,6 +396,7 @@ impl Terminal {
             ended: None,
             cwd: None,
             auto_reconnect: false,
+            remote_exit_notice: None,
             generation,
             tx,
             output_pending: Arc::new(AtomicBool::new(false)),
@@ -529,6 +531,11 @@ impl Terminal {
         self.auto_reconnect = on;
     }
 
+    /// Protocols with a detachable remote session can distinguish detach from exit.
+    pub fn set_remote_exit_notice(&mut self, notice: fn(Option<u32>) -> &'static str) {
+        self.remote_exit_notice = Some(notice);
+    }
+
     /// Prints the line that closes an ended session, with the "press Enter" hint unless an automatic
     /// reconnect is about to follow.
     fn print_end(&mut self, text: &str) {
@@ -630,7 +637,11 @@ impl Terminal {
                     let code_text = code.map_or_else(|| "未知".to_string(), |c| c.to_string());
                     let what = if self.local.is_some() { "进程" } else { "远程会话" };
                     let hint = if self.local.is_some() { "按回车重新启动" } else { "按回车重新连接" };
-                    if !self.managed_program{self.inject(&format!("\r\n\x1b[2m[{what}已退出，代码 {code_text}] {hint}\x1b[0m\r\n"));}
+                    if let Some(notice) = self.remote_exit_notice {
+                        self.inject(&format!("\r\n\x1b[2m{}\x1b[0m\r\n", notice(code)));
+                    } else if !self.managed_program {
+                        self.inject(&format!("\r\n\x1b[2m[{what}已退出，代码 {code_text}] {hint}\x1b[0m\r\n"));
+                    }
                     cx.emit(TerminalEvent::Exited(code));
                     output = true;
                 }
@@ -727,7 +738,27 @@ impl Terminal {
     }
     pub fn agent_liveness(&self) -> Arc<AtomicBool> { self.alive.lock().clone() }
     pub fn agent_connected(&self) -> bool { self.alive.lock().load(Ordering::Acquire) && self.backend.is_some() && !self.replay }
-    pub fn agent_busy(&self) -> bool { self.agent.lock().busy(self.mode().contains(TermMode::ALT_SCREEN)) || self.capture.lock().running() || self.interaction.owner().is_some() }
+    pub fn manual_control(&self) -> bool { self.interaction.manual() }
+    pub(crate) fn interaction_owner(&self) -> Option<&Arc<shellmate_core::terminal_interaction::Controller>> {
+        self.interaction.owner()
+    }
+    pub(crate) fn agent_command_running(&self) -> bool {
+        self.agent.lock().active.as_ref().is_some_and(|(_, scanner)| scanner.running())
+    }
+    pub(crate) fn change_control(&mut self, expected: Option<&str>, cx: &mut Context<Self>) {
+        if !self.agent_connected() { return; }
+        match expected {
+            Some(id) if self.interaction.take_over(id) => {
+                self.interaction_watch = None;
+                self.cancel_ai_completion();
+                self.dismiss_suggestion();
+            }
+            None if self.manual_control() => self.interaction.allow_input(),
+            _ => return,
+        }
+        cx.notify();
+    }
+    pub fn agent_busy(&self) -> bool { self.manual_control() || self.agent.lock().busy(self.mode().contains(TermMode::ALT_SCREEN)) || self.capture.lock().running() || self.interaction.owner().is_some() }
     pub fn agent_start(
         &mut self,
         command: &str,
@@ -754,7 +785,7 @@ impl Terminal {
         if !self.agent_connected() {
             return Err("disconnected");
         }
-        if self.capture.lock().running() || self.interaction.owner().is_some() {
+        if self.manual_control() || self.capture.lock().running() || self.interaction.owner().is_some() {
             return Err("busy");
         }
         let (scanner, handle) = match spool {
@@ -976,12 +1007,13 @@ impl Terminal {
         if !self.agent_connected()&&self.ended.is_none(){return Err("终端未连接".into());}
         let frame=Arc::new(crate::interaction::Frame::capture(&*self.term.lock())?);
         let mut screen=frame.screen(region)?;
-        screen.ended = !self.agent_connected();screen.controller=self.interaction.owner().map(|o|o.label.clone());screen.paused=false;
+        screen.ended = !self.agent_connected();screen.controller=self.interaction.owner().map(|o|o.label.clone());screen.paused=self.manual_control();
         self.interaction.record(&mut screen,frame);Ok(screen)
     }
     pub fn interaction_observe(&mut self,id:Option<&str>,legacy:Option<&str>,region:Option<&shellmate_core::terminal_interaction::Region>)->Result<crate::interaction::ObservationWatch,shellmate_core::terminal_interaction::InteractionError>{self.interaction_observe_inner(id,legacy,region).map_err(|e|self.interaction_failure(e))}
     fn interaction_observe_inner(&mut self,id:Option<&str>,legacy:Option<&str>,region:Option<&shellmate_core::terminal_interaction::Region>)->Result<crate::interaction::ObservationWatch,shellmate_core::terminal_interaction::InteractionError>{
         use shellmate_core::terminal_interaction::{InteractionError,ErrorCode};
+        self.interaction.check_input()?;
         let baseline=match(id,legacy){(Some(id),_)=>Some(self.interaction.observation(id)?.clone()),(_,Some(fp))=>Some(self.interaction.legacy(fp,region)?.clone()),_=>None};
         let selected=region.cloned().or_else(||baseline.as_ref().map(|b|b.region.clone()));
         let base=baseline.map(|b|b.frame.screen(selected.as_ref())).transpose().map_err(|e|InteractionError::new(ErrorCode::InvalidArguments,e))?;
@@ -995,7 +1027,7 @@ impl Terminal {
     }
     pub fn interaction_owned(&self,owner:&shellmate_core::terminal_interaction::Controller)->bool{self.interaction.owner().is_some_and(|o|o.id==owner.id)}
     pub fn claim_interaction(&mut self,owner:Arc<shellmate_core::terminal_interaction::Controller>,cx:&mut Context<Self>)->Result<(),String>{
-        if !owner.active()||!self.agent_connected()||self.interaction.owner().is_some(){return Err("终端不能取得控制权".into());}
+        if self.manual_control()||!owner.active()||!self.agent_connected()||self.interaction.owner().is_some(){return Err("终端不能取得控制权".into());}
         self.interaction.owner=Some(owner);self.watch_interaction(cx);cx.notify();Ok(())
     }
     fn watch_interaction(&mut self,cx:&mut Context<Self>){
@@ -1018,7 +1050,7 @@ impl Terminal {
             self.interaction.validate(id,owner,&current,guards)?;
             let region=&self.interaction.observation(id)?.region;
             let mut screen=current.screen(Some(region)).map_err(|e|InteractionError::new(ErrorCode::InvalidArguments,e))?;
-            screen.controller=self.interaction.owner().map(|o|o.label.clone());screen.paused=false;Ok(screen)
+            screen.controller=self.interaction.owner().map(|o|o.label.clone());screen.paused=self.manual_control();Ok(screen)
         })();result.map_err(|e|self.interaction_failure(e))
     }
     pub fn interaction_release(&mut self,owner:&shellmate_core::terminal_interaction::Controller,cx:&mut Context<Self>)->Result<(),String>{
@@ -1033,6 +1065,7 @@ impl Terminal {
             validate_actions(actions).map_err(|e|InteractionError::new(ErrorCode::InvalidArguments,e))?;
             if !self.agent_connected(){return Err(InteractionError::new(ErrorCode::ConnectionChanged,"终端未连接"));}
             if self.agent.lock().active.as_ref().is_some_and(|(_,s)|s.running()){return Err(InteractionError::new(ErrorCode::ControllerBusy,"此终端正在执行已捕获的命令，请等待结束或使用另一个终端"));}
+            self.interaction.check_input()?;
             let region=self.interaction.observation(id)?.region.clone();
             let term=self.term.lock();let current=crate::interaction::Frame::capture(&*term).map_err(|e|InteractionError::new(ErrorCode::InvalidArguments,e))?;
             self.interaction.validate(id,&owner,&current,guards)?;

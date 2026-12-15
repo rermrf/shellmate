@@ -15,8 +15,8 @@ use crate::monitor::{
 use crate::theme::{CARD_RADIUS, MONO_FONT, Palette};
 use crate::ui::{SegmentItem, card_shadow, ellipsis, segmented};
 use gpui::component::button::{Button, ButtonVariants as _};
-use gpui::component::input::{Input, InputEvent, InputState};
-use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui::component::input::{InputEvent, InputState};
+use gpui::component::menu::DropdownMenu as _;
 use gpui::prelude::*;
 use gpui::{
     AnyElement, ClipboardItem, Context, ElementId, Entity, FontWeight, ScrollHandle, SharedString,
@@ -73,22 +73,10 @@ fn button(
     danger: bool,
     p: &Palette,
 ) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px(px(12.))
-        .h(px(30.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(9.))
-        .text_size(px(12.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .bg(if danger { p.errs } else { p.accs })
-        .text_color(if danger { p.err } else { p.acc })
-        .when(enabled, |d| d.cursor_pointer().hover(|d| d.opacity(0.8)))
-        .when(!enabled, |d| d.opacity(0.4).cursor_not_allowed())
-        .child(label.into())
+    use crate::ui::{ActionTone, ButtonSize};
+    let tone = if danger { ActionTone::Destructive } else { ActionTone::Light };
+    crate::ui::action(id, label, ButtonSize::Small, tone, enabled, p)
+
 }
 
 impl MonitorPanel {
@@ -413,16 +401,11 @@ impl MonitorPanel {
                         )
                     })
                     .child(
-                        Button::new("docker-more")
-                            .ghost()
-                            .label("⋯")
-                            .tooltip("更多操作")
-                            .w(px(28.))
-                            .h(px(28.))
+                        crate::ui::more_button("docker-more")
                             .dropdown_menu(move |menu, _, _| {
                                 let owner = menu_owner.clone();
                                 menu.item(
-                                    PopupMenuItem::new(prune_label.clone())
+                                    crate::ui::menu::option(prune_label.clone())
                                         .disabled(!can_prune)
                                         .on_click(move |_, _, cx| {
                                             let _ = owner.update(cx, |_, cx| {
@@ -830,18 +813,7 @@ impl MonitorPanel {
                         div()
                             .flex_1()
                             .min_w(px(180.))
-                            .rounded(px(10.))
-                            .bg(p.card)
-                            .px(px(12.))
-                            .py(px(8.))
-                            .child(
-                                Input::new(&self.resources.query)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .p_0()
-                                    .h(px(20.))
-                                    .text_size(px(13.)),
-                            ),
+                            .child(crate::ui::search_input(&self.resources.query, crate::ui::Surface::Window)),
                     )
                     .child(filters)
                     .child(

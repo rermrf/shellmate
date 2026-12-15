@@ -100,6 +100,20 @@ try {
         Start-Sleep -Seconds 2
         Shot "$theme-main"
         Pass "$theme-startup-and-render"
+        [ShellmateDesktop.Native]::CheckCaption($script:hwnd,(Join-Path $output "$theme-main.bmp"))
+        Pass "$theme-windowed-caption-hit-test"
+        $dpi=[ShellmateDesktop.Native]::GetDpiForWindow($script:hwnd)
+        $basePixels=[ShellmateDesktop.Native]::SetupPixels((Join-Path $output "$theme-main.bmp"),$dpi)
+        foreach ($state in @('open','closed','reopened','closed-again')) {
+            [ShellmateDesktop.Native]::ClickAi($script:hwnd,$script:app.Id)
+            Start-Sleep -Milliseconds 500
+            if ($script:app.HasExited) { throw "AI $state terminated Shellmate, exit code $($script:app.ExitCode)" }
+            Shot "$theme-ai-$state"
+            $pixels=[ShellmateDesktop.Native]::SetupPixels((Join-Path $output "$theme-ai-$state.bmp"),$dpi)
+            $expectOpen=$state -in @('open','reopened')
+            Assert-True ((($pixels - $basePixels) -gt 300) -eq $expectOpen) "AI drawer did not change to $state ($pixels vs $basePixels)"
+        }
+        Pass "$theme-ai-open-close-reopen"
         $initialMarker=Join-Path $root "$theme-initial-directory.json"
         $initialLiteral=$initialMarker.Replace("'","''")
         [ShellmateDesktop.Native]::Text($script:hwnd,"@{cwd=(Get-Location).Path} | ConvertTo-Json -Compress | Set-Content -LiteralPath '$initialLiteral' -Encoding utf8")
@@ -115,6 +129,8 @@ try {
         [ShellmateDesktop.Native]::Post($script:hwnd,0x112,0xf030)
         Wait-For { [ShellmateDesktop.Native]::IsZoomed($script:hwnd) } 'Maximize'
         Shot "$theme-maximized"
+        [ShellmateDesktop.Native]::CheckCaption($script:hwnd,(Join-Path $output "$theme-maximized.bmp"))
+        Pass "$theme-maximized-caption-hit-test"
         [ShellmateDesktop.Native]::Post($script:hwnd,0x112,0xf120)
         Wait-For { -not [ShellmateDesktop.Native]::IsZoomed($script:hwnd) } 'Restore maximized window'
         [ShellmateDesktop.Native]::Post($script:hwnd,0x112,0xf020)

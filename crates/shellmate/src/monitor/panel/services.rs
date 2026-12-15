@@ -3,7 +3,6 @@
 
 use std::ops::Range;
 
-use gpui::component::input::Input;
 use crate::ui::Toggle as Switch;
 use gpui::component::tooltip::Tooltip;
 use gpui::prelude::*;
@@ -15,7 +14,7 @@ use super::{MonitorPanel, MonitorPanelEvent, tone_colors};
 use crate::monitor::model::{Banner, Page};
 use crate::monitor::services::{self, Detail, ServiceButton, ServiceFilter};
 use crate::theme::{ActivePalette, CARD_RADIUS, MONO_FONT, Palette};
-use crate::ui::{ellipsis, SegmentItem, card_shadow, segmented};
+use crate::ui::{ellipsis, SegmentItem, card_shadow};
 
 /// How tall a row of the list is.
 const ROW_HEIGHT: f32 = 56.0;
@@ -165,15 +164,7 @@ impl MonitorPanel {
                 )
                 .child(
                     div().w(px(90.)).flex_none().flex().child(
-                        div()
-                            .px(px(8.))
-                            .py(px(2.))
-                            .rounded(px(7.))
-                            .bg(bg)
-                            .text_color(fg)
-                            .text_size(px(11.5))
-                            .font_family(MONO_FONT)
-                            .font_weight(FontWeight::SEMIBOLD)
+                        crate::ui::badge(div(), bg, fg).font_family(MONO_FONT)
                             .whitespace_nowrap().child(row.state.clone()),
                     ),
                 )
@@ -202,36 +193,17 @@ impl MonitorPanel {
     }
 
     fn service_button(&self, button: &ServiceButton, name: &str, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
-        let (bg, fg) = match button.action {
-            ServiceAction::Start => (p.accs, p.acc),
-            ServiceAction::Stop => (p.errs, p.err),
-            _ => (p.card2, p.tx),
+        use crate::ui::{ActionTone, ButtonSize};
+        let tone = match button.action {
+            ServiceAction::Start => ActionTone::Light,
+            ServiceAction::Stop => ActionTone::Destructive,
+            _ => ActionTone::Plain,
         };
         let (action, unit) = (button.action, name.to_string());
-        let mut element = div()
-            .id(("service-action", action as usize))
-            .flex_1()
-            .h(px(34.))
-            .when(self.data.local_services, |button| button.flex_auto().flex_none())
-            .px(px(8.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(10.))
-            .bg(bg)
-            .text_color(fg)
-            .text_size(px(12.5))
-            .font_weight(FontWeight::SEMIBOLD)
-            .whitespace_nowrap()
-            .child(button.label.clone());
-        element = if button.enabled {
-            element
-                .cursor_pointer()
-                .hover(|d| d.opacity(0.85))
-                .on_click(cx.listener(move |_, _, _, cx| cx.emit(MonitorPanelEvent::Service(action, unit.clone()))))
-        } else {
-            element.opacity(0.4).cursor_not_allowed()
-        };
+        let mut element = crate::ui::action(("service-action", action as usize), button.label.clone(),
+            ButtonSize::Normal, tone, button.enabled, p)
+            .px(px(8.)).when(!self.data.local_services, |d| d.flex_1())
+            .when(button.enabled, |d| d.on_click(cx.listener(move |_, _, _, cx| cx.emit(MonitorPanelEvent::Service(action, unit.clone())))));
         if let Some(text) = button.tooltip.clone() {
             let text: SharedString = text.into();
             element = element.tooltip(move |window, cx| Tooltip::new(text.clone()).build(window, cx));
@@ -272,7 +244,7 @@ impl MonitorPanel {
             .py(px(10.))
             .rounded(px(12.))
             .bg(p.card2)
-            .child(div().min_w_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(if switch.enabled && !self.data.local_services {format!("开机自启 {}",if switch.on{"enable"}else{"disable"})}else{switch.label.clone()}))
+            .child(div().min_w_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(switch.label.clone()))
             .child({
                 let unit = name.clone();
                 let mut element = div().id("service-autostart").flex_none().child(
@@ -345,28 +317,23 @@ impl MonitorPanel {
                     )
                     .child(ellipsis("service-since",detail.since.clone()).flex_1().text_size(px(12.)).text_color(p.tx2)),
             )
-            .when_some(detail.failure.clone().filter(|why|!self.service_log.as_ref().is_some_and(|log|log.lines.iter().any(|line|line.text==*why))), |d, why| {
-                d.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(9.))
-                        .rounded(px(10.))
-                        .bg(bg)
-                        .text_color(fg)
-                        .text_size(px(12.))
-                        .line_height(px(18.))
-                        .font_family(MONO_FONT)
-                        .child(if self.data.local_services { div().children(why.lines().enumerate().map(|(index, line)| ellipsis(("service-error-line",index),line.to_owned()))) } else { div().child(ellipsis("service-failure",why)) }),
-                )
+            .when_some(detail.failure.clone(), |d, why| {
+                d.child(div().flex_none().flex().items_center().gap(px(8.)).min_w_0()
+                    .px(px(12.)).py(px(8.)).rounded(px(10.)).bg(bg).text_color(fg)
+                    .text_size(px(12.)).line_height(px(18.))
+                    .child(div().id("service-failure").flex_1().min_w_0().max_h(px(72.)).overflow_y_scroll()
+                        .whitespace_normal().font_family(MONO_FONT).child(why.clone()))
+                    .child(div().id("copy-service-failure").flex_none().cursor_pointer().text_color(p.acc)
+                        .child("复制").on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(why.clone()));
+                        })))
             })
-            .child(
-                div().flex_none().min_w_0()
-                    .flex().flex_wrap()
-                    .gap(px(8.))
-                    .child(self.mini_card("主进程", detail.main_pid.clone(), p))
-                    .child(self.mini_card("内存", detail.memory.clone(), p))
-                    .when(!self.data.local_services, |d| d.child(self.mini_card("CPU 时间", detail.cpu.clone(), p))),
-            )
+            .when(detail.main_pid != "—" || detail.memory != "—" || (!self.data.local_services && detail.cpu != "—"), |d| {
+                d.child(div().flex_none().min_w_0().flex().flex_wrap().gap(px(8.))
+                    .when(detail.main_pid != "—", |d| d.child(self.mini_card("主进程", detail.main_pid.clone(), p)))
+                    .when(detail.memory != "—", |d| d.child(self.mini_card("内存", detail.memory.clone(), p)))
+                    .when(!self.data.local_services && detail.cpu != "—", |d| d.child(self.mini_card("CPU 时间", detail.cpu.clone(), p))))
+            })
             .child(
                 div().flex_none().min_w_0()
                     .flex()
@@ -440,23 +407,9 @@ impl MonitorPanel {
             .child(
                 div()
                     .w(px(if layout.service_extra_columns{260.}else{160.})).min_w_0()
-                    .h(px(34.))
-                    .px(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(11.))
-                    .bg(p.card2)
-                    .text_size(px(13.))
-                    .child(crate::icons::AppIcon::Search.at(14.).text_color(p.tx3))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.service_query).appearance(false).bordered(false).p_0().h(px(18.)).text_size(px(13.)).relative().left(px(2.5))),
-                    ),
+                    .child(crate::ui::search_input(&self.service_query, crate::ui::Surface::Card)),
             )
-            .child(segmented("service-filter", filters, on_pick, cx).flex_none())
+            .child(crate::ui::Segments::Compact.render("service-filter", filters, on_pick, cx).flex_none())
             .when(self.data.local_services && !self.data.probe.as_ref().is_some_and(|probe| probe.local_windows()), |d| d.child(div().flex().items_center().gap(px(6.)).text_size(px(12.)).child("显示系统服务")
                 .child(Switch::new("show-apple-services").checked(self.show_apple).on_click(cx.listener(|this, value: &bool, _, cx| {
                     this.show_apple = *value; this.refresh_services(cx); cx.notify();

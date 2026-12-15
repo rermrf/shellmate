@@ -80,7 +80,7 @@ fn bound(label: &'static str, action: &'static dyn Action) -> Row {
 }
 
 fn manual(label: &'static str, shown: &'static [&'static str], keys: &'static [&'static str]) -> Row {
-    #[cfg(windows)]
+    if !crate::theme::windows_chrome() { return Row { label, keys: Keys::Manual { shown, keys } }; }
     let (label, shown, keys): (_, &[&str], &[&str]) = match label {
         "切换到第 1–8 个会话" => (label, &["Ctrl+Alt+1–8"], &["ctrl-alt-1", "ctrl-alt-2", "ctrl-alt-3", "ctrl-alt-4", "ctrl-alt-5", "ctrl-alt-6", "ctrl-alt-7", "ctrl-alt-8"]),
         "切换到最后一个会话" => (label, &["Ctrl+Alt+9"], &["ctrl-alt-9"]),
@@ -95,7 +95,7 @@ fn manual(label: &'static str, shown: &'static [&'static str], keys: &'static [&
 
 /// The sheet, in reading order. Labels follow the menus.
 pub(crate) fn sections() -> Vec<Section> {
-    vec![
+    let mut sections = vec![
         Section { title: "会话与标签", rows: vec![
             bound("新建本机终端", &NewLocalTerminal),
             bound("新建连接", &NewConnection),
@@ -154,7 +154,13 @@ pub(crate) fn sections() -> Vec<Section> {
             bound("命令历史", &History),
             bound("键盘快捷键", &ShowShortcuts),
         ] },
-    ]
+    ];
+    if crate::theme::windows_chrome() {
+        for section in &mut sections {
+            section.rows.retain(|row| !matches!(row.keys, Keys::Bound(action) if super::appkit_only(action)));
+        }
+    }
+    sections
 }
 
 /// Keys the keymap binds that the sheet leaves out on purpose, each shown under another row:
@@ -162,6 +168,21 @@ pub(crate) fn sections() -> Vec<Section> {
 #[cfg(test)]
 pub(crate) fn unlisted() -> [&'static dyn Action; 5] {
     [&terminal::Copy, &terminal::Paste, &terminal::SelectAll, &terminal::SendTab, &terminal::SendBackTab]
+}
+
+// Keep the separator key itself visible in Ctrl+Shift+- and Ctrl+Shift++.
+fn windows_label(mut chord: &str) -> String {
+    let mut label = String::new();
+    for (prefix, display) in [("ctrl-", "Ctrl+"), ("alt-", "Alt+"), ("shift-", "Shift+")] {
+        if let Some(rest) = chord.strip_prefix(prefix) { label.push_str(display); chord = rest; }
+    }
+    match chord {
+        "pageup" => label.push_str("PgUp"), "pagedown" => label.push_str("PgDn"),
+        "escape" => label.push_str("Esc"), "space" => label.push_str("Space"),
+        "home" => label.push_str("Home"), "end" => label.push_str("End"), "tab" => label.push_str("Tab"),
+        _ => label.push_str(&chord.to_ascii_uppercase()),
+    }
+    label
 }
 
 /// The keys of a row as they are written on the sheet, for a keymap (each key once, in binding order).
@@ -172,7 +193,12 @@ pub(crate) fn chips(keys: &Keys, keymap: &Keymap) -> Vec<String> {
             for binding in keymap.bindings_for_action(*action) {
                 // A chord has no single chip; none of the app's bindings is one.
                 if let [key] = binding.keystrokes() {
-                    let text = Kbd::format(gpui::AsKeystroke::as_keystroke(key));
+                    let key = gpui::AsKeystroke::as_keystroke(key);
+                    let text = if crate::theme::windows_chrome() {
+                        let raw = key.unparse(gpui::OperatingSystem::Mac);
+                        let chord = shellmate_core::platform::windows_terminal_shortcut(&raw);
+                        windows_label(chord)
+                    } else { Kbd::format(key) };
                     if !shown.contains(&text) { shown.push(text); }
                 }
             }
@@ -208,6 +234,21 @@ mod tests {
 
     fn lists(actions: &[&dyn Action], action: &dyn Action) -> bool {
         actions.iter().any(|listed| listed.partial_eq(action))
+    }
+
+    #[test]
+    fn windows_sheet_includes_real_terminal_chords() {
+        for (key, expected) in [("cmd-t", "Ctrl+Shift+T"), ("ctrl-cmd-s", "Ctrl+Shift+S"),
+            ("cmd-shift-t", "Ctrl+Alt+T"), ("cmd--", "Ctrl+Shift+-"), ("cmd-+", "Ctrl+Shift++"),
+            ("cmd-shift-space", "Ctrl+Alt+Shift+Space"), ("ctrl-cmd-f", "F11")] {
+            assert_eq!(windows_label(shellmate_core::platform::windows_terminal_shortcut(key)), expected);
+        }
+        if cfg!(windows) {
+            let keymap = keymap();
+            assert_eq!(chips(&Keys::Bound(&NewLocalTerminal), &keymap), ["Ctrl+Shift+T"]);
+            assert_eq!(chips(&Keys::Bound(&ToggleSidebar), &keymap), ["Ctrl+Shift+S"]);
+            assert!(keymap.bindings_for_action(&HideOthers).next().is_none());
+        }
     }
 
     #[test]

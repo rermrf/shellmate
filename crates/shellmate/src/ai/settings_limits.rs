@@ -350,11 +350,11 @@ impl AiSettings {
                 .child(self.numeric_row(4, "工具输出长度", "1000–150000 字符".into(), cx))
                 .child(self.numeric_row(
                     5,
-                    "命令默认超时",
-                    format!("1–{} 秒，不超过最长超时", s.exec.max_timeout_secs),
+                    "默认等待时间",
+                    format!("1–{} 秒，到时命令在原通道继续运行", s.exec.max_timeout_secs),
                     cx,
                 ))
-                .child(self.numeric_row(6, "命令最长超时", "1–600 秒".into(), cx))
+                .child(self.numeric_row(6, "最长等待时间", "1–600 秒".into(), cx))
                 .child(settings_row(
                     "子任务并发上限",
                     "同时运行的子任务数量上限",

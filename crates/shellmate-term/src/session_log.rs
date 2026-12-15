@@ -364,10 +364,12 @@ pub struct LogFile {
 }
 pub fn list(root: &Path) -> io::Result<Vec<LogFile>> {
     let mut result = vec![];
-    if !root.exists() {
-        return Ok(result);
-    }
-    for dir in std::fs::read_dir(root)? {
+    let dirs = match std::fs::read_dir(root) {
+        Ok(dirs) => dirs,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(result),
+        Err(e) => return Err(e),
+    };
+    for dir in dirs {
         let dir = dir?;
         if !dir.file_type()?.is_dir() {
             continue;

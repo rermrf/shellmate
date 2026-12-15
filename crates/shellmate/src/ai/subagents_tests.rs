@@ -420,6 +420,7 @@ async fn approval_edits_follow_the_parent_policy_for_current_and_legacy_children
         assert_eq!(actual, Some(source));
         reply
             .send(Approval::Approve {
+                run_in_background: false,
                 command: "touch /tmp/should-not-execute".into(),
                 target: Target::Terminal,
             })
@@ -1447,6 +1448,11 @@ async fn child_finishes_while_service_stays_managed_and_accepts_parent_stop() {
     assert!(!result.is_error, "{}", result.inline);
     assert_eq!(result.subagent.unwrap().status, SubagentStatus::Completed);
     assert_eq!(http.requests().len(), 2);
+    let rows = service.tasks.overview();
+    let retained: Vec<_> = rows.iter().filter(|r| r.info.service.is_some()).collect();
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0].scope, "main");
+    assert_eq!(retained[0].info.id, "agent-1/1");
     let tasks = service.tasks.running();
     assert_eq!(tasks.len(), 1);
     assert_eq!(tasks[0].kind, Kind::Command);
@@ -1656,4 +1662,63 @@ async fn child_checkpoints_terminals_discovered_after_delegation(){
     let(_,reply)=approval(&ui).await;reply.send(Approval::Deny{reason:None}).ok();settled(&service.tasks).await;
     let record=load_record(root.path(),"conversation","agent-1").unwrap();
     let scope=record.scope.unwrap();assert_eq!(scope.resources[&discovered].id,"logical-2");assert_eq!(scope.targets[&discovered].label,"project-2");
+}
+#[tokio::test]
+async fn overview_keeps_child_and_parent_command_numbers_separate() {
+    let root = tempfile::tempdir().unwrap();
+    let parent = Tasks::new(root.path().into(), "conversation".into());
+    let child = parent.child_tasks();
+    let ticket = parent
+        .reserve_agent("child", &request(false), &config(), 3)
+        .unwrap();
+    let id = format!("agent-{}", ticket.id);
+    parent.attach_child_outputs(&id, &child);
+    for registry in [&parent, &child] {
+        let call = ToolCall {
+            service: None,
+            session_id: None,
+            destination: None,
+            cwd: None,
+            id: "same-call".into(),
+            command: "pwd".into(),
+            purpose: "检查目录".into(),
+            target: Target::Background,
+            timeout: Duration::from_secs(5),
+            run_in_background: true,
+            exec_limits: Default::default(),
+            class: Class::ReadOnly,
+        };
+        let result = registry
+            .run(call, None, |_| Box::pin(std::future::pending()))
+            .await;
+        assert!(matches!(result, ToolOutcome::Completed(_)));
+    }
+    let overview = parent.overview();
+    assert_eq!(overview.len(), 3);
+    let command = overview
+        .iter()
+        .find(|r| r.scope == format!("child:{id}"))
+        .unwrap();
+    let main = overview
+        .iter()
+        .find(|r| r.scope == "main" && r.info.kind == Kind::Command)
+        .unwrap();
+    assert_eq!(command.info.id, main.info.id);
+    assert_ne!(command.key(), main.key());
+    assert_eq!(command.purpose, "检查目录");
+    assert!(parent.child_registry(&id).unwrap().stop(&command.info.id));
+    let overview = parent.overview();
+    assert!(
+        overview
+            .iter()
+            .any(|r| r.key() == command.key() && r.stopping)
+    );
+    assert!(
+        overview
+            .iter()
+            .any(|r| r.key() == main.key() && !r.stopping)
+    );
+    assert!(!ticket.cancel.is_cancelled());
+    assert_eq!(parent.list().len(), 2);
+    parent.stop_all();
 }

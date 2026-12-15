@@ -26,10 +26,11 @@ use crate::connect;
 use crate::editor::view::FileEditor;
 use crate::sidebar::{Active, LiveStatus, Sidebar, SidebarEvent, SidebarMotion};
 use crate::theme::{self, ActivePalette, CARD_RADIUS};
-use crate::ui::{SegmentItem, card_shadow, dot, item_shadow, segmented, toolbar_button, window_drag_area};
+use crate::ui::{SegmentItem, card_shadow, dot, item_shadow, toolbar_button, window_drag_area};
 
 mod attention;
-#[cfg(windows)] mod window_controls;
+pub(crate) mod caption;
+mod window_controls;
 mod files;
 pub(crate) mod hub;
 mod transfer;
@@ -311,7 +312,7 @@ impl Workspace {
             }
         };
         let ai_drawer_width = drawer_resize::stored_width(store.setting(drawer_resize::SETTING).ok().flatten().as_deref());
-        let sidebar = cx.new(|cx| Sidebar::new(book.clone(), window, cx));
+        let sidebar = cx.new(|cx| Sidebar::new(book.clone(), hub.store.clone(), window, cx));
         sidebar.update(cx, |sidebar, cx| sidebar.set_collapsed(collapsed, cx));
         let commands = cx.new(|_| crate::productivity::panel::Drawer {
             groups: store.snippets().unwrap_or_default(),
@@ -453,6 +454,12 @@ impl Workspace {
             SidebarEvent::OpenLocal => self.focus_or_open_local(window, cx),
             SidebarEvent::ToggleSidebar => self.toggle_sidebar(&ToggleSidebar, window, cx),
             SidebarEvent::Connect(id) => self.connect_host(id, window, cx),
+            SidebarEvent::NamePersistent(id, entry) => self.name_persistent(id, entry, window, cx),
+            SidebarEvent::CheckPersistent(id, entry) => self.check_persistent(id, entry, window, cx),
+            SidebarEvent::ForgetPersistent(id, entry) => self.forget_persistent(id, entry, window, cx),
+            SidebarEvent::NewPersistent(id) => self.open_persistent_terminal(id, None, false, window, cx),
+            SidebarEvent::ResumePersistent(id, entry) => self.open_persistent_terminal(id, Some(entry.clone()), false, window, cx),
+            SidebarEvent::ReviewEndPersistent(id, entry) => self.open_persistent_terminal(id, Some(entry.clone()), true, window, cx),
             SidebarEvent::ActivateHost(id) => self.activate_host(id, window, cx),
             SidebarEvent::SearchHosts => self.open_palette(&OpenPalette, window, cx),
             SidebarEvent::Settings => self.open_settings(0,window,cx),
@@ -566,7 +573,7 @@ impl Workspace {
                 (SessionKind::Local, TerminalEvent::Restarted) => session.exited = false,
                 (SessionKind::Stream(s), TerminalEvent::Disconnected(_) | TerminalEvent::Exited(_)) => {s.connected=false;session.exited=true;},
                 (SessionKind::Stream(_), TerminalEvent::RestartRequested) => this.restart_stream(id,window,cx),
-                (SessionKind::Ssh(_), TerminalEvent::Exited(_)) => this.on_tab_exited(id, cx),
+                (SessionKind::Ssh(_), TerminalEvent::Exited(code)) => this.on_tab_exited(id, *code, window, cx),
                 (SessionKind::Ssh(_), TerminalEvent::Disconnected(_)) => this.on_tab_disconnected(id, window, cx),
                 (SessionKind::Ssh(_), TerminalEvent::RestartRequested) => this.retry_tab(id, window, cx),
                 _ => {}
@@ -646,6 +653,11 @@ impl Workspace {
         // Dropping the session ends its channel; the connection closes with its last tab, and a
         // connection that is still being made is cancelled together with the dialog it asked.
         let group = self.sessions[ix].ssh().map(|ssh| ssh.group);
+        if let Some(entry) = self.sessions[ix].ssh().and_then(ssh::SshSession::unsubmitted_persistent)
+            && let Err(error) = entry.forget(&mut self.hub.store.borrow_mut())
+        {
+            window.push_notification(Notification::error(error), cx);
+        }
         let closed=self.sessions[ix].id;
         self.detach_clash_dialog(closed, window, cx);
         if let Some(question) = self.take_connection_prompt(closed, window, cx)
@@ -695,7 +707,7 @@ impl Workspace {
         let count = self.sessions.len();
         let shell = shell_name(&PtyOptions::default().shell_path());
         let summary = if crate::prototype_fixture() {
-            "zsh · ~".to_string()
+            if theme::windows_chrome() { "PowerShell · ~" } else { "zsh · ~" }.to_string()
         } else {
             local_terminal_summary(&shell, self.sessions.iter().map(|s| &s.kind))
         };
@@ -845,6 +857,13 @@ impl Workspace {
             badge.as_deref().map(crate::tabs::chip_estimate),
             self.broadcast.enabled && self.broadcast.checked.contains(&s.id),
         );
+        let title_room = crate::tabs::title_room(f32::from(width), local, alert,
+            badge.as_deref().filter(|_| chips.badge).map(crate::tabs::chip_estimate), chips.broadcast);
+        // Let GPUI measure the actual Windows fallback glyphs. Estimated character widths
+        // can make similar names (e.g. prod-web-01 and prod-db-01) indistinguishable.
+        let windows = theme::windows_chrome();
+        let title = s.display_title(cx);
+        let title = if windows { title } else { crate::layout::identity_label(&title, title_room, 13.).into() };
         let floor = if f32::from(width) >= crate::tabs::TAB_MIN { crate::tabs::TITLE_FLOOR } else { 0. };
         div()
             .id(("tab", s.id))
@@ -857,16 +876,17 @@ impl Workspace {
             .h(px(36.))
             .pl(px(12.))
             .pr(px(6.))
+            .when(windows && width < px(160.), |d| d.gap(px(4.)).pl(px(8.)).pr(px(4.)))
             .rounded(px(12.))
             .overflow_hidden()
             .cursor_pointer()
-            .text_size(px(13.))
+            .text_size(px(if windows && width < px(140.) { 12.5 } else { 13. }))
             .line_height(px(16.))
             .when(active, |d| d.bg(p.card).shadow(item_shadow(&p)).font_weight(FontWeight::SEMIBOLD).text_color(p.tx))
             .when(!active, |d| d.font_weight(FontWeight::MEDIUM).text_color(p.tx2).hover(|d| d.bg(p.card.opacity(0.5))))
             .when(local, |d| d.child(AppIcon::Laptop.icon().flex_none().text_color(session_dot(s, &p))))
             .when(!local, |d| d.child(dot(session_dot(s, &p), 7.)))
-            .child(div().id(("tab-title", s.id)).min_w(px(floor)).truncate().child(s.display_title(cx)).flex_1()
+            .child(div().id(("tab-title", s.id)).min_w(px(floor)).truncate().when(windows, |d| d.text_ellipsis_middle()).child(title).flex_1()
                 .tooltip({ let tip = s.title_tooltip(cx); move |window, cx| Tooltip::new(tip.clone())
                     .max_w((window.viewport_size().width - px(48.)).min(px(680.))).whitespace_normal().build(window, cx) }))
             .when(alert, |d| d.child(dot(p.acc, crate::tabs::DOT)))
@@ -909,6 +929,7 @@ impl Workspace {
             .child(
                 div()
                     .id(("close-tab", s.id))
+                    .when(s.ssh().is_some_and(|ssh| ssh.persistent.is_some() && ssh.persistent_state != ssh::PersistentState::Gone), |d|d.tooltip(|w,cx|Tooltip::new("关闭标签，保留远端终端").build(w,cx)))
                     .flex_none()
                     .size(px(22.))
                     .flex()
@@ -919,7 +940,7 @@ impl Workspace {
                     .text_size(px(15.))
                     .line_height(px(15.))
                     .text_color(p.tx3)
-                    .child("×")
+                    .child(crate::ui::close_icon(13.))
                     .when(!preview, |d| d.on_click(cx.listener(move |this, _, window, cx| {
                         cx.stop_propagation();
                         this.close(ix, window, cx);
@@ -938,7 +959,7 @@ impl Workspace {
         let p = cx.palette().clone();
         // Shape the same fonts/weights the strip renders.
         let measure = |text: &str, size: f32, weight: FontWeight, window: &mut Window| {
-            let font = gpui::Font { weight, ..gpui::font(theme::UI_FONT) };
+            let font = gpui::Font { weight, ..theme::ui_font() };
             let run = gpui::TextRun {
                 len: text.len(),
                 font,
@@ -949,19 +970,34 @@ impl Workspace {
             };
             f32::from(window.text_system().shape_line(text.to_string().into(), px(size), &[run], None).width).ceil()
         };
+        let windows = theme::windows_chrome();
         let pill = cx.global::<crate::updater::Updater>().pill();
-        let pill_width = pill.as_ref().map_or(0., |label| {
-            8. + 24. + AppIcon::Shield.size() + 6. + measure(label, 12.5, FontWeight::SEMIBOLD, window)
-        });
-        let toolbar_width = if cfg!(windows) { 138. } else { 0. } + 32. + pill_width
-            + [("广播", 15.), ("AI", 14.), ("快捷命令", 14.)]
-                .iter()
-                .map(|(label, icon)| 24. + icon + 6. + measure(label, 12.5, FontWeight::SEMIBOLD, window))
-                .sum::<f32>();
-        let content_width = f32::from(window.viewport_size().width) - self.sidebar_motion.frame.width - 12.;
-        let available = (content_width - toolbar_width - 4. * 8.).max(0.);
-        let overflow_label = format!("{} 个会话 ▾", self.sessions.len());
+        let (pending, unread) = self.hub.conversations.attention();
+        #[cfg(debug_assertions)]
+        let (pill, pending) = if windows && crate::prototype_fixture() && std::env::var_os("SHELLMATE_PREVIEW_BUSY").is_some() {
+            (Some("下载中 100%".to_owned()), 2)
+        } else { (pill, pending) };
+        let ai_label = if pending > 0 { "AI · 待处理" } else if unread > 0 { "AI · ●" } else { "AI" };
+        let width = f32::from(window.viewport_size().width) - self.sidebar_motion.frame.width;
+        let count = self.sessions.len();
+        let overflow_label = if windows && width < caption::COMPACT_COUNT_BELOW {
+            format!("{count} ▾")
+        } else {
+            format!("{count} 个会话 ▾")
+        };
         let overflow_width = measure(&overflow_label, 12., FontWeight::NORMAL, window) + 16.;
+        let mut measured = |icon: AppIcon, label: &str| {
+            icon.size() + 6. + measure(label, 12.5, FontWeight::SEMIBOLD, window) + if windows { 20. } else { 24. }
+        };
+        let update = pill.as_deref().map_or(0., |label| measured(AppIcon::Shield, label));
+        let broadcast = measured(AppIcon::Broadcast, "广播");
+        let ai = measured(AppIcon::Ai, if windows { ai_label } else { "AI" });
+        let commands = measured(AppIcon::Commands, "快捷命令");
+        let bar = caption::Bar::layout(width, self.sessions.len(), overflow_width, [update, broadcast, ai, commands]);
+        let available = if windows { bar.tabs } else {
+            let toolbar = 32. + update + if pill.is_some() { 8. } else { 0. } + broadcast + ai + commands;
+            (width - 12. - toolbar - 4. * 8.).max(0.)
+        };
         let cap = None;
         #[cfg(debug_assertions)]
         let cap = if crate::proto::requested()
@@ -1018,7 +1054,12 @@ impl Workspace {
                 }))
         });
 
-        let new_tab_tip = if self.active.is_some() { if cfg!(windows) { "复制当前会话 Ctrl+Alt+T" } else { "复制当前会话 ⇧⌘T" } } else { if cfg!(windows) { "新建本机终端 Ctrl+Shift+T" } else { "新建本机终端 ⌘T" } };
+        let new_tab_tip = match (self.active.is_some(), windows) {
+            (true, true) => "复制当前会话 Ctrl+Alt+T",
+            (true, false) => "复制当前会话 ⇧⌘T",
+            (false, true) => "新建本机终端 Ctrl+Shift+T",
+            (false, false) => "新建本机终端 ⌘T",
+        };
         let new_tab = div()
             .id("new-tab")
             .size(px(crate::tabs::PLUS_WIDTH))
@@ -1034,16 +1075,42 @@ impl Workspace {
             .on_click(cx.listener(|this, _, window, cx| this.duplicate_active(window, cx)));
 
         let theme_icon = if cx.is_dark() { AppIcon::Sun } else { AppIcon::Moon };
-        div()
+        let action = |i: usize, id: &'static str, icon: AppIcon, label: Option<&str>, tip: &str| {
+            let visible = label.filter(|_| !windows || bar.labels[i]);
+            toolbar_button(id, icon, visible, tip.to_owned(), true, cx)
+                .when(windows, |d| d.w(px(bar.widths[i])).px_0().justify_center().whitespace_nowrap().line_height(px(18.)))
+        };
+        let update_button = pill.as_ref().map(|label| {
+            action(0, "update-pill", AppIcon::Shield, Some(label), if windows { label } else { "软件更新" })
+                .bg(p.accs).text_color(p.acc).on_click(|_, w, cx| crate::updater::open(w, cx))
+        });
+        let broadcast_button = action(1, "broadcast", AppIcon::Broadcast, Some("广播"), "向多个会话按行广播")
+            .when(self.broadcast.enabled, |b| b.bg(p.warns).text_color(p.warn))
+            .on_click(cx.listener(|this, _, w, cx| this.toggle_broadcast(w, cx)));
+        let ai_tip = if windows && pending > 0 { "AI 助手 · 有待处理请求" }
+            else if windows && unread > 0 { "AI 助手 · 有未读回复" } else { "AI 助手" };
+        let ai_button = action(2, "ai", AppIcon::Ai, Some(ai_label), ai_tip)
+            .when(self.ai_open, |b| b.bg(p.accs).text_color(p.acc))
+            .when(windows && !bar.labels[2] && (pending > 0 || unread > 0), |b| {
+                b.relative().child(div().absolute().right(px(4.)).top(px(4.)).child(dot(if pending > 0 { p.warn } else { p.acc }, 6.)))
+            })
+            .on_click(cx.listener(|this, _, w, cx| this.toggle_ai(w, cx)));
+        let snippets_button = action(3, "snippets", AppIcon::Commands, Some("快捷命令"), "快捷命令")
+            .when(self.commands_open, |b| b.bg(p.accs).text_color(p.acc))
+            .on_click(cx.listener(|this, _, w, cx| this.toggle_commands(w, cx)));
+        let theme_button = action(4, "theme", theme_icon, None, "切换浅色 / 深色")
+            .on_click(cx.listener(|this, _, w, cx| this.toggle_theme(&ToggleTheme, w, cx)));
+        let tools = |d: gpui::Div| d.children(update_button).child(broadcast_button).child(ai_button).child(snippets_button).child(theme_button);
+        let strip = div()
             .on_children_prepainted(move |bounds, _, cx| {
                 let _ = strip_owner.update(cx, |this, _| this.tab_strip.bounds = bounds.first().copied());
             })
-            .h(px(58.))
+            .h(px(if windows { caption::HEIGHT } else { 58. }))
             .flex_none()
-            .pt(px(4.))
+            .pt(px(if windows { 0. } else { 4. }))
             .flex()
             .items_center()
-            .gap(px(8.))
+            .gap(px(if windows { 0. } else { 8. }))
             .child(
                 div()
                     .id("tab-region")
@@ -1100,6 +1167,9 @@ impl Workspace {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::NORMAL)
                                 .text_color(p.tx2)
+                                .when(windows, |d| d.whitespace_nowrap().line_height(px(18.))
+                                    .hover(|d| d.bg(p.card3))
+                                    .tooltip(move |w, cx| Tooltip::new(format!("全部 {count} 个会话")).build(w, cx)))
                                 .child(overflow_label)
                                 // A badge on the corner, so that the trigger keeps its width.
                                 .when(hidden_alert, |d| {
@@ -1115,35 +1185,47 @@ impl Workspace {
                                 })),
                         )
                     }),
-            )
-            .when_some(pill, |bar, label| bar.child(
-                toolbar_button("update-pill", AppIcon::Shield, Some(&label), "软件更新", true, cx)
-                    .bg(p.accs).text_color(p.acc).on_click(|_, w, cx| crate::updater::open(w, cx)),
-            ))
-            .child(
-                toolbar_button("broadcast", AppIcon::Broadcast, Some("广播"), "向多个会话按行广播", true, cx)
-                    .when(self.broadcast.enabled, |b| b.bg(p.warns).text_color(p.warn))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_broadcast(window, cx))),
-            )
-            .child(toolbar_button("ai", AppIcon::Ai, Some(if self.hub.conversations.attention().0>0{"AI · 待处理"}else if self.hub.conversations.attention().1>0{"AI · ●"}else{"AI"}), "AI 助手", true, cx).when(self.ai_open,|b|b.bg(p.accs).text_color(p.acc)).on_click(cx.listener(|this,_,w,cx|this.toggle_ai(w,cx))))
-            .child(
-                toolbar_button("snippets", AppIcon::Commands, Some("快捷命令"), "快捷命令", true, cx)
-                    .when(self.commands_open, |b| b.bg(p.accs).text_color(p.acc))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_commands(window, cx))),
-            )
-            .child(
-                toolbar_button("theme", theme_icon, None, "切换浅色 / 深色", true, cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(&ToggleTheme, window, cx))),
-            )
+            );
+        if !windows { return tools(strip); }
+        // Sibling regions, never overlays. Only unoccupied space gets a caption-drag hitbox.
+        strip.mr(px(-12.))
+            .child(window_drag_area(div().id("tools-drag")).h_full().flex_1().min_w(px(caption::DRAG)))
+            .child(tools(div().flex_none().w(px(bar.tools)).flex().items_center()
+                .gap(px(caption::GAP)).p(px(caption::PADDING)).rounded(px(14.)).bg(p.card)
+                .shadow(item_shadow(&p))))
+            .child(window_controls::render(window, cx))
     }
 
     fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
+        let windows = theme::windows_chrome();
         let session = self.active.and_then(|ix| self.sessions.get(ix));
         let (title, subtitle) = match session {
             Some(s) => (s.title.clone(), self.session_subtitle(s, cx)),
-            None => ("没有打开的会话".into(), (if cfg!(windows) { "从左侧选择主机，或按 Ctrl+Shift+T 打开本机终端" } else { "从左侧选择主机，或按 ⌘T 打开本机终端" }).to_string()),
+            None => ("没有打开的会话".into(), (if windows { "从左侧选择主机，或按 Ctrl+Shift+T 打开本机终端" } else { "从左侧选择主机，或按 ⌘T 打开本机终端" }).to_string()),
         };
+        let persistent = session.and_then(|tab| {
+            let ssh = tab.ssh()?;
+            let entry = ssh.persistent.as_ref()?;
+            let id = tab.id;
+            let ending = ssh.persistent_state == ssh::PersistentState::Ending;
+            let gone = ssh.persistent_state == ssh::PersistentState::Gone;
+            let resume = ssh.can_resume_to_end();
+            let enabled = ssh.can_end_persistent() || resume;
+            let label = if ending { "正在结束…" } else if gone { "已结束" }
+                else if resume { "接回并结束…" } else { "结束远端…" };
+            let tip = if enabled { format!("结束 {} 的持久终端 {}，关闭标签仅分离",entry.destination(),entry.number) }
+                else if gone { "远端会话已结束，可关闭此标签".into() }
+                else if ending { "正在等待服务器确认".into() } else { "请先接回持久终端".into() };
+            Some(div().id("end-persistent").flex_none().h(px(28.)).px(px(10.)).rounded(px(10.))
+                .flex().items_center().text_size(px(12.)).font_weight(FontWeight::MEDIUM)
+                .bg(p.card).text_color(if enabled {p.err} else {p.tx3})
+                .tooltip(move |w,cx|Tooltip::new(tip.clone()).build(w,cx))
+                .on_mouse_down(MouseButton::Left, |_,_,cx|cx.stop_propagation())
+                .when(enabled, |d|d.cursor_pointer().hover(|d|d.bg(p.errs))
+                    .on_click(cx.listener(move |s,_,w,cx|s.confirm_end_persistent(id,w,cx))))
+                .child(label))
+        });
         let active_panel = session.map(|s| s.panel);
         let items = Panel::ALL
             .iter()
@@ -1159,8 +1241,8 @@ impl Workspace {
             })
             .collect();
 
-        window_drag_area(div().id("header-drag"))
-            .h(px(50.)).flex_none().px(px(4.)).pr(px(0.)).pb(px(6.))
+        div().id("header-drag").map(|d| if windows { d } else { window_drag_area(d) })
+            .h(px(if windows { 54. } else { 50. })).flex_none().px(px(4.)).pr(px(0.)).pb(px(6.))
             .flex()
             .items_center()
             .gap(px(12.))
@@ -1170,13 +1252,15 @@ impl Workspace {
                     .flex()
                     .items_baseline()
                     .gap(px(10.))
+                    .when(windows, |d| d.flex_col().items_start().justify_center().gap(px(1.)))
                     .flex_1()
                     .min_w_0().overflow_hidden()
-                    .child(crate::ui::ellipsis("session-heading",title).flex_shrink(1.).max_w(px(310.)).text_size(px(20.)).line_height(px(23.)).font_weight(FontWeight::BOLD).text_color(p.tx))
-                    .child(crate::ui::ellipsis("session-subtitle",subtitle).flex_1().min_w_0().text_size(px(12.)).line_height(px(15.)).text_color(p.tx2)),
+                    .child(crate::ui::identity("session-heading", &title, 285., 20.).flex_shrink(1.).max_w(px(310.)).text_size(px(20.)).line_height(px(23.)).font_weight(FontWeight::BOLD).text_color(p.tx))
+                    .child(crate::ui::ellipsis("session-subtitle",subtitle).flex_1().when(windows, |d| d.flex_none().max_w_full()).min_w_0().text_size(px(12.)).line_height(px(if windows { 17. } else { 15. })).text_color(p.tx2)),
             )
+            .children(persistent)
             .child(
-                segmented(
+                crate::ui::Segments::Panels.render(
                     "panels",
                     items,
                     {
@@ -1196,7 +1280,7 @@ impl Workspace {
         if let SessionKind::Stream(s)=&session.kind {return if let Some(state)=&s.snapshot {format!("{} · {} {} · 串口",s.host.addr,state.settings.baud,state.settings.framing())}else{format!("{} · Telnet",s.host.address_line())};}
 
         if let Some(ssh)=session.ssh().filter(|s|s.mosh.is_some()){return ssh::subtitle(&ssh.host,&ssh.via(),&connect::default_user());}
-        #[cfg(debug_assertions)] if crate::proto::requested(){if session.ssh().is_none(){return "chen@MacBook-Pro · /bin/zsh -l · ~".into();}
+        #[cfg(debug_assertions)] if crate::proto::requested(){if session.ssh().is_none(){return if theme::windows_chrome() { "chen@DESKTOP · PowerShell · ~" } else { "chen@MacBook-Pro · /bin/zsh -l · ~" }.into();}
         if let Some(ssh)=session.ssh(){return format!("{}@{}:{} · {} · {}",ssh.host.user.as_deref().unwrap_or(""),ssh.host.addr,ssh.host.port,ssh.host.protocol.label(),ssh.host.auth.label());}}
         match session.ssh() {
             Some(ssh) => {
@@ -1217,7 +1301,7 @@ impl Workspace {
             let options = t.options().cloned().unwrap_or_default();
             (options.command_line(), shell_name(&options.shell_path()), t.foreground_process())
         });
-        let mut parts = vec![self.hub.user_host.borrow().to_string(), command];
+        let mut parts = vec![self.hub.user_host.borrow().to_string(), if cfg!(windows) { shell.clone() } else { command }];
         if let Some(cwd) = fg.as_ref().and_then(|f| f.cwd.as_deref()) {
             parts.push(tilde(cwd));
         }
@@ -1230,7 +1314,7 @@ impl Workspace {
         parts.join(" · ")
     }
 
-    fn render_terminal_card(&self, session: &Session, ai_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_terminal_card(&self, session: &Session, ai_width: f32, card_width: f32, cx: &mut Context<Self>) -> impl IntoElement {
         let p = cx.palette().clone();
         let term_bg = to_hsla(cx.terminal_style().palette.background);
         let term_fg = to_hsla(cx.terminal_style().palette.foreground);
@@ -1257,6 +1341,31 @@ impl Workspace {
             Some(29.)
         } else { recording_seconds };
         let recording_label = crate::records::recording_label(recording_seconds);
+
+        use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
+        let windows = theme::windows_chrome();
+        let compact = card_width < if windows { 720. } else { 580. };
+        let metadata = status_fields.join("  ");
+        // In a narrow split, show the grid as a whole and keep the rest in the tooltip.
+        let narrow = windows && card_width < 470.;
+        let grid_only = windows && card_width < 590.;
+        let more = compact.then(|| {
+            let ws = cx.weak_entity();
+            Button::new("terminal-more").ghost().compact().h(px(22.)).px(px(9.)).rounded(px(7.))
+                .bg(gpui::rgba(0x7f7f7f29)).text_color(term_fg).text_size(px(11.5)).label("更多")
+                .dropdown_menu(move |menu, _, _| {
+                    let records = ws.clone();
+                    let commands = ws.clone();
+                    let history = ws.clone();
+                    menu.item(PopupMenuItem::new("会话记录与回放").on_click(move |_, w, cx| {
+                        _ = records.update(cx, |s, cx| s.open_records(None, false, w, cx));
+                    })).item(PopupMenuItem::new("本次执行").on_click(move |_, w, cx| {
+                        _ = commands.update(cx, |s, cx| s.open_command_records(w, cx));
+                    })).item(PopupMenuItem::new(if windows { "命令历史    Ctrl+Shift+Y" } else { "命令历史" }).on_click(move |_, w, cx| {
+                        _ = history.update(cx, |s, cx| s.open_history(w, cx));
+                    }))
+                })
+        });
 
         let pill = |id: &'static str, label: &'static str, tip: &'static str, enabled: bool| {
             div()
@@ -1289,7 +1398,8 @@ impl Workspace {
             .bg(term_bg)
             .shadow(crate::ui::terminal_shadow(&p))
             .child(self.render_panes(session,ai_width,cx))
-            .when(crate::ai::model::error_line(&focused.terminal.read(cx).recent_displayed_text(size.rows as usize)).is_some(),|d|d.child(div().absolute().top(px(if focused.host().is_some_and(|h|h.protocol==shellmate_core::Protocol::Serial){56.}else{12.})).right(px(14.))
+            .when(!matches!(&focused.kind, SessionKind::Stream(stream) if stream.snapshot.is_some())
+                && focused.has_display_error(cx), |d| d.child(div().absolute().top(px(12.)).right(px(14.))
                 .child(toolbar_button("ai-explain",AppIcon::Ai,Some("AI 解释这个报错"),"解释当前终端报错",true,cx).bg(p.card).text_color(p.acc).rounded(px(12.)).border_1().border_color(p.line).shadow(crate::ui::card_shadow(&p)).on_click(cx.listener(|s,_,w,cx|s.explain_ai(w,cx))))))
             .when(self.broadcast.enabled,|d|d.child(self.broadcast_bar.clone()))
             .child(
@@ -1298,8 +1408,8 @@ impl Workspace {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .gap(px(14.))
-                    .px(px(10.)).pl(px(16.))
+                    .gap(px(if compact { 6. } else { 14. }))
+                    .px(px(10.)).pl(px(if compact { 10. } else { 16. }))
                     .border_t_1()
                     .border_color(p.line)
                     .rounded_b(CARD_RADIUS)
@@ -1307,24 +1417,38 @@ impl Workspace {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden().flex().items_center().gap(px(14.))
+                            .overflow_hidden().flex().items_center().gap(px(if narrow { 6. } else { 14. }))
                             .font_family(theme::MONO_FONT)
                             .text_size(px(11.5))
                             .text_color(to_hsla(cx.terminal_style().palette.dim))
-                            .child(crate::ui::ellipsis("terminal-metadata", status_fields.join("  ")).flex_1().min_w_0().line_height(px(15.)))
-                            .children(transport_status.map(|text| div().id("ssh-connection-latency").flex_none().line_height(px(15.)).child(text)
-                                .tooltip(|window, cx| Tooltip::new("当前 SSH 连接的往返延迟，包含代理和跳板链路；每 10 秒更新，超时显示 —").build(window, cx)))),
+                            .child(if grid_only {
+                                div().id("terminal-metadata").truncate().flex_1().min_w_0().line_height(px(15.))
+                                    .child(status_fields.first().cloned().unwrap_or_default())
+                                    .tooltip(move |w, cx| Tooltip::new(metadata.clone()).build(w, cx))
+                            } else {
+                                crate::ui::ellipsis("terminal-metadata", metadata).flex_1().min_w_0().line_height(px(15.))
+                            })
+                            .children(transport_status.map(|text| {
+                                let hint = "当前 SSH 连接的往返延迟，包含代理和跳板链路；每 10 秒更新，超时显示 —";
+                                let tip = if windows { format!("{text}\n{hint}") } else { hint.to_owned() };
+                                let label = if narrow { text.split(" · ").next().unwrap_or(&text).trim_start_matches("延迟 ").to_owned() } else { text };
+                                div().id("ssh-connection-latency").flex_none().line_height(px(15.)).child(label)
+                                    .tooltip(move |w, cx| Tooltip::new(tip.clone()).build(w, cx))
+                            })),
                     )
                     .child(div().id("record-session").h(px(22.)).font_family(theme::MONO_FONT).px(px(9.)).flex().items_center().rounded(px(7.)).cursor_pointer().text_size(px(11.5))
                         .line_height(px(15.)).font_weight(FontWeight::NORMAL).bg(if recording_seconds.is_some(){to_hsla(cx.terminal_style().palette.ansi[1])}else{gpui::rgba(0x7f7f7f29).into()}).text_color(if recording_seconds.is_some(){gpui::white()}else{term_fg}).child(recording_label)
                         .on_click(cx.listener(|this,_,w,cx|this.toggle_recording(w,cx))))
+                    .when(!compact, |d| d
                     .child(pill("logs", "记录", "会话记录与回放", true).on_click(cx.listener(|this,_,w,cx|this.open_records(None,false,w,cx))))
                     .child(pill("command-records","本次执行","当前终端的命令、状态与用时",true).on_click(cx.listener(|this,_,w,cx|this.open_command_records(w,cx))))
                     .child(
-                        pill("history", if cfg!(windows) { "历史 Ctrl+Shift+Y" } else { "历史 ⌘Y" }, "跨主机命令历史", true)
+                        pill("history", if windows { "历史" } else { "历史 ⌘Y" }, if windows { "跨主机命令历史  Ctrl+Shift+Y" } else { "跨主机命令历史" }, true)
                             .on_click(cx.listener(|this, _, window, cx| this.open_history(window, cx))),
                     )
-                    .child(pill("search", if cfg!(windows) { "搜索 Ctrl+Shift+F" } else { "搜索 ⌘F" }, "在输出中搜索", true).on_click(move |_, window, cx| {
+                    )
+                    .children(more)
+                    .child(pill("search", if compact || windows { "搜索" } else { "搜索 ⌘F" }, if windows { "在输出中搜索  Ctrl+Shift+F" } else { "在输出中搜索" }, true).on_click(move |_, window, cx| {
                         view.update(cx, |v, cx| {
                             window.focus(&v.focus_handle(cx), cx);
                             v.toggle_search(&ToggleSearch, window, cx);
@@ -1353,7 +1477,7 @@ impl Workspace {
             .child(
                 Button::new("open-local")
                     .primary()
-                    .label(if cfg!(windows) { "打开本机终端  Ctrl+Shift+T" } else { "打开本机终端  ⌘T" })
+                    .label(if theme::windows_chrome() { "打开本机终端  Ctrl+Shift+T" } else { "打开本机终端  ⌘T" })
                     .on_click(cx.listener(|this, _, window, cx| this.open_local(window, cx))),
             )
     }
@@ -1375,6 +1499,7 @@ impl Render for Workspace {
         if self.drawer_motion.changing_target(target) { crate::motion::refresh_preference(cx); }
         self.drawer_motion.update(target, now, crate::motion::enabled(cx) && !self.ai_drawer_drag.active());
         let ai_width = self.drawer_width(_window);
+        let card_width = f32::from(_window.viewport_size().width) - self.sidebar_motion.frame.width - 12. - self.drawer_motion.occupied(ai_width);
         if !self.hidden && _window.is_visible() && (self.sidebar_motion.running() || self.drawer_motion.running()) {
             _window.request_animation_frame();
         }
@@ -1392,7 +1517,7 @@ impl Render for Workspace {
             Some(Session { panel: Panel::Monitor, monitor: Some(monitor), .. }) => {
                 div().flex_1().min_w_0().min_h_0().flex().child(monitor.panel.clone()).into_any_element()
             }
-            Some(session) => self.render_terminal_card(session, ai_width, cx).into_any_element(),
+            Some(session) => self.render_terminal_card(session, ai_width, card_width, cx).into_any_element(),
             None => self.render_empty(cx).into_any_element(),
         };
 
@@ -1428,7 +1553,7 @@ impl Render for Workspace {
             .size_full()
             .flex()
             .bg(p.win)
-            .font_family(theme::UI_FONT).text_size(px(13.)).line_height(gpui::relative(1.3))
+            .font_family(theme::UI_FONT).when(theme::windows_chrome(), |d| d.font(theme::ui_font())).text_size(px(13.)).line_height(gpui::relative(1.3))
             .text_color(p.tx)
             .child(self.sidebar.clone())
             .child(
@@ -1440,11 +1565,7 @@ impl Render for Workspace {
                     .flex_col()
                     .pr(px(12.))
                     .pb(px(12.))
-                    .child(div().relative().when(cfg!(windows), |d| d.pr(px(138.))).child(self.render_tab_bar(_window,cx))
-                        .map(|d| {
-                            #[cfg(windows)] { d.child(window_controls::render(_window, cx)) }
-                            #[cfg(not(windows))] { d }
-                        }))
+                    .child(div().relative().child(self.render_tab_bar(_window,cx)))
                     .child(self.render_header(cx))
                     .child(
                         div().flex_1().min_h_0().flex().child(body).children(self.drawer_slot(ai_width, cx)),
@@ -1542,5 +1663,12 @@ fn tilde(path: &Path) -> String {
             if rest.as_os_str().is_empty() { "~".into() } else { format!("~/{}", rest.display()) }
         }
         _ => path.display().to_string(),
+    }
+}
+
+impl Session {
+    fn has_display_error(&self, cx: &App) -> bool {
+        let terminal = self.terminal.read(cx);
+        crate::ai::model::error_line(&terminal.recent_displayed_text(terminal.size().rows as usize)).is_some()
     }
 }

@@ -28,7 +28,8 @@ use std::{
 };
 #[derive(Clone)]
 pub struct ApprovalView {
-    pub interaction:bool,
+    pub options: Option<agent::ExecutionOptions>,
+    pub interaction: Option<crate::ai::host::TerminalAction>,
     pub call: shellmate_ai::ToolCall,
     pub source: Option<shellmate_ai::SubagentRef>,
     pub redline: bool,
@@ -146,12 +147,13 @@ impl Runtime {
                         };
                         let _ = reply.send(snapshot);
                     }
-                    Ui::TuiApproval {source,call,reply} => {
+                    Ui::TuiApproval {action,source,call,reply} => {
                         let key=approval_key(source.as_ref(),&call.id);let mut d=r.data.lock().unwrap();
                         let redline=call.class==shellmate_ai::policy::Class::RedLine;
-                        d.approvals.insert(key,ApprovalView{interaction:true,call,source,redline,reply:Some(Reply::new(reply)),started:false,automatic:false});d.revision+=1;
+                        d.approvals.insert(key,ApprovalView{options:None,interaction:Some(action),call,source,redline,reply:Some(Reply::new(reply)),started:false,automatic:false});d.revision+=1;
                     }
                     Ui::Approval {
+                        options,
                         source,
                         call,
                         redline,
@@ -162,7 +164,8 @@ impl Runtime {
                         d.approvals.insert(
                             key,
                             ApprovalView {
-                                interaction:false,
+                                options,
+                                interaction:None,
                                 call,
                                 source,
                                 redline,
@@ -187,7 +190,8 @@ impl Runtime {
                             d.approvals.insert(
                                 key,
                                 ApprovalView {
-                                    interaction:false,
+                                    options: None,
+                                    interaction:None,
                                     call,
                                     source,
                                     redline: false,

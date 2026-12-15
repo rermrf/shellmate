@@ -69,6 +69,7 @@ impl Session {
             SessionKind::Local => {
                 local_reason(self.exited, self.terminal.read(cx).close_activity())
             }
+            SessionKind::Ssh(ssh) if ssh.persistent.is_some() => None,
             SessionKind::Ssh(ssh) => connection_reason(
                 ssh.host.protocol,
                 ssh.status == SshStatus::Connected,

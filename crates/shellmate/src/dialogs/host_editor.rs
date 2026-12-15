@@ -6,7 +6,7 @@ use crate::connect::{self, Answer, FormCredential, UiMsg};
 use gpui::assets::IconName as Lucide;
 use gpui::component::button::{Button, ButtonVariants as _};
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
-use gpui::component::menu::{DropdownMenu as _, PopupMenuItem};
+use gpui::component::menu::DropdownMenu as _;
 use gpui::component::Icon;
 use gpui::prelude::*;
 use gpui::{
@@ -19,7 +19,7 @@ use shellmate_ssh::KeyInfo;
 use super::{DialogBody, Notice, Tone, button, notice, palette, stack};
 use crate::library::{EditorFields, build_draft};
 use crate::theme::Palette;
-use crate::ui::{SegmentItem, Surface, field_input, segmented};
+use crate::ui::{SegmentItem, Surface, field_input};
 use crate::workspace::Workspace;
 
 /// How the editor starts.
@@ -67,6 +67,7 @@ pub struct HostEditor {
     proxy: Entity<crate::proxy_settings::ProxyEditor>,
     ai_note: Entity<TextareaState>,
     ai_note_load_error: Option<String>,
+    pending_note: Option<(HostId, String)>,
     workspace: WeakEntity<Workspace>,
     /// The saved host being edited (`None` for new hosts and copies).
     original: Option<Host>,
@@ -276,6 +277,7 @@ impl HostEditor {
                 proxy,
                 ai_note,
                 ai_note_load_error: note.as_ref().err().cloned(),
+                pending_note: None,
                 base: original.clone().unwrap_or_else(|| {
                     let mut host = Host::new("", "");
                     // Copies retain compatibility data that the form no longer exposes.
@@ -347,11 +349,14 @@ impl HostEditor {
             let confirm = body.clone();
             let cancel = body.clone();
             let editor = body.read(cx);
-            let height = px(editor_height(f32::from(window.viewport_size().height), editor.protocol, editor.advanced));
+            let viewport = f32::from(window.viewport_size().height);
+            let preferred = editor_height(viewport, editor.protocol, editor.advanced);
+            let (height, top) = super::desktop_shell(viewport, preferred, 30., crate::theme::windows_chrome());
+            let height = px(height);
             dialog
                 .w(px(660.))
                 .h(height)
-                .margin_top(((window.viewport_size().height - height) / 2.).max(px(30.)))
+                .margin_top(px(top))
                 .rounded(px(26.))
                 .p(px(0.))
                 .gap(px(0.))
@@ -725,7 +730,7 @@ impl HostEditor {
                 for (id, name) in &free {
                     let id = id.clone();
                     let this = this.clone();
-                    menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, _, cx| {
+                    menu = menu.item(crate::ui::menu::option(name.clone()).on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| {
                             this.jumps.push(id.clone());
                             this.invalidate_test();
@@ -811,8 +816,33 @@ impl HostEditor {
     }
 }
 
+impl HostEditor {
+    // Once the library has committed, retries must not write the host or credentials again.
+    fn save_pending_note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        use gpui::component::{WindowExt as _, notification::Notification};
+        let Some((id, name)) = &self.pending_note else { return false };
+        let text = self.ai_note.read(cx).value().to_string();
+        match self.workspace.update(cx, |ws, _| ws.save_ai_host_note(id, &text)) {
+            Ok(Ok(())) => {
+                window.push_notification(Notification::success(format!("已保存 {name}")), cx);
+                true
+            }
+            Ok(Err(message)) => {
+                self.error = Some(message.into());
+                self.ai_note.update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+                false
+            }
+            Err(_) => true,
+        }
+    }
+}
+
 impl DialogBody for HostEditor {
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.pending_note.is_some() {
+            return self.save_pending_note(window, cx);
+        }
         let home = std::env::home_dir();
         let draft = match build_draft(&self.fields(cx), Some(&self.base), home.as_deref()) {
             Ok(draft) => draft,
@@ -835,12 +865,12 @@ impl DialogBody for HostEditor {
             crate::security::ensure_unlocked(manager,"保存凭据",window,cx,move|ok,w,cx|{this.update(cx,|s,cx|{if ok{s.submit(w,cx);}else{s.error=Some("已取消保存凭据与主机".into());cx.notify();}}).ok();});
             return false;
         }
-        let saved = self.workspace.update(cx, |workspace, cx| {
-            workspace.save_host_draft(draft, credential, window, cx)?;
-            workspace.save_ai_host_note(&id,&ai_note)
-        });
-        match saved {
-            Ok(Ok(())) => true,
+        let name = draft.host.name.clone();
+        match self.workspace.update(cx, |ws, cx| ws.save_host_draft(draft, credential, window, cx)) {
+            Ok(Ok(())) => {
+                self.pending_note = Some((id, name));
+                self.save_pending_note(window, cx)
+            }
             Ok(Err(message)) => {
                 self.error = Some(message.into());
                 cx.notify();
@@ -870,6 +900,20 @@ impl Drop for HostEditor {
 impl Render for HostEditor {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
+        if let Some((_, name)) = &self.pending_note {
+            return div().size_full().flex().flex_col().p(px(24.)).gap(px(14.)).text_color(p.tx)
+                .child(div().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).child("主机已保存，AI 说明未保存"))
+                .child(crate::ui::ellipsis("saved-host-name", name.clone()).text_size(px(13.)).text_color(p.tx2))
+                .children(self.error.clone().map(|e| notice(Notice::Error, e, &p)))
+                .child(div().flex_1().min_h_0().child(Textarea::new(&self.ai_note)
+                    .bordered(false).font_family(crate::theme::MONO_FONT).text_size(px(13.)).bg(p.card2).rounded(px(11.))))
+                .child(super::actions(vec![
+                    button("editor-dismiss-note", "放弃本次说明", Tone::Plain, true)
+                        .on_click(cx.listener(|s, _, w, cx| s.dismiss(w, cx))),
+                    button("editor-retry-note", "仅重试 AI 说明", Tone::Primary, true)
+                        .on_click(cx.listener(|s, _, w, cx| s.submit(w, cx))),
+                ]));
+        }
         let this = cx.entity().downgrade();
         let protocols = [
             Protocol::Ssh,
@@ -880,7 +924,7 @@ impl Render for HostEditor {
         .iter()
         .map(|protocol| SegmentItem::new(protocol.label(), *protocol == self.protocol))
         .collect();
-        let auth_picker = segmented(
+        let auth_picker = crate::ui::Segments::Form.render(
             "editor-auth",
             AUTH_ORDER
                 .iter()
@@ -899,15 +943,17 @@ impl Render for HostEditor {
         );
         let this = cx.entity().downgrade();
         let groups = self.groups.clone();
+        let current_group = self.group.read(cx).value().to_string();
         let group_picker = Button::new("group-list")
             .ghost()
             .compact()
-            .icon(Icon::new(Lucide::ChevronDown).size(px(14.)))
-            .dropdown_menu(move |mut menu, _, _| {
+            .icon(crate::ui::chevron()).accessibility_label("选择分组")
+            .dropdown_menu(move |menu, _, _| {
+                let mut menu = crate::ui::menu::options(menu);
                 for name in &groups {
                     let this = this.clone();
                     let name = name.clone();
-                    menu = menu.item(PopupMenuItem::new(name.clone()).on_click(move |_, w, cx| {
+                    menu = menu.item(crate::ui::menu::option(name.clone()).checked(name == current_group).on_click(move |_, w, cx| {
                         this.update(cx, |this, cx| {
                             this.set_text(&this.group.clone(), &name, w, cx)
                         })
@@ -966,13 +1012,11 @@ impl Render for HostEditor {
                             })),
                     )
                     .child(
-                        button("editor-close", "×", Tone::Plain, true)
-                            .h(px(30.))
-                            .w(px(30.))
+                        crate::ui::close_button("editor-close", p.card2, &p, cx)
                             .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
                     ),
             )
-            .child(div().h(px(PROTOCOL_HEIGHT)).px(px(24.)).pb(px(16.)).flex_none().child(segmented(
+            .child(div().h(px(PROTOCOL_HEIGHT)).px(px(24.)).pb(px(16.)).flex_none().child(crate::ui::Segments::Form.render(
                 "editor-protocol",
                 protocols,
                 {let weak=cx.entity().downgrade();move |ix,w,cx|{weak.update(cx,|this,cx|this.change_protocol([Protocol::Ssh,Protocol::Mosh,Protocol::Telnet,Protocol::Serial][ix],w,cx)).ok();}},
@@ -1059,7 +1103,7 @@ impl Render for HostEditor {
                                             .text_size(px(13.))
                                             .line_height(px(18.))
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .child(if self.workspace.update(cx,|w,_|w.credentials().backend()==shellmate_store::Backend::Master).unwrap_or(false){"密码与口令存入主密码凭据库"}else{"密码与口令存入 macOS 钥匙串"}),
+                                            .child(if self.workspace.update(cx,|w,_|w.credentials().backend()==shellmate_store::Backend::Master).unwrap_or(false){"密码与口令存入主密码凭据库"}else{if crate::theme::windows_chrome() { "密码与口令存入 Windows 凭据管理器" } else { "密码与口令存入 macOS 钥匙串" }}),
                                     )
                                     .child(
                                         div()
@@ -1083,7 +1127,7 @@ impl Render for HostEditor {
                     .children(
                         self.test_result
                             .as_ref()
-                            .map(|(ok, text)| notice(if *ok { Notice::Info } else { Notice::Error }, text.clone(), &p)),
+                            .map(|(ok, text)| notice(if *ok { Notice::Success } else { Notice::Error }, text.clone(), &p)),
                     ),
                 )
                 .track_scroll(&self.form_scroll)
@@ -1109,22 +1153,18 @@ impl Render for HostEditor {
                             Tone::Plain,
                             self.test_abort.is_none(),
                         )
-                        .h(px(40.))
-                        .rounded(px(13.))
+                        .map(|b| crate::ui::ButtonSize::Large.apply(b))
                         .on_click(cx.listener(|this, _, w, cx| this.test_connection(w, cx))),
                     )
                     .child(div().flex_1())
                     .child(
                         button("editor-cancel", "取消", Tone::Plain, true)
-                            .h(px(40.))
-                            .rounded(px(13.))
+                            .map(|b| crate::ui::ButtonSize::Large.apply(b))
                             .on_click(cx.listener(|this, _, w, cx| this.dismiss(w, cx))),
                     )
                     .child(
                         button("editor-save", "保存", Tone::Primary, self.test_abort.is_none())
-                            .h(px(40.))
-                            .w(px(70.))
-                            .rounded(px(13.))
+                            .map(|b| crate::ui::ButtonSize::Large.apply(b)).w(px(70.))
                             .on_click(cx.listener(|this, _, w, cx| this.submit(w, cx))),
                     ),
             )
