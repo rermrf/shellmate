@@ -1,8 +1,7 @@
 name: Release
 
-# Push a tag such as v0.1.8 (it must equal the version in Cargo.toml) to build an Apple silicon dmg and
-# a universal (Apple silicon + Intel) dmg and create a draft release; review the notes on GitHub and
-# publish it by hand.
+# Build both platforms from the same version tag. Ordinary tags stop at a draft.
+# An annotated tag can opt in to publication for this version (docs/signing.md).
 on:
   push:
     tags: ['v*']
@@ -13,7 +12,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ inputs.tag || github.ref_name }}
@@ -58,15 +57,15 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: windows-release
+          if-no-files-found: error
           path: |
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64.zip
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64.zip.sha256
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64-setup.exe
             target/x86_64-pc-windows-msvc/release/Shellmate-*-windows-x64-setup.exe.sha256
 
-  release:
-    needs: windows
-    name: Apple silicon and universal dmgs, draft release
+  macos:
+    name: Apple silicon and universal dmgs
     runs-on: macos-15
     timeout-minutes: 90
     env:
@@ -75,7 +74,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.tag || github.ref }}
-          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -177,11 +175,60 @@ jobs:
             shasum -a 256 "Shellmate-$VERSION-$arch.dmg" | tee "Shellmate-$VERSION-$arch.dmg.sha256"
           done
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-release
+          if-no-files-found: error
+          path: |
+            target/release/Shellmate-*.dmg
+            target/release/Shellmate-*.dmg.sha256
+
+      - name: Remove the signing keychain
+        if: always()
+        run: |
+          if [ -n "${SIGN_KEYCHAIN:-}" ]; then security delete-keychain "$SIGN_KEYCHAIN" || true; fi
+
+  release:
+    name: Verify and release Windows and macOS packages
+    needs: [windows, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-release
+          path: target/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-release
+          path: target/release
+
+      - name: Verify all four packages and their checksums
+        working-directory: target/release
+        run: |
+          VERSION=${TAG#v}
+          for suffix in arm64.dmg universal.dmg windows-x64-setup.exe windows-x64.zip; do
+            file="Shellmate-$VERSION-$suffix"
+            test -s "$file"
+            test "$(tr -d '\r' < "$file.sha256")" = "$(sha256sum "$file")" || {
+              echo "::error::Invalid SHA-256 for $file"
+              exit 1
+            }
+          done
+          unzip -tq "Shellmate-$VERSION-windows-x64.zip"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
       - name: Release notes
         run: |
           previous=$(git describe --tags --abbrev=0 "$TAG^" 2>/dev/null || true)
-          sha_arm64=$(cut -d' ' -f1 "target/release/Shellmate-$VERSION-arm64.dmg.sha256")
-          sha_universal=$(cut -d' ' -f1 "target/release/Shellmate-$VERSION-universal.dmg.sha256")
           {
             echo "## 更新内容"
             echo
@@ -202,9 +249,11 @@ jobs:
             echo '| `Shellmate-'"$VERSION"'-windows-x64-setup.exe` | Windows x64，安装到当前用户，可覆盖升级 |'
             echo '| `Shellmate-'"$VERSION"'-windows-x64.zip` | Windows x64，解压后打开 Shellmate.exe |'
             echo
+            echo "Windows 需要 Windows 10 1809 或更高版本和支持 DirectX 11 的显卡。安装版和便携版均未使用 Authenticode 签名，请核对下载来源与 SHA-256。"
+            echo
             echo "两个 dmg 版本都需要 macOS 13 及以上。打开 dmg，把 Shellmate 拖进「应用程序」。已安装 0.1.9 及以上版本时，也可以在菜单「Shellmate › 检查更新…」中直接更新。"
             echo
-            echo "这个版本没有 Apple 开发者签名，第一次打开时 macOS 会提示无法验证开发者："
+            echo "macOS 版使用项目自签名证书，未经 Apple 公证。首次打开时系统可能提示无法验证开发者。"
             echo
             echo "- macOS 15 及以上：打开「系统设置 → 隐私与安全性」，在页面下方找到 Shellmate，点「仍要打开」并确认；"
             echo "- macOS 13 / 14：在「应用程序」里右键 Shellmate → 打开；"
@@ -214,27 +263,29 @@ jobs:
             echo 'xattr -dr com.apple.quarantine /Applications/Shellmate.app'
             echo '```'
             echo
-            echo "SHA-256："
+            echo "## SHA-256"
             echo
-            echo "- \`Shellmate-$VERSION-arm64.dmg\`：\`$sha_arm64\`"
-            echo "- \`Shellmate-$VERSION-universal.dmg\`：\`$sha_universal\`"
+            for suffix in arm64.dmg universal.dmg windows-x64-setup.exe windows-x64.zip; do
+              file="Shellmate-$VERSION-$suffix"
+              echo "- \`$file\`  \`$(cut -d' ' -f1 "target/release/$file.sha256")\`"
+            done
           } > notes.md
           cat notes.md
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: windows-release
-          path: target/release
 
       - name: Draft the release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=("target/release/Shellmate-$VERSION-windows-x64-setup.exe" "target/release/Shellmate-$VERSION-windows-x64-setup.exe.sha256" "target/release/Shellmate-$VERSION-windows-x64.zip" "target/release/Shellmate-$VERSION-windows-x64.zip.sha256")
-          for arch in arm64 universal; do
-            files+=("target/release/Shellmate-$VERSION-$arch.dmg" "target/release/Shellmate-$VERSION-$arch.dmg.sha256")
+          files=()
+          for suffix in arm64.dmg universal.dmg windows-x64-setup.exe windows-x64.zip; do
+            file="target/release/Shellmate-$VERSION-$suffix"
+            files+=("$file" "$file.sha256")
           done
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if draft=$(gh release view "$TAG" --json isDraft --jq '.isDraft' 2>/dev/null); then
+            if [ "$draft" != true ]; then
+              echo "::error::Release $TAG has already been published"
+              exit 1
+            fi
             gh release upload "$TAG" "${files[@]}" --clobber
             gh release edit "$TAG" --notes-file notes.md
           else
@@ -246,7 +297,12 @@ jobs:
               --title "Shellmate $VERSION" --notes-file notes.md
           fi
 
-      - name: Remove the signing keychain
-        if: always()
+      # Ordinary tags still produce a draft. Opt in per release via its annotated tag message.
+      - name: Publish the requested release
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          if [ -n "${SIGN_KEYCHAIN:-}" ]; then security delete-keychain "$SIGN_KEYCHAIN" || true; fi
+          if [ "$(git cat-file -t "$TAG")" = tag ] &&
+             git for-each-ref --format='%(contents)' "refs/tags/$TAG" | grep -Fxq 'Release-Mode: publish'; then
+            gh release edit "$TAG" --draft=false
+          fi

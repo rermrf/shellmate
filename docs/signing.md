@@ -105,3 +105,14 @@ codesign -dvv /Applications/Shellmate.app 2>&1 | grep Authority
 2. 把它的 SHA-1 也加入 `trusted-certificates.txt` 并发版。
 
 此后主证书出问题时，直接把 GitHub Secrets 换成备用证书发版，已安装的版本仍能自动更新，再按上面的步骤补一张新的备用证书即可。
+
+## 单次版本自动发布
+
+Release 工作流默认创建草稿。需要自动公开某个版本时，创建附注标签，并在说明中单独添加一行 `Release-Mode: publish`。此标记只对该标签有效。
+
+```sh
+git tag -a v0.9.0 -m 'Shellmate v0.9.0' -m 'Release-Mode: publish'
+git push origin v0.9.0
+```
+
+macOS 和 Windows 使用同一版本标签并行构建。工作流验证两个 macOS 应用的签名和磁盘映像，测试 Windows 安装、升级和卸载，核对四个包的 SHA-256，再上传安装包和校验文件。Windows 安装版和便携版均未使用 Authenticode 签名。重新运行工作流不会覆盖已经公开的版本。
